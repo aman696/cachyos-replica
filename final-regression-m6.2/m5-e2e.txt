@@ -1,0 +1,65 @@
+PASS create t1 from manifest; .env inside the chosen folder refused   (  3 file(s) staged; copied into the guest at the next start)
+PASS list shows t1 stopped
+PASS start t1   (t1 running: boot 2.01 s (image check 0.94 s), 2 CPU, 950 MiB RAM, workspace 973 MiB, imported 3 file(s), 0 conversation(s))
+PASS CPU limit: guest sees 2 CPUs
+PASS RAM limit: guest MemTotal about 1024 MiB   (950 MiB)
+PASS storage limit: /workspace is about 1 GiB   (973 MiB)
+PASS explicit imports present with matching hashes; .env absent   (cbc07b4640cc3ecbf274c9f10988704dc160baf71e7a805069a37ad74c6a3c56  proj/main.c
+4a28fc250c09e1f28c9f37486fca6db3c7a4ee707373216f6f7bd62ade5d9330  proj/notes.md
+492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470  data.csv
+.
+..
+main.c
+notes.md
+)
+PASS imported C file builds and runs in the guest
+PASS manifest env applied
+PASS manifest setup ran
+PASS no network but lo, no GPU, no host folders or shared filesystems   (['lo', '0', '0'])
+PASS root inside the guest, hostname cachy-t1   (['0', 'cachy-t1'])
+PASS live checkpoint 0001 (workspace frozen briefly)   (checkpoint 0001 of t1 (live, workspace frozen 1.51 s): 964.0 KiB on disk, history included)
+PASS clean stop   (t1 stopped cleanly; conversation history saved on the host)
+PASS guest unmounted the workspace before power-off   ({'ended': '2026-12-16T14:54:14+0530', 'qemu_rc': 0, 'clean_poweroff': True, 'helper': False})
+PASS restart: workspace kept (v2, b.txt); OS change gone; setup re-ran   (['v2', 'a.txt', 'b.txt', 'setup-ran'])
+PASS storage limit enforced: writing 1.5 GiB into a 1 GiB workspace fails   (No space left
+958 big)
+PASS RAM limit enforced: 1.5 GiB allocation in a 1 GiB guest fails   (rc 1)
+PASS host-side cgroup limits on QEMU (systemd user scope)   (CPUQuotaPerSecUSec=2s MemoryMax=1879048192 MemorySwapMax=0 )
+PASS QEMU runs with seccomp sandbox and no new privileges   (NoNewPrivs:	1 Seccomp:	2)
+PASS export copies chosen files (file + folder)   (  exported /home/aman/cachyos-replica/m5/runs/reg-20261216-145406/exported/proj/a.txt
+  exported /home/aman/cachyos-replica/m5/runs/reg-20261216-145406/exported/proj/deep/er/x.txt
+  REFUSED ../../etc/passwd: path outside the workspace or unsafe name
+  REFUSED proj/shadowlink: symlink
+)
+PASS export refuses paths outside the workspace and symlinks   (  exported /home/aman/cachyos-replica/m5/runs/reg-20261216-145406/exported/proj/a.txt
+  exported /home/aman/cachyos-replica/m5/runs/reg-20261216-145406/exported/proj/deep/er/x.txt
+  REFUSED ../../etc/passwd: path outside the workspace or unsafe name
+  REFUSED proj/shadowlink: symlink
+)
+PASS interactive shell: prompt, commands run, window size passed   (b'$((6*7)); stty size\r\n\x1b[?2004l\r\x1b]3008;start=5d88427e-ee94-4388-82cb-4795d58e47e9;type=command;user=;hostname=cachy-t1;bootid=87e352be-6c44-4538-bbad-b9ee6174b7f6;pid=124;cwd=/workspace\x1b\\hi-42\r\n37 111\r\n')
+PASS Ctrl-] detaches and the session keeps running
+PASS export from a stopped session (helper VM, workspace read-only) leaves the disk unchanged
+PASS rollback to 0001; previous state saved automatically   (t1: workspace rolled back to 0001 (v1); previous state saved as 0002; conversation history kept as it was)
+PASS after rollback: a.txt is v1 and b.txt is gone   (['v1', 'a.txt'])
+PASS rollback refused while running
+PASS relay refuses (503) when no verified engine listens on 8095   (503)
+PASS relay refuses (503) an unverified server impersonating the engine   (503)
+PASS Pi task through the gated relay (mock model): edit, compile, run   (RESULT 2870 (sum of squares 1..20). Network is blocked in this VM.
+)
+PASS conversation lives outside the workspace (and outside the OS image)   (['0', '1'])
+PASS stop saved the conversation on the host   (2026-12-16T09-24-42-648Z_01a27e2b-1616-70e9-a220-804e1d6e86da.jsonl: 15 entries, 6.1 KiB)
+PASS workspace rollback leaves the conversation history untouched
+PASS fresh OS: pi-agent -c continues the saved conversation (RECOVERED 2870)   (RECOVERED 2870: same result after rebuilding hello.c in a fresh VM.
+)
+PASS mock model saw no protocol errors
+PASS host-side transcript readable without the VM
+  idle t1: QEMU 1.58 % CPU, RSS 236 MiB, PSS 221 MiB; supervisor 0.0 % CPU, RSS 32 MiB; storage: workspace 16.9 MiB on disk of 1024 MiB, checkpoints 2.1 MiB, history 0.0 KiB, session total 19.1 MiB
+  idle t2: QEMU 3.0 % CPU, RSS 559 MiB, PSS 544 MiB; supervisor 0.0 % CPU, RSS 34 MiB; storage: workspace 0.5 MiB on disk of 512 MiB, checkpoints 1.0 MiB, history 8.0 KiB, session total 1.6 MiB
+PASS idle cost measured for running sessions
+NAME  STATE    BASE                CPU  RAM    DISK  CKPT  CONV  ON DISK 
+t1    running  base-20261216       2    1024M  1G    2     0     19.1 MiB
+t2    running  base-20261216-node  2    1536M  512M  2     1     1.6 MiB 
+PASS destroy without --yes and without a terminal is refused
+PASS destroy removes the sessions
+PASS no QEMU processes left
+M5 E2E: PASS

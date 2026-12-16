@@ -247,3 +247,18 @@ Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchange
 - The M3 resolver chose providers in iteration order. With pacman's exact-name rule the same roots give 137 packages (+ ca-certificates, ca-certificates-mozilla, dbus-units).
 - mtree check of the boot core: 24,325 files OK; 2 mismatches, both locally edited configs (/etc/shells, /etc/locale.gen).
 - fanotify across OverlayFS, in a cachy 1.0 guest: the lower-filesystem, overlay-filesystem and overlay-mount marks all saw all 11 expected accesses and reported the same 151 paths. stat-only, O_PATH and missing files were not seen, as expected. The host resolved the trace to 23 packages (closure 83); /etc/passwd and /etc/group were refused by policy. ADR 0008.
+
+# M6.1 review fixes, 2026-12-16 (m6/runs/m6.1-c)
+- Inventory integrity record in trust/inventory.json (read-only, btrfs). The index is verified from a single in-memory read; a tampered index is refused, and a tampered previous index forces a full rebuild.
+- Ambiguous file ownership and ambiguous providers are refused unless other evidence or an explicit preference resolves them.
+- GitHub repository aman696/cachyos-replica confirmed private; docs updated. CI is green; the cachy unit suites need ≥ 3 cores and are skipped on the 2-core runner.
+
+# M6.2: discovery with cachy-trace, 2026-12-16 — PASS except overhead on the shortest workload (m6/runs/m6.2-bench-b)
+- 4 fresh offline VMs; 25/25 traced runs valid. Coverage 32/32 expected packages; 0 false positives; direct sets, images and build output hashes identical across 3 fresh VMs.
+- Image vs the 141-package discovery image: fixture 94, zlib 97, pyc 94 (−36 %), node 73 (−59 %), pydyn-a 55 (−73 %).
+- Overhead: +12 to +40 ms per run (+6.6 to +12.8 % for 143–183 ms workloads; noise for zlib at 3 s; +85 % for the 47 ms Python run).
+- Held-out runs: fixture-build → fixture-ext missed 3 packages (diffutils, gzip, sed); pydyn-a → pydyn-b missed 20 (curl, libxml2, …). This is the gap M6.3 validation must close.
+- Missing-dependency workload: 7/7 detected (jq, pkgconf, libyaml ×2, libpng, python-attrs, semver); foreign `codium` refused; unknown command reported.
+- Overflow self-test: INVALID (queue_overflow), 0 packages selected. No workspace or /tmp paths in any trace. A gcc symlink alias in the Node run was reported, not selected.
+- First run (m6.2-bench-a) had scorer and expectation errors (boot-core and closure packages counted as false positives; zlib wrongly expected to use grep). Fixed; traces unchanged.
+- Regression after M6.2: make test PASS; scripts/test-kvm.sh 11/11 PASS (final-regression-m6.2/). releases/cachy-1.0.0 checksums OK; m4/m5 unchanged since v1.0.0.

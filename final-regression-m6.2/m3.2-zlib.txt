@@ -1,0 +1,56 @@
+Base image matches trusted record; zlib-1.4.tar.gz matches published sha256 02dd159783677a74…
+PASS  A-upstream-build-1         -> 0001  ready 0.858 s, build 5.0 s, tests 0.0 s, total 6.1 s, overlay +8.2 MiB, QEMU peak 320 MiB
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+PASS  B-upstream-build-2         -> 0002  ready 1.12 s, build 5.0 s, tests 0.0 s, total 6.5 s, overlay +8.2 MiB, QEMU peak 319 MiB
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+PASS  C-approved-change          -> 0003  ready 1.101 s, build 5.0 s, tests 0.0 s, total 6.5 s, overlay +8.2 MiB, QEMU peak 318 MiB
+      CHANGE made in this VM:  1 file changed, 16 insertions(+)
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+PASS  D-change-in-fresh-vm       -> 0004  ready 1.107 s, build 5.0 s, tests 0.0 s, total 6.4 s, overlay +8.2 MiB, QEMU peak 320 MiB
+      CARRIED reviewed change:  1 file changed, 16 insertions(+)
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+PASS  E-rollback-to-upstream     -> 0005  ready 1.09 s, build 5.0 s, tests 0.0 s, total 6.4 s, overlay +8.2 MiB, QEMU peak 320 MiB
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+PASS  F-unapproved-change        -> refused  ready 1.078 s, build 5.0 s, tests 0.0 s, total 6.5 s, overlay +8.2 MiB, QEMU peak 318 MiB
+      refused: path not allowed: zconf.h; path not allowed: zconf.h; change is not the approved change
+      CHANGE made in this VM:  2 files changed, 17 insertions(+), 1 deletion(-)
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+      TEST *** zlib shared test OK ***
+      TEST zlib version 1.4 = 0x1400, compile flags = 0xa9
+      TEST approved change: level 9 round trip ok (41 -> 49 bytes)
+PASS  reproducible: A and B identical (libz.a, libz.so, example, minigzip)
+PASS  approved change: D carries it (change_line=yes), library unchanged vs A
+PASS  rollback: E identical to A, change gone
+PASS  base image unchanged
+hashes: libz.a 1c0e30d5a097502a | libz.so fa11c835041d0446 | example dd95daeb72e5fb03 -> with change 1939b9ab6b8e9b2a
+M3.2 SUITE: PASS

@@ -20,6 +20,11 @@ Released versions are never edited after tagging; corrections go in a later entr
 - Inventory integrity record: the index is hashed in tmpfs before publishing and the sha256 is kept in `trust/inventory.json` (read-only, Linux filesystem). `Inventory.load` and incremental builds verify it from one in-memory read; a mismatch refuses use or forces a full rebuild.
 - Private GitHub remote `aman696/cachyos-replica`; README, installation and security docs updated.
 
+- M6.2 discovery: `m6/trace/cachy-trace.c` (guest-only fanotify tracer with overflow invalidation), guest toolkit
+  (`trace-run.sh`, missing-command hook, recognisers), `m6/discover.py` (strict parsing of guest exports, explained
+  `report.json`), `m6/bench_m62.py`, 9 workloads with expectations, 56 new host-only tests, ADR 0009.
+- Inventory: offline symlink resolution, reverse symlink lookup and missing-name candidates.
+
 ### Changed
 - M6.3 acceptance: zlib minimal image ≤ boot core ∪ C closure (94 packages today) instead of ≤ 83.
 - Ambiguity is never resolved by picking the first candidate: a path with several owners, or a dependency with several

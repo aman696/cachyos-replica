@@ -2,20 +2,19 @@
 
 | File | Purpose |
 |---|---|
-| `inventory.py` | M6.1 package inventory: ownership, graph, providers, eligibility, mtree verification, diff (library + CLI) |
-| `tests/test_inventory.py` | Host-only unit tests on a synthetic pacman db (run by `make test`, CI-safe) |
-| `host_check.py` | M6.1 acceptance + benchmarks on the real pacman db (local only; read-only) |
-| `probe/` | fanotify-over-OverlayFS probe, run **inside a cachy guest only** |
+| `inventory.py` | M6.1 package inventory (ownership, graph, eligibility, mtree, diff, integrity record, symlink resolution, missing-name candidates) |
+| `discover.py` | M6.2 host side: stage workload, run a fresh discovery VM via frozen cachy 1.0, parse exports as untrusted data, `report.json` |
+| `trace/` | **Guest-only** toolkit: `cachy-trace.c` (fanotify tracer), `trace-run.sh`, `hooks.sh`, `recognize.py` |
+| `workloads/` | Discovery workloads with hand-written expectations (`workload.json`) |
+| `bench_m62.py` | M6.2 benchmark (overhead, coverage, repeatability, held-out, missing, overflow); `--analyze` re-scores saved `raw.json` |
+| `host_check.py` | M6.1 acceptance on the real pacman db |
+| `tests/` | Host-only unit tests (run by `make test`, CI-safe) |
+| `probe/` | M6.1 fanotify-over-OverlayFS probe (guest only) |
 
 ```bash
-python3 -I -B m6/inventory.py build                 # index -> /mnt/shared/AI/vm/cachy-index/inventory.sqlite
-python3 -I -B m6/inventory.py owner /usr/bin/gcc
-python3 -I -B m6/inventory.py closure gcc make
-python3 -I -B m6/inventory.py which zlib.h
-python3 -I -B m6/inventory.py stats
-nice -n 10 python3 -I -B m6/host_check.py m6/runs/m6.1-X   # acceptance (AC power)
+python3 -I -B m6/inventory.py build                       # index + trust record
+nice -n 10 python3 -I -B m6/discover.py run zlib          # one discovery VM -> m6/runs/discover-zlib-*/report.json
+nice -n 10 python3 -I -B m6/bench_m62.py m6/runs/m6.2-X   # full benchmark (AC power, ~5 min, 4 VMs)
 ```
 
-Probe build: `gcc -static -O2 -Wall -Wextra -o fanotify_probe m6/probe/fanotify_probe.c`; import it with `run.sh` and `workload.sh` into a cachy session and run `bash run.sh` there.
-
-Design: `docs/architecture/m6.1-inventory.md`; decisions 0007, 0008.
+Design: `docs/architecture/m6.1-inventory.md`, `docs/architecture/m6.2-discovery.md`; ADRs 0007–0009.
