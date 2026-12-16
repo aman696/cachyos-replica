@@ -1,0 +1,2 @@
+{"description": "Python plugins imported at run time by name from a data file (importlib): json, decimal, xml.etree, zlib, ctypes",
+ "must": ["python", "expat", "libffi", "mpdecimal", "zlib-ng-compat"], "must_not": ["gcc", "nodejs", "sqlite", "libxml2", "curl"]}

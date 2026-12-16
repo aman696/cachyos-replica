@@ -1,0 +1,2 @@
+{"source": "m3/fixture-src", "description": "M3 tally fixture: C build + Python test runner; also touches /tmp and /workspace copies of system files",
+ "must": ["gcc", "binutils", "make", "glibc", "python", "bash"], "must_not": ["nodejs", "perl", "git"]}

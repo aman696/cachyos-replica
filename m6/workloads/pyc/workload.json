@@ -1,0 +1,2 @@
+{"description": "Combined Python + C: Python generates C, gcc builds a shared library loaded with ctypes; make builds a C tool linked with -lz and -lm; Python test drives both",
+ "must": ["python", "gcc", "binutils", "make", "glibc", "zlib-ng-compat", "libffi"], "must_not": ["nodejs", "perl"]}

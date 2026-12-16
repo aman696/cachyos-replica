@@ -1,0 +1,2 @@
+{"description": "Node.js project with a vendored dependency in node_modules (no npm, no network); uses zlib, crypto, child_process",
+ "must": ["nodejs", "glibc", "coreutils", "libuv", "icu"], "must_not": ["gcc", "python", "npm"]}
