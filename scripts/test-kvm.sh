@@ -29,5 +29,5 @@ run m4.3-mock  m4     python3 -I -B -u m4.py runs/$R
 run relay-unit m4     python3 -I -B relay_unit.py
 run gate-unit  m4     env TMPDIR="$tmp" python3 -I -B gate_unit.py
 run gate-abort m4     python3 -I -B -u m4live43.py --abort-selftest runs/$R-abort
-pgrep -u "$USER" -x qemu-system-x86_64 >/dev/null && echo "WARNING: qemu still running"
+pgrep -u "$USER" -f qemu-system-x86_64 >/dev/null && echo "WARNING: qemu still running"
 [ $fail = 0 ] && echo "KVM REGRESSION: PASS ($out)" || { echo "KVM REGRESSION: FAIL ($out)"; exit 1; }

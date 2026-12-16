@@ -1,0 +1,44 @@
+PASS valid manifest accepted with defaults
+PASS manifest refused: unknown key
+PASS manifest refused: bad name
+PASS manifest refused: untrusted base
+PASS manifest refused: pi image used as base
+PASS manifest refused: untrusted extra disk
+PASS manifest refused: cpus 0
+PASS manifest refused: cpus = all host cores
+PASS manifest refused: memory over half of host RAM
+PASS manifest refused: memory 64M
+PASS manifest refused: storage 100G
+PASS manifest refused: size without unit
+PASS manifest refused: model without pi disk
+PASS manifest refused: import.to outside workspace
+PASS manifest refused: import.to with ..
+PASS manifest refused: env sets LD_PRELOAD
+PASS manifest refused: env lowercase key
+PASS manifest refused: setup not a list
+PASS directory import keeps only safe regular files
+PASS .env inside a chosen directory refused
+PASS *.key refused
+PASS symlink inside directory refused
+PASS symlink given directly refused
+PASS ~/.ssh path refused
+PASS missing path reported
+PASS /proc refused
+PASS Pi auth.json refused (never read)
+PASS staged import lands under the chosen folder with its hash
+PASS the same file is not staged twice
+PASS valid export stream parsed
+PASS export stream refused: wrong session nonce
+PASS export stream refused: path with ..
+PASS export stream refused: absolute path
+PASS export stream refused: hash mismatch
+PASS export stream refused: kind not allowed
+PASS export stream refused: duplicate file
+PASS export stream refused: declared size over cap
+PASS export never writes through a symlinked folder
+PASS export does not overwrite without --force
+PASS export overwrites with --force
+PASS export does not follow a symlink at the destination
+PASS history stored; unsafe names skipped
+PASS history that is not JSON lines is refused and the old copy kept
+CACHY UNIT: PASS
