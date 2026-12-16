@@ -514,6 +514,68 @@ class Inventory:
         return self.conn.execute("SELECT path, group_concat(pkg) FROM files WHERE kind!='d' GROUP BY path "
                                  "HAVING count(*) > 1 ORDER BY path").fetchall()
 
+    # symlinks (index data only; the host filesystem is not consulted) ----
+    def _links(self):
+        if not hasattr(self, '_linkmap'):
+            self._linkmap = {p: t for p, t in self.conn.execute("SELECT path, link FROM files WHERE kind='l' AND link IS NOT NULL")}
+        return self._linkmap
+
+    def resolve_path(self, path: str, max_hops=40) -> str | None:
+        """Resolve symlinks in `path` component by component using the index (like realpath, offline).
+        Returns None for loops or malformed input."""
+        if not path.startswith('/') or '\0' in path: return None
+        links = self._links(); parts = [c for c in path.split('/') if c]; out = []; hops = 0
+        while parts:
+            c = parts.pop(0)
+            if c == '.': continue
+            if c == '..':
+                if out: out.pop()
+                continue
+            cur = '/' + '/'.join(out + [c])
+            t = links.get(cur)
+            if t is None: out.append(c); continue
+            hops += 1
+            if hops > max_hops: return None
+            if t.startswith('/'): out = []
+            parts = [x for x in t.split('/') if x] + parts
+        return '/' + '/'.join(out)
+
+    def symlinks_to(self, target: str) -> list[tuple]:
+        """Index symlinks whose fully resolved target is `target`: [(link path, owner)]."""
+        if not hasattr(self, '_rev'):
+            rev = {}
+            for link, pkg in self.conn.execute("SELECT path, pkg FROM files WHERE kind='l'"):
+                r = self.resolve_path(link)
+                if r: rev.setdefault(r, []).append((link, pkg))
+            self._rev = rev
+        return sorted(self._rev.get(target, []))
+
+    def candidates(self, kind: str, name: str) -> list[str]:
+        """Package files that would satisfy a missing `kind` named `name` (offline `pkgfile`)."""
+        q = lambda sql, *a: [r[0] for r in self.conn.execute(sql, a)]
+        if kind == 'commands':
+            return q("SELECT path FROM files WHERE kind!='d' AND path IN (?, ?)", '/usr/bin/' + name, '/usr/sbin/' + name)
+        if kind == 'headers':
+            base = name.rsplit('/', 1)[-1]
+            exact = q("SELECT path FROM files WHERE kind!='d' AND path=?", '/usr/include/' + name)
+            if exact: return exact                        # the compiler's default search path wins
+            return [p for p in q("SELECT path FROM files WHERE base=? AND kind!='d'", base)
+                    if (p.startswith('/usr/include/') or '/include/' in p) and p.endswith('/' + name)]
+        if kind == 'libraries':
+            return q("SELECT path FROM files WHERE kind!='d' AND path IN (?, ?)", f'/usr/lib/lib{name}.so', f'/usr/lib/lib{name}.a')
+        if kind == 'sonames':
+            return q("SELECT path FROM files WHERE kind!='d' AND path=?", '/usr/lib/' + name)
+        if kind == 'python_modules':
+            return q("SELECT path FROM files WHERE kind!='d' AND (path GLOB ? OR path GLOB ? OR path GLOB ? OR path GLOB ?)",
+                     f'/usr/lib/python3.[0-9]*/site-packages/{name}/__init__.py', f'/usr/lib/python3.[0-9]*/site-packages/{name}.py',
+                     f'/usr/lib/python3.[0-9]*/site-packages/{name}.cpython-*.so', f'/usr/lib/python3.[0-9]*/lib-dynload/{name}.cpython-*.so')
+        if kind == 'node_modules':
+            d = name if name.startswith('/usr/lib/node_modules/') else '/usr/lib/node_modules/' + name
+            return q("SELECT path FROM files WHERE kind!='d' AND path=?", d.rstrip('/') + '/package.json')
+        if kind == 'pkgconfig':
+            return q("SELECT path FROM files WHERE kind!='d' AND path IN (?, ?)", f'/usr/lib/pkgconfig/{name}.pc', f'/usr/share/pkgconfig/{name}.pc')
+        raise ValueError(f'unknown kind {kind}')
+
     # eligibility (separate from ownership) ------------------------------
     def package_eligibility(self, name: str) -> tuple[bool, str]:
         m = self.pkgs.get(name)
