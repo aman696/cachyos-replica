@@ -1,0 +1,3 @@
+{"source": "m3/fixture-src", "heldout_of": "fixture-build",
+ "description": "HELD-OUT for fixture-build: build, Python tests, then compare outputs with diff and compress them with gzip",
+ "must": ["gcc", "make", "python", "diffutils", "gzip"], "must_not": ["nodejs", "perl"]}

@@ -1,0 +1,33 @@
+PASS  parse: valid export accepted               
+PASS  parse: data after END                      1 line(s) after END
+PASS  parse: duplicate entry                     entry 'summary.txt': duplicate
+PASS  parse: END count wrong                     END says 3, saw 2 entries
+PASS  parse: END missing                         no END line (export incomplete)
+PASS  parse: invalid base64 chars (ASCII)        entry 'summary.txt': invalid base64 characters
+PASS  parse: non-ASCII byte in base64 body       non-ASCII byte at offset 158
+PASS  parse: truncated, no ENDFILE               entry 'summary.txt': truncated (no ENDFILE)
+PASS  parse: no trailing newline                 export does not end with a newline (incomplete)
+PASS  parse: wrong session nonce                 bad header: 'M2EXPORT v1 session=ffffffffffffffff'
+PASS  parse: raw size over cap                   export larger than cap 188416
+PASS  parse: declared size over 64 KiB           entry 'summary.txt': declared size 70000 > 65536, size mismatch 1 vs 70000
+PASS  parse: one file missing                    file set ['summary.txt'] != ['history.jsonl', 'summary.txt']
+PASS  parse: unlisted file name                  entry 'notes.txt': name not allowed
+PASS  parse: path in name                        entry '../summary.txt': name not allowed
+PASS  parse: hash mismatch                       entry 'summary.txt': sha256 mismatch
+PASS  parse: empty input                         export does not end with a newline (incomplete)
+PASS  restore: untouched copy validates          
+PASS  restore: one flipped byte                  0001/summary.txt: sha256 mismatch
+PASS  restore: file replaced by symlink          0001/history.jsonl: not a regular file
+PASS  restore: extra file in checkpoint          0001: unexpected entries ['.bashrc']
+PASS  restore: file missing                      0001: unexpected entries ['history.jsonl']
+PASS  restore: manifest lists extra file         0001: manifest file set wrong
+PASS  restore: manifest size lie                 0001/summary.txt: size 25 vs manifest 26
+PASS  restore: manifest not JSON                 0001: manifest unreadable (JSONDecodeError)
+PASS  restore: checkpoint dir is a symlink       0001: not a real directory
+PASS  restore: file over 64 KiB                  0001/summary.txt: size 65537 vs manifest 25
+PASS  restore: LATEST points outside store       LATEST points outside the store: '../../etc'
+PASS  restore: LATEST is a regular file          LATEST is not a symlink
+PASS  source store unchanged (tree hash)         fcbe09921903f6ea
+
+UNIT: 30/30 passed  (python optimize=0)
+M2.1 UNIT SUITE: PASS

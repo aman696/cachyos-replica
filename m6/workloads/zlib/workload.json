@@ -1,0 +1,2 @@
+{"source_tarball": "zlib-1.4.tar.gz", "description": "Upstream zlib 1.4 (sha256 checked against trust/sources.json): tar xzf, configure, make, make test. (grep removed from must: configure has no grep call)",
+ "must": ["gcc", "binutils", "make", "glibc", "bash", "coreutils", "sed", "tar", "gzip"], "must_not": ["nodejs", "python", "perl"]}

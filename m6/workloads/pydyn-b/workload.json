@@ -1,0 +1,3 @@
+{"description": "HELD-OUT input for pydyn: other plugins (sqlite3, lzma, bz2, dbm.gnu, libxml2 and libcurl through ctypes)",
+ "heldout_of": "pydyn-a",
+ "must": ["python", "sqlite", "xz", "bzip2", "gdbm", "libxml2", "curl"], "must_not": ["gcc", "nodejs"]}

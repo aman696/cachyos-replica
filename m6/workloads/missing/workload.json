@@ -1,0 +1,6 @@
+{"description": "Needs things absent from the discovery image but installed on the host, plus negative controls",
+ "expect_missing": {"jq": ["commands", "jq"], "yaml.h": ["headers", "libyaml"], "png": ["libraries", "libpng"],
+                    "libyaml-0.so.2": ["sonames", "libyaml"], "attrs": ["python_modules", "python-attrs"],
+                    "semver": ["node_modules", "semver"], "pkg-config": ["commands", "pkgconf"]},
+ "expect_refused": {"codium": "vscodium-bin"}, "expect_unknown": ["cachy-no-such-tool"],
+ "must": [], "must_not": []}

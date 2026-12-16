@@ -1,0 +1,1 @@
+p_json p_sqlite p_lzma p_bz2 p_gdbm p_native

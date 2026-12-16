@@ -1,0 +1,2 @@
+libfast.so
+crc

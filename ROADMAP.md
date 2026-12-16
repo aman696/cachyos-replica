@@ -8,7 +8,7 @@
 | M4.1 / M4.2 / M4.3 | Pi in the guest; live Qwen via relay; hardening | Done (119K benchmark deferred) |
 | M5 | `cachy` launcher — **release 1.0.0** | Done |
 | M6.1 | Package inventory: ownership, graph, providers, eligibility, mtree verification, diff; boot-core split; fanotify/OverlayFS check | Done on `feature/m6.1-inventory` (1.1.0-dev) |
-| M6.2 | `cachy-trace` discovery guest (fixture, zlib) | Planned |
+| M6.2 | `cachy-trace` discovery guest: tracer, missing-name detection, explained reports, benchmarks | Done on `feature/m6.2-discovery` |
 | M6.3 | Resolver, minimal image, validation loop | Planned |
 | M6.4 | Configuration policy and secret scanner | Planned |
 | M6.5 | Content-addressed layers, incremental generation, `layers =` in cachy | Planned — target release 1.1.0 |
