@@ -10,3 +10,5 @@ Short ADRs: context, decision, consequences. Superseded records stay, marked as 
 | [0004](0004-relay-and-engine-gate.md) | Model access only through an allowlisting relay with a fail-closed engine gate | Accepted |
 | [0005](0005-repository-policy.md) | Git repository, ignored evidence, frozen releases | Accepted |
 | [0006](0006-storage-policy.md) | Large artifacts on `/mnt/shared/AI/vm`, no silent fallback | Accepted |
+| [0007](0007-boot-core-split.md) | Split the 134-package base into a 55-package boot core and toolchain layers | Accepted (M6.1) |
+| [0008](0008-fanotify-lower-filesystem-mark.md) | Trace discovery with a fanotify filesystem mark on each read-only lower layer | Accepted (M6.1) |
