@@ -25,11 +25,11 @@ def rss(): return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 n0 = len(opens); t = time.perf_counter()
 st = I.build(I.DEFAULT_DB_ROOT, INDEX, previous=None, log=lambda *_: None)
 res['full_build'] = dict(st, peak_rss_mib=round(rss(), 1))
-allowed = ('/var/lib/pacman/', str(I.STAGING) + '/', str(INDEX.parent) + '/', '/proc/mounts', sys.prefix, sys.base_prefix)
+allowed = ('/var/lib/pacman/', str(I.STAGING) + '/', str(INDEX.parent) + '/', '/proc/mounts', str(I.TRUST_FILE.parent) + '/', sys.prefix, sys.base_prefix)
 outside = sorted({p for p in opens[n0:] if not p.startswith(allowed)})
 check(f'full build: {st["packages"]} packages in {st["seconds"]:.2f} s, index {st["bytes"] / 2**20:.1f} MiB on {INDEX.parent}, '
       f'peak RSS {rss():.0f} MiB', st['packages'] > 1000)
-check('read audit (build): every open was in the pacman db, staging, index dir or /proc/mounts', not outside, outside[:5])
+check('read audit (build): every open was in the pacman db, staging, index dir, trust record or /proc/mounts', not outside, outside[:5])
 res['audit_build'] = {'opens': len(opens) - n0, 'outside': outside}
 
 # 2. incremental no-op rebuild -------------------------------------------------------------------------------
@@ -150,7 +150,7 @@ cnt = lambda p: I.sqlite3.connect(p).execute('SELECT count(*), sum(length(path))
 same &= cnt(bench_idx) == cnt('/mnt/shared/AI/vm/cachy-index/bench-full.sqlite')
 res['incremental'] = {'baseline_full': b0, 'runs': inc, 'full_after': full_after, 'identical_to_full': same}
 check(f'incremental updates (1/10/100 changed) match a full rebuild; full {b0["seconds"]:.2f} s', same and all(r['parsed'] == r['changed'] for r in inc))
-for f in ('bench.sqlite', 'bench-full.sqlite'): (INDEX.parent / f).unlink(missing_ok=True)
+for f in ('bench.sqlite', 'bench-full.sqlite'): (INDEX.parent / f).unlink(missing_ok=True); I.forget_trust(INDEX.parent / f)
 shutil.rmtree(stage, ignore_errors=True)
 
 # 8. lookup speed on the NTFS-resident index -------------------------------------------------------------------

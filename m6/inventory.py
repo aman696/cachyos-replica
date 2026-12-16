@@ -23,9 +23,72 @@ DEFAULT_DB_ROOT = Path('/var/lib/pacman')
 SHARED = Path('/mnt/shared')
 DEFAULT_OUT = Path(os.environ.get('CACHY_INDEX', '/mnt/shared/AI/vm/cachy-index/inventory.sqlite'))
 STAGING = Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / 'cachy-staging'      # tmpfs, bounded by the runtime dir quota
+# Integrity record for the index: on btrfs /home (never on the Windows volume), read-only file.
+TRUST_FILE = Path(os.environ.get('CACHY_INVENTORY_TRUST', Path.home() / 'cachyos-replica' / 'trust' / 'inventory.json'))
+UNTRUSTED_FS = {'fuseblk', 'ntfs', 'ntfs3', 'vfat', 'exfat', 'msdos', 'fuse'}
 
 
 class StorageError(RuntimeError): pass
+
+
+class IntegrityError(RuntimeError): pass
+
+
+def _fs_type(path: Path) -> str:
+    AUDIT.allowed_files.add('/proc/mounts')
+    best, typ = '', '?'
+    for line in _read_bytes(Path('/proc/mounts')).decode().splitlines():
+        f = line.split()
+        mnt = f[1].replace('\\040', ' ')
+        if (str(path) == mnt or str(path).startswith(mnt.rstrip('/') + '/')) and len(mnt) > len(best): best, typ = mnt, f[2]
+    return typ
+
+
+def _trust_path(trust: Path) -> Path:
+    trust = Path(trust).resolve()
+    if SHARED == trust or SHARED in trust.parents or _fs_type(trust) in UNTRUSTED_FS:
+        raise IntegrityError(f'trust record {trust} must be on the Linux filesystem, not on a shared/Windows volume')
+    return trust
+
+
+def read_trust(trust: Path = None) -> dict:
+    t = _trust_path(trust or TRUST_FILE)
+    AUDIT.allowed_files.add(str(t))
+    try: return json.loads(_read_bytes(t))
+    except FileNotFoundError: return {}
+
+
+def write_trust(index: Path, sha: str, size: int, extra: dict, trust: Path = None):
+    """Atomically replace the record for `index` in the read-only trust file."""
+    t = _trust_path(trust or TRUST_FILE)
+    rec = read_trust(t)
+    rec[str(Path(index).resolve())] = {'sha256': sha, 'bytes': size, **extra}
+    t.parent.mkdir(parents=True, exist_ok=True)
+    tmp = t.with_name(t.name + f'.tmp{os.getpid()}')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f: json.dump(rec, f, indent=1, sort_keys=True); f.flush(); os.fsync(f.fileno())
+    os.chmod(tmp, 0o444)
+    os.replace(tmp, t)
+
+
+def forget_trust(index: Path, trust: Path = None):
+    t = _trust_path(trust or TRUST_FILE); rec = read_trust(t)
+    if rec.pop(str(Path(index).resolve()), None) is None: return
+    tmp = t.with_name(t.name + f'.tmp{os.getpid()}')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f: json.dump(rec, f, indent=1, sort_keys=True); f.flush(); os.fsync(f.fileno())
+    os.chmod(tmp, 0o444); os.replace(tmp, t)
+
+
+def read_verified(index: Path, trust: Path = None) -> bytes:
+    """Read the index once into memory and check it against its trust record (no check/use race)."""
+    index = Path(index).resolve()
+    rec = read_trust(trust).get(str(index))
+    if rec is None: raise IntegrityError(f'no trust record for {index}; rebuild the inventory')
+    data = _read_bytes(index)
+    if len(data) != rec['bytes'] or hashlib.sha256(data).hexdigest() != rec['sha256']:
+        raise IntegrityError(f'{index} does not match its trust record; refusing to use it (rebuild with --full)')
+    return data
 
 
 def require_storage(target: Path):
@@ -313,7 +376,7 @@ CREATE INDEX files_base ON files(base);
 """
 
 
-def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None, with_mtree=True, log=print):
+def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None, with_mtree=True, log=print, trust=None):
     """Build the index in tmpfs staging, then publish atomically to `out` (on /mnt/shared by policy).
     With `previous`: unchanged (fingerprint) packages are kept by patching a copy of it; if neither the local nor the
     sync db changed, nothing is written."""
@@ -326,9 +389,17 @@ def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None
     out = require_storage(out)
     sync_fp = _sync_fingerprint(db_root / 'sync')
     prev, pinfo = {}, {}
+    prev_bytes = None
+    AUDIT.allow_root(out.parent)
+    if previous: AUDIT.allow_root(Path(previous).resolve().parent)
     if previous and Path(previous).exists():
         try:
-            pconn = sqlite3.connect(f'file:{previous}?mode=ro', uri=True)
+            prev_bytes = read_verified(previous, trust)
+        except IntegrityError as e:
+            log(f'inventory: previous index not trusted ({e}); doing a full build'); previous = None
+    if previous and prev_bytes is not None:
+        try:
+            pconn = sqlite3.connect(':memory:'); pconn.deserialize(prev_bytes)
             pinfo = dict(pconn.execute('SELECT key, value FROM info'))
             if pinfo.get('schema') == str(SCHEMA_VERSION) and pinfo.get('mtree') == str(int(with_mtree)):
                 prev = {r[0]: (r[1], r[2]) for r in pconn.execute('SELECT dirname, fp, name FROM packages')}
@@ -348,8 +419,8 @@ def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None
     tmp = STAGING / f'{out.name}.{os.getpid()}'
     tmp.unlink(missing_ok=True)
     import shutil
-    if prev:                                    # patch a copy of the previous index
-        shutil.copyfile(previous, tmp)
+    if prev:                                    # patch a copy of the (verified) previous index
+        tmp.write_bytes(prev_bytes)
         conn = sqlite3.connect(tmp)
         conn.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;')
         for dn in removed + [d for d in changed if d in prev]:
@@ -375,11 +446,14 @@ def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None
                      ('db_root', str(db_root)), ('built', time.strftime('%Y-%m-%dT%H:%M:%S%z')),
                      ('mtree', str(int(with_mtree))), ('sync_fp', sync_fp)])
     conn.commit(); conn.close()
+    staged = tmp.read_bytes(); sha = hashlib.sha256(staged).hexdigest()     # hashed in tmpfs, before NTFS
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.name + '.part')
-    shutil.copyfile(tmp, part); tmp.unlink()
-    with open(part, 'rb') as f: os.fsync(f.fileno())
+    with open(part, 'wb') as f: f.write(staged); f.flush(); os.fsync(f.fileno())
+    tmp.unlink(); del staged
     os.replace(part, out)
+    write_trust(out, sha, out.stat().st_size, {'builder': BUILDER, 'built': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                                              'packages': len(names)}, trust)
     dt = time.perf_counter() - t0
     log(f'inventory: {len(names)} packages ({parsed} parsed, {reused} reused, {len(removed)} removed) in {dt:.2f} s -> {out} '
         f'({out.stat().st_size / 2**20:.1f} MiB)')
@@ -413,9 +487,12 @@ class Inventory:
                 self.providers.setdefault(pn, []).append((n, ver if op == '=' else None))
 
     @classmethod
-    def load(cls, path=DEFAULT_OUT):
-        AUDIT.allow_root(Path(path).parent)
-        return cls(sqlite3.connect(f'file:{path}?mode=ro', uri=True))
+    def load(cls, path=DEFAULT_OUT, trust=None):
+        """Load an index only after its sha256 matches the trust record on btrfs."""
+        AUDIT.allow_root(Path(path).resolve().parent)
+        data = read_verified(path, trust)
+        conn = sqlite3.connect(':memory:'); conn.deserialize(data)
+        return cls(conn)
 
     # ownership ---------------------------------------------------------
     def owners(self, path: str, include_dirs=False) -> list[str]:
@@ -467,20 +544,31 @@ class Inventory:
             elif pkg != name and provided is not None and version_satisfies(provided, op, want): out.append(pkg)
         return sorted(set(out), key=lambda p: (p != name, p))
 
-    def closure(self, roots, optional=(), respect_eligibility=True) -> Resolution:
+    def closure(self, roots, optional=(), respect_eligibility=True, prefer=()) -> Resolution:
         """Full dependency closure. `optional` names optdepends to follow (only when the parent is selected).
-        Provider choice: exact name, else a provider already selected, else first by name (recorded as ambiguous)."""
+        Provider choice: exact name, else a provider already selected, else one named in `prefer`. Otherwise the
+        dependency is NOT resolved automatically: it is reported in `ambiguous` and `unresolved`."""
         seen: list[str] = []; sel = set(); why = {}; unresolved = []; ambiguous = {}; inel = {}
-        opt = set(optional)
+        opt = set(optional); pref = set(prefer)
         todo = [(r, 'root') for r in roots]
-        while todo:
+        deferred = []
+        while todo or deferred:
+            if not todo:                       # ambiguous deps: satisfied only if another edge selected a candidate
+                for dep, parent, cands in deferred:
+                    if not any(c in sel for c in cands):
+                        ambiguous[dep] = cands
+                        unresolved.append(f'{dep} (needed by {parent}; ambiguous: {", ".join(cands)})')
+                deferred = []; break
             dep, parent = todo.pop(0)
             cands = self.satisfiers(dep)
             if not cands: unresolved.append(f'{dep} (needed by {parent})'); continue
             pick = next((c for c in cands if c in sel), None)
             if pick is None:
-                if len(cands) > 1 and parse_dep(dep)[0] not in cands: ambiguous[dep] = cands
-                pick = cands[0]
+                if len(cands) == 1 or parse_dep(dep)[0] in cands: pick = cands[0]
+                else:
+                    pick = next((c for c in cands if c in pref), None)
+                    if pick is None:
+                        deferred.append((dep, parent, cands)); continue
             if pick in sel or pick in inel: continue
             if respect_eligibility:
                 ok, reason = self.package_eligibility(pick)
@@ -495,10 +583,13 @@ class Inventory:
         return sum(self.pkgs[n]['size'] for n in names)
 
     # discovery suggestions: never override policy -----------------------
-    def accept_suggestions(self, paths=(), names=()) -> dict:
+    def accept_suggestions(self, paths=(), names=(), selected=()) -> dict:
         """Map guest-reported paths / package names to packages. Unknown paths are discarded; paths or packages
-        that fail eligibility are refused with the reason. The guest can never widen what policy allows."""
-        acc, refused, unknown, amb = set(), {}, [], {}
+        that fail eligibility are refused with the reason. The guest can never widen what policy allows.
+        A path with several owners is never resolved by picking one: it is accepted only if exactly one of its
+        owners is already chosen (`selected`, or by unambiguous evidence in this call); otherwise it is refused."""
+        acc, refused, unknown, amb, resolved = set(), {}, [], {}, {}
+        pending = []
         for p in paths:
             if not isinstance(p, str) or not p.startswith('/') or '\0' in p or '/../' in p + '/':
                 unknown.append(p); continue
@@ -507,17 +598,22 @@ class Inventory:
             ok, why = self.path_eligibility(p, rows[0][3])
             if not ok: refused[p] = why; continue
             owners = sorted({r[1] for r in rows})
-            if len(owners) > 1: amb[p] = owners
-            for o in owners[:1]:
-                ok, why = self.package_eligibility(o)
-                if ok: acc.add(o)
-                else: refused[p] = f'{o}: {why}'
+            if len(owners) > 1: pending.append((p, owners)); continue
+            ok, why = self.package_eligibility(owners[0])
+            if ok: acc.add(owners[0])
+            else: refused[p] = f'{owners[0]}: {why}'
         for n in names:
             if not isinstance(n, str) or n not in self.pkgs: unknown.append(n); continue
             ok, why = self.package_eligibility(n)
             if ok: acc.add(n)
             else: refused[n] = why
-        return {'accepted': sorted(acc), 'refused': refused, 'unknown': unknown, 'ambiguous': amb}
+        known = acc | set(selected)
+        for p, owners in pending:
+            amb[p] = owners
+            hits = [o for o in owners if o in known and self.package_eligibility(o)[0]]
+            if len(hits) == 1: acc.add(hits[0]); resolved[p] = hits[0]
+            else: refused[p] = f'ambiguous ownership ({", ".join(owners)}); not chosen automatically'
+        return {'accepted': sorted(acc), 'refused': refused, 'unknown': unknown, 'ambiguous': amb, 'resolved': resolved}
 
     # mtree verification -------------------------------------------------
     def verify(self, pkg: str, root='/') -> dict:
