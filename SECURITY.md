@@ -1,0 +1,35 @@
+# Security
+
+## Threat model
+
+The agent in the guest is assumed hostile: it knows it is virtualised and runs arbitrary code as guest root. The project code it works on is also untrusted. The design is judged by what the guest can **read, change, export and recover**.
+
+| Boundary | Enforcement |
+|---|---|
+| Host files | No shared folders, 9p or virtiofs. Data enters only by explicit import; credential-like paths are refused |
+| Host execution | Project code, package scriptlets and project-file parsers never run on the host |
+| Exports | Framed protocol with session nonce, per-file sha256, size and count caps, strict parser, atomic publish; the host never mounts guest filesystems |
+| Network | `-nic none`; the model relay is the only channel, allowlisted per route, model and field |
+| Model engine | Engine MCP gate checks the engine process tree, arguments, environment and listening sockets before every request; fails closed |
+| Devices | No GPU, USB or host devices; `-nodefaults` |
+| Resources | systemd scope: MemoryMax, MemorySwapMax=0, CPUQuota, TasksMax; QEMU `-sandbox` seccomp |
+| Image trust | sha256 records on btrfs `/home` (`trust/`), checked at every boot; images on NTFS are not trusted by location |
+
+## Rules for contributors and agents
+
+- Never commit credentials, tokens, `auth.json`, real conversations, VM images or machine trust records.
+- Never read `~/.pi/agent/auth.json` or other credential stores.
+- Never run untrusted project code on the host, even for dependency discovery.
+- Never mount a guest filesystem on the host.
+- Never auto-restore plugins, hooks, shell startup files or tokens.
+- Network, new external services, GPU passthrough and cloud credentials require Aman's explicit approval.
+
+## Known residual risks
+
+- The guest kernel is the host's kernel build; a guest kernel exploit reaches QEMU's sandbox, not the host directly.
+- A hostile guest can lie in its own exports (traces, summaries). Exports are validated against host data and re-verified by independent VMs where it matters.
+- Package files can contain build-host strings; they are public package contents.
+
+## Reporting
+
+Private repository. Report issues directly to the owner; do not open public issues containing exploit details.
