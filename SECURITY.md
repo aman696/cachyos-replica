@@ -32,4 +32,4 @@ The agent in the guest is assumed hostile: it knows it is virtualised and runs a
 
 ## Reporting
 
-Private repository. Report issues directly to the owner; do not open public issues containing exploit details.
+Private GitHub repository (`aman696/cachyos-replica`). Report issues directly to the owner or as private issues there; never publish exploit details. Keep the repository private; publishing needs the owner's decision.

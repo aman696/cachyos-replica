@@ -5,6 +5,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent.parent
 tmp = Path(tempfile.mkdtemp(prefix='m6-unit-', dir=os.environ.get('TMPDIR', '/tmp')))
 os.environ['XDG_RUNTIME_DIR'] = str(tmp / 'run'); (tmp / 'run').mkdir()
+os.environ['CACHY_INVENTORY_TRUST'] = str(tmp / 'trust' / 'inventory.json')
 opens = []
 sys.addaudithook(lambda ev, a: opens.append(str(a[0])) if ev in ('open', 'os.listdir', 'os.scandir') and a and isinstance(a[0], (str, bytes, os.PathLike)) else None)
 spec = importlib.util.spec_from_file_location('inventory', here / 'inventory.py')
@@ -105,7 +106,7 @@ n_open = len(opens)
 st = I.build(DB, out, log=lambda *_: None)
 check('build parses all 21 packages', st['packages'] == 21 and st['parsed'] == 21, st)
 bad_reads = [p for p in opens[n_open:] if not (p.startswith(str(DB)) or p.startswith(str(tmp / 'run')) or
-             p.startswith(str(tmp / 'index')) or p == '/proc/mounts' or p.startswith(sys.prefix) or p.startswith(sys.base_prefix))]
+             p.startswith(str(tmp / 'index')) or p.startswith(str(tmp / 'trust')) or p == '/proc/mounts' or p.startswith(sys.prefix) or p.startswith(sys.base_prefix))]
 check('read audit: build opened nothing outside the pacman db, staging and index', not bad_reads, bad_reads[:5])
 check('read audit: nothing under sysroot was read during build', not any(p.startswith(str(ROOT)) for p in opens[n_open:]))
 inv = I.Inventory.load(out)
@@ -135,11 +136,16 @@ for path, mode, want in [('/etc/ssh/sshd_config', 0o644, False), ('/etc/sudoers'
 
 # ------------------------------------------------------------------ graph: versions, providers, optional, ambiguity
 r = inv.closure(['gcc'])
-check('closure of gcc', r.packages == sorted(['gcc', 'glibc', 'binutils', 'libmpc', 'zlib']), r.packages)
-check('virtual provider with ambiguity recorded (zlib-provider)', r.ambiguous.get('zlib-provider') == ['zlib', 'zlib-ng-compat'], r.ambiguous)
+check('closure of gcc: ambiguous virtual provider NOT chosen automatically', r.packages == sorted(['gcc', 'glibc', 'binutils', 'libmpc'])
+      and r.ambiguous.get('zlib-provider') == ['zlib', 'zlib-ng-compat'] and any('zlib-provider' in u for u in r.unresolved), (r.packages, r.unresolved))
+r = inv.closure(['gcc'], prefer=['zlib'])
+check('ambiguous provider resolved only by explicit preference', 'zlib' in r.packages and 'zlib-ng-compat' not in r.packages and not r.unresolved, r.packages)
 check('versioned provide satisfies versioned dep', inv.satisfiers('zlib-provider>=2') == ['zlib-ng-compat'])
 check('unversioned provide does not satisfy versioned dep', inv.satisfiers('sh>=1') == [])
-check('exact name preferred over providers', inv.satisfiers('sh') == ['bash', 'dash'] and inv.closure(['sh']).packages[0] in ('bash', 'dash'))
+check('virtual name with two providers is ambiguous', inv.satisfiers('sh') == ['bash', 'dash'] and inv.closure(['sh']).ambiguous == {'sh': ['bash', 'dash']})
+r = inv.closure(['sh', 'bash'])
+check('ambiguous dependency satisfied when another edge selects a provider', 'bash' in r.packages and 'dash' not in r.packages and not r.ambiguous, r.__dict__)
+check('exact name preferred over providers', inv.satisfiers('zlib') == ['zlib'])
 check('epoch handled in versioned dep', inv.satisfiers('zlib>=1:1.0') == ['zlib'] and inv.satisfiers('zlib>=2:0') == [])
 check('already-selected provider reused', inv.closure(['zlib-ng-compat', 'binutils']).packages.count('zlib') == 0)
 r = inv.closure(['make'])
@@ -156,8 +162,32 @@ check('suggestion: owned eligible path accepted', 'gcc' in s['accepted'] and 'ma
 check('suggestion: privacy path refused even though owned', 'privacy' in s['refused'].get('/etc/ssh/sshd_config', ''))
 check('suggestion: foreign/third-party refused', '/usr/bin/aurtool' in s['refused'] and '/usr/bin/chatgpt' in s['refused'] and 'aurtool' in s['refused'])
 check('suggestion: unknown, relative and traversal paths discarded', {'/home/user/.ssh/id_ed25519', '/etc/../etc/shadow', 'relative', 'no-such-pkg'} <= set(s['unknown']))
-check('suggestion: ambiguous ownership reported', s['ambiguous'].get('/usr/share/common/file') == ['dup-a', 'dup-b'])
-check('suggestion: nothing refused/unknown was accepted', set(s['accepted']) == {'gcc', 'make', 'dup-a'}, s['accepted'])
+check('suggestion: ambiguous ownership reported and refused (no first-pick)', s['ambiguous'].get('/usr/share/common/file') == ['dup-a', 'dup-b']
+      and 'ambiguous ownership' in s['refused'].get('/usr/share/common/file', ''), s['refused'])
+check('suggestion: nothing refused/unknown/ambiguous was accepted', set(s['accepted']) == {'gcc', 'make'}, s['accepted'])
+s2 = inv.accept_suggestions(paths=['/usr/share/common/file'], selected=['dup-b'])
+check('suggestion: ambiguous ownership resolved by other evidence', s2['accepted'] == ['dup-b'] and s2['resolved'] == {'/usr/share/common/file': 'dup-b'}, s2)
+s3 = inv.accept_suggestions(paths=['/usr/share/common/file'], selected=['dup-a', 'dup-b'])
+check('suggestion: two owners both selected -> still refused', s3['accepted'] == [] and '/usr/share/common/file' in s3['refused'], s3)
+
+# ------------------------------------------------------------------ integrity record on the Linux filesystem
+tf = Path(os.environ['CACHY_INVENTORY_TRUST'])
+rec = json.loads(tf.read_text()).get(str(out.resolve()), {})
+check('trust record written for the index (sha256, size), file read-only', len(rec.get('sha256', '')) == 64 and rec['bytes'] == out.stat().st_size
+      and (tf.stat().st_mode & 0o222) == 0, rec)
+bad_idx = tmp / 'index' / 'tampered.sqlite'; shutil.copyfile(out, bad_idx)
+try: I.Inventory.load(bad_idx); check('index without a trust record refused', False)
+except I.IntegrityError: check('index without a trust record refused', True)
+I.build(DB, bad_idx, log=lambda *_: None)
+raw = bytearray(bad_idx.read_bytes()); raw[len(raw) // 2] ^= 0xFF; bad_idx.write_bytes(bytes(raw))
+try: I.Inventory.load(bad_idx); check('tampered index refused', False)
+except I.IntegrityError: check('tampered index refused', True)
+st_t = I.build(DB, bad_idx, previous=bad_idx, log=lambda *_: None)
+check('tampered previous index is not patched: full rebuild instead', st_t['parsed'] == st_t['packages'], st_t)
+check('rebuilt index loads again', I.Inventory.load(bad_idx).owners('/usr/bin/gcc') == ['gcc'])
+for where in ('/mnt/shared/AI/vm/trust.json', '/mnt/shared/x/../AI/t.json'):
+    try: I.read_trust(Path(where)); check(f'trust record on the shared volume refused ({where})', False)
+    except I.IntegrityError: check(f'trust record on the shared volume refused ({where})', True)
 
 # ------------------------------------------------------------------ mtree verification
 v = inv.verify('bash', root=ROOT)
@@ -175,13 +205,13 @@ check('verify: privacy-policy files are skipped, never read', len(v['skipped']) 
 check('verify: reads only files the index lists for the package', vr == [str(ROOT / 'usr/bin/ssh')], vr)
 
 # ------------------------------------------------------------------ incremental update and diff
+out2 = tmp / 'index' / 'inventory2.sqlite'
+I.build(DB, out2, log=lambda *_: None)
 time.sleep(0.01)
 shutil.rmtree(DB / 'local' / 'make-4.4.1-2')
 pkg('make', '4.4.1-3', ['usr/bin/make'], depends=['glibc', 'guile>=3'], write=False)
 pkg('cmake', '4.1-1', ['usr/bin/cmake'], depends=['glibc'], write=False)
 shutil.rmtree(DB / 'local' / 'oldlib-1.0-1')
-out2 = tmp / 'index' / 'inventory2.sqlite'
-shutil.copyfile(out, out2)
 st2 = I.build(DB, out2, previous=out2, log=lambda *_: None)
 check('incremental: only changed packages re-parsed', st2['parsed'] == 2 and st2['reused'] == 19, st2)
 out3 = tmp / 'index' / 'inventory3.sqlite'
