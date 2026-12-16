@@ -1,0 +1,37 @@
+# Notes for AI coding sessions
+
+Read this before changing anything. The owner (Aman) wants short, plain answers with numbers.
+
+## Hard rules
+
+- Do not install host packages, read private projects, change GPU bindings or connect accounts without Aman's explicit approval.
+- Never run untrusted project code, package scriptlets or project-file parsers on the host. Discovery happens in offline guests.
+- Never mount a guest filesystem on the host. Guest data leaves only through the framed export channel.
+- Never read or copy `~/.pi/agent/auth.json` or any credential store. Never type tokens, passwords or API keys.
+- Never auto-restore plugins, hooks, shell startup files or tokens into a guest.
+- Keep guest networking disabled. Deny `strata_mcp`, remote fetches and admin routes in the relay.
+- Ask before any download or new external service. Ask before accessing a real repository.
+- GPU passthrough, cloud credentials and the 119K benchmark retry are deferred.
+- Keep `~/.local/share/baloo`; never suggest deleting it.
+- Stop only processes you started (by PID). Always stop the model engine after a run.
+
+## Resource limits for heavy runs
+
+- AC power only; run with `nice -n 10`.
+- Stop if MemAvailable < 1.5 GiB, commit/swap headroom < 2 GiB, or free VRAM < 300 MiB.
+- Never retry a failed run size. Ask Aman to close Zen before 512K+ context runs.
+- No RAM, firmware, BIOS, power, fan or GPU-tool changes. No quality evals for stock quants.
+
+## Storage
+
+- `/mnt/shared` is NTFS (ntfs-3g). New files there only in **uncompressed** folders (an ntfs-3g update corrupts new compressed files). `/mnt/shared/AI/vm` is uncompressed.
+- Large artifacts → `/mnt/shared/AI/vm/…`. M6 layers → `/mnt/shared/AI/vm/cachy-layers/` (30 GiB cap). If `/mnt/shared` is not mounted, fail; never fall back to `/home`.
+- Trust records stay on btrfs `/home` in `trust/`.
+
+## Repository
+
+- `releases/cachy-*` are frozen and read-only. Never edit; make a new version.
+- `runs/` directories are local evidence (real conversations); never commit them.
+- Workflow, commit style and tests: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/architecture](docs/architecture/README.md).
+- `make test` must stay green and CI-safe (no KVM, images, network, real pacman db or credentials).
+- Keep M5 (`bin/cachy`) working throughout development.

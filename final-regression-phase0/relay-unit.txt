@@ -1,0 +1,44 @@
+PASS valid chat request                 -> allowed
+PASS GET /v1/models                     -> allowed
+PASS admin route                        -> refused: route not allowed: POST /admin/shutdown
+PASS slots/props route                  -> refused: route not allowed: GET /props
+PASS completions route (not chat)       -> refused: route not allowed: POST /v1/completions
+PASS strata_mcp                         -> refused: denied field(s): ['strata_mcp']
+PASS mcp_servers                        -> refused: denied field(s): ['mcp_servers']
+PASS other model                        -> refused: model: model not allowed: gpt-x
+PASS n=4 (parallel samples)             -> refused: denied field(s): ['n']
+PASS temperature 5                      -> refused: temperature: out of range [0,2]
+PASS non-function tool                  -> refused: tools: tools: only function tools
+PASS chat_template_kwargs extra key     -> refused: chat_template_kwargs: only enable_thinking
+PASS body over 2 MiB                    -> refused: body 3145826 > 2097152
+PASS not JSON                           -> refused: body is not JSON
+PASS missing messages                   -> refused: missing messages
+PASS clamp max_tokens 1e6 -> 32768, drop unknown fields ['seed', 'logit_bias', 'user']
+PASS missing max_tokens gets the cap
+PASS real Pi request (golden)                     -> allowed
+PASS image part in user content                   -> refused: messages: messages[1].content[1]: only text parts
+PASS extra key in a text part                     -> refused: messages: messages[1].content[0]: only text parts
+PASS unknown role "function"                      -> refused: messages: messages[16]: role not allowed: function
+PASS unknown key on a message                     -> refused: messages: messages[0]: unexpected key(s) ['mcp_server']
+PASS tool call to a tool not allowed              -> refused: messages: messages[2].tool_calls[0].name: tool not allowed: fetch
+PASS tool call arguments not JSON                 -> refused: messages: messages[2].tool_calls[0].arguments: not JSON
+PASS tool call arguments a list                   -> refused: messages: messages[2].tool_calls[0].arguments: not an object
+PASS tool call id with odd characters             -> refused: messages: messages[2].tool_calls[0].id: bad id
+PASS tool result for an unknown call              -> refused: messages: messages[3]: tool result for unknown call nosuchcall
+PASS content as a number                          -> refused: messages: messages[0].content: content must be a string or a list of text parts
+PASS extra tool "fetch" offered                   -> refused: tools: tools must be a list of at most 4
+PASS duplicate tool                               -> refused: tools: tools must be a list of at most 4
+PASS tool renamed to "fetch" (count stays 4)      -> refused: tools: tools[3].name: tool not allowed: fetch
+PASS duplicate tool (count stays 4)               -> refused: tools: tools[3]: duplicate tool read
+PASS history calls a tool not offered now         -> refused: history calls tool(s) not offered: ['write']
+PASS schema with $ref                             -> refused: tools: tools[0].parameters.path: unexpected key(s) ['$ref']
+PASS schema with unknown keyword                  -> refused: tools: tools[1].parameters: unexpected key(s) ['x-host-exec']
+PASS schema top level not object                  -> refused: tools: tools[1].parameters: top level must be an object schema
+PASS schema bad type name                         -> refused: tools: tools[1].parameters.command.type: file
+PASS schema required names a missing property     -> refused: tools: tools[1].parameters.required: bad
+PASS extra key on tool function                   -> refused: tools: tools[0].function: unexpected key(s) ['server']
+PASS tool_choice names a tool not allowed         -> refused: tool_choice: tool_choice: tool not allowed: fetch
+PASS tool_choice for an allowed tool              -> allowed
+PASS schema nested 10 deep                        -> refused: tools: tools[1].parameters.deep.items.items.items.items.items.items.items.items:
+PASS golden request is forwarded unchanged after rebuilding
+RELAY UNIT: PASS
