@@ -200,13 +200,22 @@ The rule is reject, not redact, so it can't fail silently. The report says which
 5. **Dotfiles:** none by default (proposal). Allow an explicit per-file list (e.g. `.gitconfig` stripped of user.email) through the existing import refusals.
 6. **Storage budget:** for `/mnt/shared/AI/vm/cachy-layers` (proposal: 30 GiB cap with least-recently-used cleanup), and the CPU/RAM limits for discovery VMs (proposal: 2 CPU, 2 GiB, same scope caps).
 
+## 11a. Amendments after M6.1 (2026-12-16)
+
+- **Core:** "core" in §6 and §8 means the **boot core**: closure of `filesystem bash coreutils util-linux gawk python`, 55 packages, 0.30 GiB ([ADR 0007](../decisions/0007-boot-core-split.md)). The 134-package M3 base is boot core 55 + C 37 + other 42.
+- **M6.3 acceptance:** package count ≤ |boot core ∪ C closure| (94 today), not ≤ 83.
+- **Tracer:** FAN_MARK_FILESYSTEM on each read-only lower layer, validated across OverlayFS ([ADR 0008](../decisions/0008-fanotify-lower-filesystem-mark.md)). fanotify reports resolved symlink targets.
+- **Eligibility:** beyond foreign packages, packages from non-official sync repositories, and packages not pgp-validated, are ineligible.
+- **Index location:** `/mnt/shared/AI/vm/cachy-index/inventory.sqlite` (120 MiB, rebuildable); staging in tmpfs.
+- **Storage budget:** 30 GiB for layers, allocated on demand; never garbage-collect layers referenced by sessions.
+
 ## 12. Milestones
 
 | Milestone | Content | Acceptance |
 |---|---|---|
 | M6.1 | Inventory and indexes (host-only, unit-tested): ownership, graph, basename, mtree verification, inventory diff | Owner lookups match `pacman -Qo` on 1000 sampled paths. The read audit shows no access outside the pacman db and owned files. |
 | M6.2 | `cachy-trace` (static C, fanotify) and discovery guest; fixture + zlib | The trace for zlib names gcc, make, binutils and glibc. Tracer overhead < 20%. The trace export passes the strict parser; a hostile trace is refused. |
-| M6.3 | Resolver, minimal image, validation loop | zlib: the minimal image passes `make test` with the same hashes as M3.2. Package count ≤ the C closure (83). ≤ 3 rounds. |
+| M6.3 | Resolver, minimal image, validation loop | zlib: the minimal image passes `make test` with the same hashes as M3.2. Package count ≤ boot core ∪ C closure (94; amended, §11a). ≤ 3 rounds. |
 | M6.4 | Config policy and secret scanner | Every /etc file is classified. The scanner catches planted test secrets (key, token, email, username) with zero false accepts. No aman/host strings in any image. |
 | M6.5 | Layers and incremental generation; cachy integration (`layers =`) | A second project reuses shared layers (0 rebuilds). An upgrade simulation invalidates only affected layers. Build and boot times measured. |
 | M6.6 | Pilot on a real project | Requires decision 1 |
