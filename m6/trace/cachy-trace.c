@@ -95,15 +95,17 @@ int main(int argc, char **argv) {
     setpgid(c, c);
     if (stall > 0) usleep((useconds_t)stall * 1000);
     struct pollfd pf = {fd, POLLIN, 0};
-    int status = 0, done = 0, timed_out = 0; long tdone = 0;
+    int status = 0, done = 0, timed_out = 0; long tdone = 0, tlast = 0;
     for (;;) {
-        poll(&pf, 1, 50);
+        poll(&pf, 1, done ? 10 : 50);
+        long before = events;
         drain(fd, self);
+        if (events != before) tlast = now_ms();
         if (!done) {
             pid_t w = waitpid(c, &status, WNOHANG);
-            if (w == c) { done = 1; tdone = now_ms(); }
+            if (w == c) { done = 1; tdone = tlast = now_ms(); }
             else if (now_ms() - t0 > (long)timeout * 1000) { kill(-c, SIGKILL); timed_out = 1; }
-        } else if (now_ms() - tdone > 200) break;
+        } else if (now_ms() - tlast > 50) break;     /* queue quiet for 50 ms after the workload ended */
     }
     drain(fd, self);
     int ex = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
