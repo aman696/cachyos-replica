@@ -228,4 +228,22 @@ releases/cachy-1.0.0 (read-only, SHA256SUMS verified). bin/cachy points to it.
 Unit 43/43 and the full end-to-end VM test, both run from the release folder.
 Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchanged.
 
-# M6: design only. Proposal in m6/M6-ARCHITECTURE.md (no implementation yet)
+# M6: design. Proposal now in docs/architecture/m6-selective-replication.md
+
+# Phase 0: Git repository, 2026-12-16
+- Local Git repository on `main`. Baseline commit with tag `v1.0.0`; no invented history.
+- `.gitignore` excludes runs/ (real conversations), images, trust records and fixture.git; m3/make-fixture.sh rebuilds fixture.git with the pinned hash.
+- Docs, ADRs 0001–0006, `make test` (host-only, also in CI), `make test-kvm`.
+- KVM regression via scripts/test-kvm.sh: 11/11 PASS (final-regression-phase0/).
+
+# M6.1: package inventory, 2026-12-16 — PASS (m6/runs/m6.1-a, m6.1-b; fanotify probe m6/runs/m6.1-fanotify)
+- m6/inventory.py reads only the pacman db (local and sync) and /proc/mounts. The audit hook confirmed no other opens.
+  - Full build 4.4–5.3 s, 169 MiB peak RSS, index 120 MiB on /mnt/shared/AI/vm/cachy-index.
+  - Incremental update: 0.05 s with no change (nothing written); about 2.0 s for 1, 10 or 100 changed packages, of which 0.95 s is the NTFS write. Identical to a full rebuild.
+- Owner lookups vs `pacman -Qo` on 1000 paths: 0 mismatches. vercmp vs pacman on 300 real pairs: 0 mismatches. Unit tests 59/59.
+- Graph: 832 versioned dependencies, 1002 optional dependencies, 6 virtual dependencies with several providers (none in planned layers), 0 multi-owner files.
+  21 ineligible packages: 20 foreign, 1 third-party repository.
+- Boot core: 55 packages, 0.30 GiB. C layer: +39 packages. zlib target (core ∪ C): 94, against the legacy 134 (= 55 + 37 + 42 other). ADR 0007.
+- The M3 resolver chose providers in iteration order. With pacman's exact-name rule the same roots give 137 packages (+ ca-certificates, ca-certificates-mozilla, dbus-units).
+- mtree check of the boot core: 24,325 files OK; 2 mismatches, both locally edited configs (/etc/shells, /etc/locale.gen).
+- fanotify across OverlayFS, in a cachy 1.0 guest: the lower-filesystem, overlay-filesystem and overlay-mount marks all saw all 11 expected accesses and reported the same 151 paths. stat-only, O_PATH and missing files were not seen, as expected. The host resolved the trace to 23 packages (closure 83); /etc/passwd and /etc/group were refused by policy. ADR 0008.

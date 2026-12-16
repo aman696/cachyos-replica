@@ -12,6 +12,16 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `make test` (host-only) and `make test-kvm` (local KVM regression); CI workflow for host-only tests.
 - `trust/base-images.example.json` for tests that need a trust file but no images.
 
+- M6.1 package inventory (`m6/inventory.py`): ownership index, dependency graph with versioned dependencies, virtual
+  providers and optional edges, pacman-compatible `vercmp`, package and path eligibility, discovery-suggestion filter,
+  mtree verification, incremental updates and inventory diff with stale-layer detection.
+- `m6/host_check.py` (acceptance on the real pacman db) and `m6/tests/test_inventory.py` (59 host-only tests).
+- fanotify-over-OverlayFS probe (`m6/probe/`), run inside a cachy guest.
+- ADR 0007 (boot core of 55 packages vs. legacy 134) and ADR 0008 (lower-filesystem fanotify mark).
+
+### Changed
+- M6.3 acceptance: zlib minimal image ≤ boot core ∪ C closure (94 packages today) instead of ≤ 83.
+
 ### Fixed
 - `bin/cachy-1.0` symlink pointed at a missing path.
 - `bin/cachy` no longer hard-codes the checkout path.

@@ -31,3 +31,5 @@ Prefill overhead ≈ 0.5–1 %; decode differences of ±5 % change sign between 
 | Checkpoint / history | 1–2 MiB / ≈ 8 KiB per conversation |
 | Live checkpoint freeze | ≈ 1.6 s |
 
+M6 benchmarks: [m6.md](m6.md).
+
