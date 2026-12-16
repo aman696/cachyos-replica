@@ -192,11 +192,12 @@ def score(rep: dict, expect: dict) -> dict:
     must, must_not = set(expect.get('must', [])), set(expect.get('must_not', []))
     out = {'must': len(must), 'found': sorted(must & direct), 'missed': sorted(must - direct),
            'coverage': round(len(must & direct) / len(must), 3) if must else None,
-           'false_positives': sorted(must_not & image)}
+           'false_positives': sorted(must_not & direct),           # traced evidence for something the workload doesn't use
+           'must_not_via_closure': sorted((must_not & image) - direct)}   # pulled in only as a dependency (not a trace error)
     if 'expect_missing' in expect:
-        got = {k.split(':', 1)[1]: v for k, v in rep['missing'].items()}
+        got = {k.partition(':')[2]: v for k, v in rep['missing'].items()}
         ok = {n: (n in got and got[n]['kind'] == kind and got[n]['result'] == f'selected {pkg}') for n, (kind, pkg) in expect['expect_missing'].items()}
-        ref = {n: any(n == k.split(':', 1)[1] and pkg in v for k, v in rep['refused'].items()) for n, pkg in expect.get('expect_refused', {}).items()}
+        ref = {n: any(n == k.partition(':')[2] and pkg in v for k, v in rep['refused'].items()) for n, pkg in expect.get('expect_refused', {}).items()}
         unk = {n: n in got and got[n]['result'].startswith('unknown') for n in expect.get('expect_unknown', [])}
         out.update(missing_detected=ok, refused_as_expected=ref, unknown_as_expected=unk,
                    missing_coverage=round(sum(ok.values()) / len(ok), 3))
