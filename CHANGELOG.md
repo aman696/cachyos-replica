@@ -11,18 +11,22 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `m3/make-fixture.sh`: rebuilds the nested fixture repository reproducibly (hash pinned in `m3/PIN`).
 - `make test` (host-only) and `make test-kvm` (local KVM regression); CI workflow for host-only tests.
 - `trust/base-images.example.json` for tests that need a trust file but no images.
-
 - M6.1 package inventory (`m6/inventory.py`): ownership index, dependency graph with versioned dependencies, virtual
   providers and optional edges, pacman-compatible `vercmp`, package and path eligibility, discovery-suggestion filter,
   mtree verification, incremental updates and inventory diff with stale-layer detection.
-- `m6/host_check.py` (acceptance on the real pacman db) and `m6/tests/test_inventory.py` (59 host-only tests).
+- `m6/host_check.py` (acceptance on the real pacman db) and `m6/tests/test_inventory.py` (70 host-only tests).
 - fanotify-over-OverlayFS probe (`m6/probe/`), run inside a cachy guest.
 - ADR 0007 (boot core of 55 packages vs. legacy 134) and ADR 0008 (lower-filesystem fanotify mark).
+- Inventory integrity record: the index is hashed in tmpfs before publishing and the sha256 is kept in `trust/inventory.json` (read-only, Linux filesystem). `Inventory.load` and incremental builds verify it from one in-memory read; a mismatch refuses use or forces a full rebuild.
+- Private GitHub remote `aman696/cachyos-replica`; README, installation and security docs updated.
 
 ### Changed
 - M6.3 acceptance: zlib minimal image ≤ boot core ∪ C closure (94 packages today) instead of ≤ 83.
+- Ambiguity is never resolved by picking the first candidate: a path with several owners, or a dependency with several
+  providers, is accepted only through other evidence (`selected`) or an explicit `prefer`; otherwise it is refused and reported.
 
 ### Fixed
+- CI: cachy unit suites need ≥ 3 cores and are skipped with a reason on the 2-core runner.
 - `bin/cachy-1.0` symlink pointed at a missing path.
 - `bin/cachy` no longer hard-codes the checkout path.
 

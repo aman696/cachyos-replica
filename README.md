@@ -57,6 +57,12 @@ Not in the repository (see `.gitignore`): `runs/` evidence (real agent conversat
 
 Threat model and reporting: [SECURITY.md](SECURITY.md). Notes for AI coding sessions: [AGENTS.md](AGENTS.md).
 
+## Repository
+
+Hosted privately on GitHub: `https://github.com/aman696/cachyos-replica` (visibility **private**, confirmed 2026-12-16 with `gh repo view`). Do not make it public or add a license without the owner's decision.
+
+CI: GitHub Actions `host-tests` runs `make test` on every push (no secrets, KVM or images). On the 2-core private runner the cachy unit suites are skipped with a printed reason; they run locally.
+
 ## License
 
-None chosen yet. Private repository; all rights reserved until the owner decides.
+None chosen yet. All rights reserved until the owner decides.

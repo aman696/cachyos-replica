@@ -15,7 +15,7 @@ No root is needed after QEMU is installed. Nothing else is installed on the host
 ## Setup
 
 ```bash
-git clone <private remote> ~/cachyos-replica      # or use the existing checkout
+git clone https://github.com/aman696/cachyos-replica.git ~/cachyos-replica   # private; needs gh auth
 cd ~/cachyos-replica
 make test                                         # host-only checks
 m3/make-fixture.sh                                # recreate m3/fixture.git (hash-pinned)
