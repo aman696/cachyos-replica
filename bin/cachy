@@ -1,2 +1,4 @@
 #!/usr/bin/bash
-exec python3 -I -B /home/aman/cachyos-replica/releases/cachy-1.0.0/m5/cachy.py "$@"
+# cachy launcher: runs the frozen 1.0.0 release from this checkout.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I -B "$here/../releases/cachy-1.0.0/m5/cachy.py" "$@"
