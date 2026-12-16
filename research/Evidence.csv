@@ -1,0 +1,44 @@
+﻿ID,Source,Section or item,Scope,URL,Accessed
+S01,Install Docker Sandboxes,Linux prerequisites and Install on Ubuntu,"Product requirements, no native Arch support stated",https://docs.docker.com/ai/sandboxes/install/,2026-12-16
+S02,sbx-releases/README.md at main · docker/sbx-releases,"Manual install, Ubuntu and Rocky Linux 8",Vendor packaging guidance,https://github.com/docker/sbx-releases/blob/main/README.md,2026-12-16
+S03,Releases · docker/sbx-releases,v0.56.0 assets,Vendor DEB and RPM artifacts observed in release listing,https://github.com/docker/sbx-releases/releases,2026-12-16
+S04,Release v0.56.0 · docker/sbx-releases,"Bug fixes, Linux KVM diagnostic","Pinned comparison release, no execution here",https://github.com/docker/sbx-releases/releases/tag/v0.56.0,2026-12-16
+S05,Debian Support · Issue #106 · docker/sbx-releases,"Issue 106, community PKGBUILD for 0.28.3",Historical anecdote only,https://github.com/docker/sbx-releases/issues/106,2026-12-16
+S06,Base images for sandbox workloads,Built-in kits and Use your own Linux image,Distinguishes host support from workload userspace,https://docs.docker.com/ai/sandboxes/customize/author/base-images/,2026-12-16
+S07,Architecture,"Workspace storage, storage and persistence, networking",Documented local lifecycle,https://docs.docker.com/ai/sandboxes/architecture,2026-12-16
+S08,Isolation layers,Hypervisor and network isolation,"Vendor security design, no independent audit",https://docs.docker.com/ai/sandboxes/security/isolation,2026-12-16
+S09,Default security posture,"Workspace, skills and credential defaults",Empty workspace does not remove every integration,https://docs.docker.com/ai/sandboxes/security/defaults/,2026-12-16
+S10,Sandbox environment files,Opening overview and Start an environment,Experimental declarative setup,https://docs.docker.com/ai/sandboxes/configuration/environment-files/,2026-12-16
+S11,sbx cp,Description and path requirements,Explicit file transfer,https://docs.docker.com/reference/cli/sbx/cp/,2026-12-16
+S12,Enable NVIDIA GPU passthrough,Prerequisites and bundle preparation,Experimental Linux-only passthrough,https://docs.docker.com/ai/sandboxes/configuration/gpu-passthrough/,2026-12-16
+S13,Use local and hosted models,Connect a custom endpoint,Reference pattern only for Strata,https://docs.docker.com/ai/sandboxes/configuration/models/,2026-12-16
+S14,Supported agents,Local agent list,CLI choices change with release,https://docs.docker.com/ai/sandboxes/agents/,2026-12-16
+S15,containerd/nerdbox: containerd sandbox runtime using vms,"Getting Started, Configuring containerd and Running",Experimental upstream component,https://github.com/containerd/nerdbox,2026-12-16
+S16,libkrun/libkrun,Introduction and supported devices,Virtualization under Linux,https://github.com/libkrun/libkrun,2026-12-16
+S17,libkrun/docs/security-model.md at main · libkrun/libkrun,"Security model, host permissions and virtual devices",Exposure through VMM privileges,https://github.com/libkrun/libkrun/blob/main/docs/security-model.md,2026-12-16
+S18,dagsommer/boks,Verification and prerequisites,"Maintainer tests on WSL2, no CachyOS validation",https://github.com/dagsommer/boks,2026-12-16
+S19,The Definitive KVM (Kernel-based Virtual Machine) API Documentation — The Linux Kernel documentation,"KVM API, introduction",Device access prerequisite,https://docs.kernel.org/virt/kvm/api.html,2026-12-16
+S20,Arch Linux - qemu-system-x86 11.1.4-1 (x86_64),Arch x86_64 package listing,"Availability, not evidence of installation",https://archlinux.org/packages/extra/x86_64/qemu-system-x86/,2026-12-16
+S21,Arch Linux - libkrun 1.19.8-3 (x86_64),Arch x86_64 package listing,"Availability, not evidence of installation",https://archlinux.org/packages/extra/x86_64/libkrun/,2026-12-16
+S22,Security — QEMU documentation,"Untrusted entities, virtualization use case, supported machines, least privilege",Upstream conditions for QEMU security support,https://www.qemu.org/docs/master/system/security.html,2026-12-16
+S23,‘microvm’ virtual platform (microvm) — QEMU documentation,Introduction and limitations,Default minimal device model,https://www.qemu.org/docs/master/system/i386/microvm.html,2026-12-16
+S24,Firecracker: Lightweight Virtualization for Serverless Applications,"Agache et al., NSDI 2020, section 3.1",Full paper consulted for design only,https://www.usenix.org/system/files/nsdi20-paper-agache.pdf,2026-12-16
+S25,CDE: Using System Call Interposition to Automatically Create Portable Software Packages,"Guo and Engler, USENIX ATC 2011, section 4",Uncovered execution paths,https://www.usenix.org/legacy/event/atc11/tech/final_files/GuoEngler.pdf,2026-12-16
+S26,Using reprozip — ReproZip 1.3 documentation,Tracing and configuration,Capture scope and sensitive environment variables,https://docs.reprozip.org/en/stable/packing.html,2026-12-16
+S27,pacman(8) — Arch manual pages,"Query options, --owns",Local package ownership,https://man.archlinux.org/man/pacman.8.en,2026-12-16
+S28,CyberShadow/aconfmgr: A configuration manager for Arch Linux,Introduction and first configuration,Inventory includes altered system files,https://github.com/CyberShadow/aconfmgr,2026-12-16
+S29,Optimized Repositories | CachyOS,Zen 4/5 optimized repositories,CPU level matters for reproducibility,https://wiki.cachyos.org/features/optimized_repos/,2026-12-16
+S30,mkosi(1) — Arch manual pages,Description and distribution options,Arch package-based build path,https://man.archlinux.org/man/mkosi.1.en,2026-12-16
+S31,ld.so(8) - Linux manual page,Loader search and dynamic loading,Static ELF inspection is incomplete,https://man7.org/linux/man-pages/man8/ld.so.8.html,2026-12-16
+S32,containers/bubblewrap: Low-level unprivileged sandboxing tool used by Flatpak and similar projects,Security model and mount namespaces,Local proof is limited to its configuration,https://github.com/containers/bubblewrap,2026-12-16
+S33,Strata/docs/DETAILS.md at main · Niko1221/Strata,Tools from MCP servers,Optional server-side tool behavior,https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md,2026-12-16
+S34,vsock(7) - Linux manual page,Address format,"VM transport, not a policy mechanism",https://man7.org/linux/man-pages/man7/vsock.7.html,2026-12-16
+S35,VFIO - “Virtual Function I/O” — The Linux Kernel documentation,"Groups, devices and usage examples","Group ownership, not reset validation",https://docs.kernel.org/driver-api/vfio.html,2026-12-16
+S36,mount.ntfs(8) — ntfs-3g — Debian experimental — Debian Manpages,Windows hibernation and fast restarting,"Mount safety, no QCOW2 guarantee",https://manpages.debian.org/experimental/ntfs-3g/mount.ntfs.8.en.html,2026-12-16
+S37,libvirt: Disk image chains,Importance of proper backing chain setup,Parent disk and format requirements,https://libvirt.org/kbase/backing_chains.html,2026-12-16
+S38,QEMU disk image utility — QEMU documentation,Check subcommand,Image consistency only,https://www.qemu.org/docs/master/tools/qemu-img.html,2026-12-16
+S39,guestfs-security,Host kernel and guest filesystem trust,Separate analysis appliance,https://libguestfs.org/guestfs-security.1.html,2026-12-16
+S40,libvirt: Domain XML format,Memory backing and locked memory,Locking trades host reclaimability for residency,https://libvirt.org/formatdomain.html,2026-12-16
+S41,Sessions and Context · Pi Documentation,Control session storage,Directory grouping and override,https://docs.pi.dev/latest/sessions,2026-12-16
+S42,Environment variables | ChatGPT Learn,CODEX_HOME and CODEX_SQLITE_HOME,History and credential separation,https://learn.chatgpt.com/docs/config-file/environment-variables,2026-12-16
+S43,How Claude Code works - Claude Code Docs,Work with sessions and resume or fork,Per-directory identity and client semantics,https://code.claude.com/docs/en/how-claude-code-works,2026-12-16

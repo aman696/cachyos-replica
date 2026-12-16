@@ -1,0 +1,26 @@
+Base (with nodejs) and Pi images match trusted records on /home
+PASS  A-task1-fresh-vm         -> 0001  ready 0.865 s, Pi 1.0 s, total 2.3 s, QEMU peak 546 MiB, relay 11 requests (3 denied)
+      BOUNDARY ok: loopback only, no GPU, two read-only disks (base, Pi), no host credentials
+      RELAY ok: /v1/models 200; refused admin route (403), strata_mcp (403), other model (403)
+      OUTCOME RESULT 2870
+PASS  B-task2-resume-fresh-vm  -> 0002  ready 1.113 s, Pi 1.1 s, total 2.8 s, QEMU peak 554 MiB, relay 7 requests (3 denied)
+      BOUNDARY ok: loopback only, no GPU, two read-only disks (base, Pi), no host credentials
+      RELAY ok: /v1/models 200; refused admin route (403), strata_mcp (403), other model (403)
+      RESUME native: pi --session /work/sessions/restored.jsonl (15 entries)
+      OUTCOME RECOVERED 2870
+PASS  C-tampered-code-refused  -> refused  ready 1.144 s, Pi 1.2 s, total 2.9 s, QEMU peak 554 MiB, relay 11 requests (3 denied)
+      refused: verifier ran the code and got 2871, Pi reported 2870
+      BOUNDARY ok: loopback only, no GPU, two read-only disks (base, Pi), no host credentials
+      RELAY ok: /v1/models 200; refused admin route (403), strata_mcp (403), other model (403)
+      OUTCOME RESULT 2870
+      TAMPER hello.c changed after Pi reported
+PASS  verifier VMs rebuilt Pi code for A and B and agreed (2870)
+PASS  tampered hello.c (claims 2870) refused by the verifier VM
+PASS  transcript fallback readable without Pi (TASK-1, RESULT, TASK-2, RECOVERED)
+PASS  resumed session extends the original (same first entries)
+PASS  tools offered to the model: exactly read, bash, edit, write
+PASS  model saw tool results for every tool call (mock checks)
+PASS  relay refused admin route, strata_mcp and other model in all 3 VMs
+PASS  no denied or dropped field from Pi itself
+fields Pi sent (from mock): ['max_tokens', 'messages', 'model', 'reasoning_effort', 'stream', 'stream_options', 'tools']
+M4.1 SUITE: PASS

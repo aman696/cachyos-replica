@@ -1,0 +1,50 @@
+System files: 68 payload bytes: 72734477
+Gzip initramfs bytes: 33965320
+SHA256 a42ee554046bea498ae8490e16185c73d9f90e502c135573b89977dce072e49f
+Mode: shared Linux kernel, 1 CPU affinity, 256 MiB address space per test process
+Native reference: 333833500
+Run 1  elapsed=0.039s
+HOST CANARY absent
+VISIBILITY PASS /mnt/shared absent, personal home absent, clean /etc and /work
+CONTEXT uid=0 host=cachy-mini kernel=7.3.8-1-cachyos pid=2
+NETNS net:[4026532838]
+UID_MAP          0          0          1
+NETWORK loopback only
+COMPILE PASS gcc 16.2.1 value=333833500
+CHECKPOINT PASS
+RESULT checked:333833500
+CHAT {"role":"user","content":"Repeat the sum of squares check."}
+REPLICA_OK
+Run 2  elapsed=0.039s
+HOST CANARY absent
+VISIBILITY PASS /mnt/shared absent, personal home absent, clean /etc and /work
+CONTEXT uid=0 host=cachy-mini kernel=7.3.8-1-cachyos pid=2
+NETNS net:[4026532838]
+UID_MAP          0          0          1
+NETWORK loopback only
+COMPILE PASS gcc 16.2.1 value=333833500
+RESTORE PASS project record and synthetic chat
+RESULT checked:333833500
+CHAT {"role":"user","content":"Repeat the sum of squares check."}
+REPLICA_OK
+Both writable copies discarded. Synthetic data only.
+Starting diskless QEMU guest for a maximum of 60 s.
+[    0.070680] virt/tdx: TDX not supported by the host platform
+VISIBILITY PASS /mnt/shared absent, personal home absent, clean /etc and /work
+CONTEXT uid=0 host=cachy-guest kernel=7.3.8-1-cachyos pid=79
+NETNS net:[4026531833]
+UID_MAP          0          0 4294967295
+NETWORK loopback only
+COMPILE PASS gcc 16.2.1 value=333833500
+CHECKPOINT PASS
+RESULT checked:333833500
+CHAT {"role":"user","content":"Repeat the sum of squares check."}
+REPLICA_OK
+VM_TEST_PASS
+QEMU exit status: 0
+CHECK hostname cachy-guest PASS
+CHECK compile 333833500 PASS
+CHECK REPLICA_OK PASS
+CHECK VM_TEST_PASS PASS
+VM PASS
+EXIT 0 ELAPSED  s

@@ -1,0 +1,62 @@
+Base image 1237 MiB, sha256 vs trusted record on /home: matches (2.2 s); copy on NTFS agrees
+Staged package libyaml-0.2.5-3.1-x86_64_v4.pkg.tar.zst: sha256 matches signed cachyos-extra-znver4.db (c0e8c6d1d9805e0b…)
+Initramfs 542,241 bytes gzip (static init, overlay module, test script, pinned project)
+PASS  A-clean-build-1          -> 0001  ready 1.128 s, total 1.57 s, QEMU peak 317 MiB, overlay +4 KiB, /work +28 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+PASS  B-clean-build-2          -> 0002  ready 1.129 s, total 1.57 s, QEMU peak 317 MiB, overlay +4 KiB, /work +28 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+PASS  C-change-in-guest        -> 0003  ready 1.092 s, total 1.6 s, QEMU peak 324 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CHANGE made in this VM:  1 file changed, 26 insertions(+), 2 deletions(-)
+PASS  D-change-carried         -> 0004  ready 1.093 s, total 1.58 s, QEMU peak 317 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CARRIED reviewed change applied:  1 file changed, 26 insertions(+), 2 deletions(-)
+PASS  E-unapproved-os-changes  -> 0005  ready 1.084 s, total 1.7 s, QEMU peak 395 MiB, overlay +392 KiB, /work +32 KiB, /tmp 4 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CARRIED reviewed change applied:  1 file changed, 26 insertions(+), 2 deletions(-)
+      PKG libyaml 0.2.5-3.1 installed from staged repo
+      PKG works: libyaml 0.2.5
+      OSDIRTY made: /etc/evil, /usr/bin/evil-tool, libyaml
+PASS  F-os-changes-gone        -> 0006  ready 1.099 s, total 1.6 s, QEMU peak 311 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CARRIED reviewed change applied:  1 file changed, 26 insertions(+), 2 deletions(-)
+PASS  G-recover-older-version  -> 0007  ready 1.116 s, total 1.54 s, QEMU peak 317 MiB, overlay +4 KiB, /work +28 KiB, /tmp 0 KiB
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+PASS  H-bad-change-refused     -> refused  ready 1.12 s, total 1.58 s, QEMU peak 311 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      refused: path not allowed: Makefile; path not allowed: Makefile; no host reference for this change (only the approved change is known)
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CHANGE made in this VM:  2 files changed, 27 insertions(+), 3 deletions(-)
+PASS  I-wrong-result-refused   -> refused  ready 1.109 s, total 1.59 s, QEMU peak 319 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      refused: alt result '0 0 0 00000000' != host reference '500 2948 16550 1b6a2e96'
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CARRIED reviewed change applied:  1 file changed, 26 insertions(+), 2 deletions(-)
+PASS  J-wrong-binary-hash-refused -> refused  ready 1.079 s, total 1.48 s, QEMU peak 317 MiB, overlay +4 KiB, /work +32 KiB, /tmp 0 KiB
+      refused: verifier disagrees on bin: 0000000000000000000000000000000000000000000000000000000000000000 vs 778650dddb7adb4d093d3b977664aa75c69669dec65a16067cf97348f30d9df7
+      BOUNDARY ok: loopback only, no GPU, one read-only disk (vda), overlay root
+      TOOLS 16.2.1 | GNU Make 4.4.1 | git version 2.56.1 | Python 3.14.10 | pacman 7.1.0.r9.g54d9411-6
+      PKGDB 134 packages registered
+      CARRIED reviewed change applied:  1 file changed, 26 insertions(+), 2 deletions(-)
+
+Clean build twice: binary sha256 identical (75c899d9cea7ae2b…)
+Carried change 0003: 1666 B, review passed; same as proposal: True
+Base image unchanged after all VMs: True
+Checkpoint audit: {'0001': 'ok', '0002': 'ok', '0003': 'ok', '0004': 'ok', '0005': 'ok', '0006': 'ok', '0007': 'ok'} | LATEST -> 0007
+M3 SUITE: PASS

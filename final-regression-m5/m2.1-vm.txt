@@ -1,0 +1,28 @@
+Base image: 80 system files, 37,746,231 bytes gzip; excluded token in image: absent
+PASS  A-fresh                    expect=publish observed=published 0001 LATEST None->0001  rc=0 0.99s
+PASS  B-restore-clean            expect=publish observed=published 0002 LATEST 0001->0002  rc=0 1.19s
+PASS  C-killed-mid-export        expect=refuse  observed=refused        LATEST 0002->0002  rc=-9 1.11s
+      refused: no END line (export incomplete); VM was killed before a clean stop; QEMU exit status -9; guest did not report VM_TEST_PASS; guest did not report REPLICA_OK
+PASS  D-restore-after-crash      expect=publish observed=published 0003 LATEST 0002->0003  rc=0 1.00s
+PASS  E-hostile-names-sizes      expect=refuse  observed=refused        LATEST 0003->0003  rc=0 1.88s
+      refused: entry '../escape': name not allowed; entry '.bashrc': name not allowed; entry 'summary.txt': declared size 70000 > 65536; entry 'history.jsonl': sha256 mismatch
+PASS  F-restore-oldest           expect=publish observed=published 0004 LATEST 0003->0004  rc=0 1.00s
+PASS  G-valid-then-exit3         expect=refuse  observed=refused        LATEST 0004->0004  rc=0 1.11s
+      refused: guest did not report VM_TEST_PASS; guest did not report REPLICA_OK
+PASS  H-valid-then-killed        expect=refuse  observed=refused        LATEST 0004->0004  rc=-9 0.89s
+      refused: VM was killed before a clean stop; QEMU exit status -9; guest did not report VM_TEST_PASS; guest did not report REPLICA_OK
+PASS  I-valid-no-marker          expect=refuse  observed=refused        LATEST 0004->0004  rc=0 0.98s
+      refused: guest did not report REPLICA_OK
+PASS  J-canary-in-content        expect=refuse  observed=refused        LATEST 0004->0004  rc=0 1.22s
+      refused: excluded fixture content found in export
+PASS  K-data-after-END           expect=refuse  observed=refused        LATEST 0004->0004  rc=0 1.10s
+      refused: 2 line(s) after END
+PASS  L-invalid-encoding         expect=refuse  observed=refused        LATEST 0004->0004  rc=0 1.01s
+      refused: non-ASCII byte at offset 131
+PASS  M-overflow-1MiB            expect=refuse  observed=refused        LATEST 0004->0004  rc=-9 2.24s
+      refused: export larger than cap 188416; VM was killed before a clean stop; QEMU exit status -9; export channel exceeded 188416 bytes; guest did not report VM_TEST_PASS; guest did not report REPLICA_OK
+PASS  N-hang-timeout             expect=refuse  observed=refused        LATEST 0004->0004  rc=-9 10.04s
+      refused: VM timed out; QEMU exit status -9; guest did not report VM_TEST_PASS; guest did not report REPLICA_OK
+PASS  O-clean-after-negatives    expect=publish observed=published 0005 LATEST 0004->0005  rc=0 1.19s
+Checkpoint audit: {'0001': 'ok', '0002': 'ok', '0003': 'ok', '0004': 'ok', '0005': 'ok'} | LATEST -> 0005 | staging leftovers: none
+M2.1 VM SUITE: PASS

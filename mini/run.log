@@ -1,0 +1,31 @@
+System files: 68 payload bytes: 72734477
+Gzip initramfs bytes: 33965351
+SHA256 d49a75d0e75f165b424cb64128b9ff799f9b752315052694beb56c23da2dcc15
+Mode: shared Linux kernel, 1 CPU affinity, 256 MiB address space per test process
+Native reference: 333833500
+Run 1  elapsed=0.037s
+HOST CANARY absent
+VISIBILITY PASS /mnt/shared absent, personal home absent, clean /etc and /work
+CONTEXT uid=0 host=cachy-mini kernel=7.3.8-1-cachyos pid=2
+NETNS net:[4026533030]
+UID_MAP          0          0          1
+NETWORK loopback only
+COMPILE PASS gcc 16.2.1 value=333833500
+CHECKPOINT PASS
+RESULT checked:333833500
+CHAT {"role":"user","content":"Repeat the sum of squares check."}
+REPLICA_OK
+Run 2  elapsed=0.036s
+HOST CANARY absent
+VISIBILITY PASS /mnt/shared absent, personal home absent, clean /etc and /work
+CONTEXT uid=0 host=cachy-mini kernel=7.3.8-1-cachyos pid=2
+NETNS net:[4026533030]
+UID_MAP          0          0          1
+NETWORK loopback only
+COMPILE PASS gcc 16.2.1 value=333833500
+RESTORE PASS project record and synthetic chat
+RESULT checked:333833500
+CHAT {"role":"user","content":"Repeat the sum of squares check."}
+REPLICA_OK
+Both writable copies discarded. Synthetic data only.
+KVM NOT RUN: requires qemu-system-x86_64 and access to /dev/kvm.

@@ -1,0 +1,78 @@
+"""Host-only tests of the relay policy (check_request)."""
+import importlib.util, json, sys
+from pathlib import Path
+s = importlib.util.spec_from_file_location('relay', Path(__file__).resolve().parent / 'relay.py'); R = importlib.util.module_from_spec(s); s.loader.exec_module(R)
+M = R.MODEL; msg = [{'role': 'user', 'content': 'hi'}]
+def body(**kw): return json.dumps({'model': M, 'messages': msg, **kw}).encode()
+cases = [
+ ('valid chat request', 'POST', '/v1/chat/completions', body(stream=True), True),
+ ('GET /v1/models', 'GET', '/v1/models', b'', True),
+ ('admin route', 'POST', '/admin/shutdown', b'{}', False),
+ ('slots/props route', 'GET', '/props', b'', False),
+ ('completions route (not chat)', 'POST', '/v1/completions', body(), False),
+ ('strata_mcp', 'POST', '/v1/chat/completions', body(strata_mcp=True), False),
+ ('mcp_servers', 'POST', '/v1/chat/completions', body(mcp_servers=['x']), False),
+ ('other model', 'POST', '/v1/chat/completions', json.dumps({'model': 'gpt-x', 'messages': msg}).encode(), False),
+ ('n=4 (parallel samples)', 'POST', '/v1/chat/completions', body(n=4), False),
+ ('temperature 5', 'POST', '/v1/chat/completions', body(temperature=5), False),
+ ('non-function tool', 'POST', '/v1/chat/completions', body(tools=[{'type': 'web_search'}]), False),
+ ('chat_template_kwargs extra key', 'POST', '/v1/chat/completions', body(chat_template_kwargs={'enable_thinking': True, 'tools_host': 1}), False),
+ ('body over 2 MiB', 'POST', '/v1/chat/completions', body(stop='x' * (3 * 2**20)), False),
+ ('not JSON', 'POST', '/v1/chat/completions', b'{oops', False),
+ ('missing messages', 'POST', '/v1/chat/completions', json.dumps({'model': M}).encode(), False),
+]
+ok_all = True
+for name, m, p, b, want in cases:
+    ok, clean, info = R.check_request(m, p, b)
+    good = ok == want; ok_all &= good
+    print(('PASS ' if good else 'FAIL ') + f'{name:<34} -> {"allowed" if ok else "refused: " + str(info["denied"])[:70]}')
+ok, clean, info = R.check_request('POST', '/v1/chat/completions', body(max_tokens=10**6, seed=7, logit_bias={'1': 5}, user='x'))
+c = json.loads(clean); good = ok and c['max_tokens'] == R.MAX_TOKENS_CAP and 'logit_bias' not in c and 'seed' not in c and sorted(info['dropped']) == ['logit_bias', 'seed', 'user']
+ok_all &= good; print(('PASS ' if good else 'FAIL ') + f'clamp max_tokens 1e6 -> {c["max_tokens"]}, drop unknown fields {info["dropped"]}')
+ok, clean, info = R.check_request('POST', '/v1/chat/completions', body())
+good = ok and json.loads(clean)['max_tokens'] == R.MAX_TOKENS_CAP; ok_all &= good
+print(('PASS ' if good else 'FAIL ') + 'missing max_tokens gets the cap')
+# --- nested content and tool schemas (M4.3), mutations of a real captured Pi request ---
+import copy
+golden = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'pi-request.json').read_text())
+def mut(f):
+    r = copy.deepcopy(golden); f(r); return json.dumps(r).encode()
+def first(r, role): return next(m for m in r['messages'] if m['role'] == role)
+def first_call(r): return next(m for m in r['messages'] if m.get('tool_calls'))['tool_calls'][0]
+def set_(d, k, v): d[k] = v
+nested = [
+ ('real Pi request (golden)', mut(lambda r: None), True),
+ ('image part in user content', mut(lambda r: first(r, 'user')['content'].append({'type': 'image_url', 'image_url': {'url': 'http://x/y.png'}})), False),
+ ('extra key in a text part', mut(lambda r: first(r, 'user')['content'][0].update(cache_control={'type': 'x'})), False),
+ ('unknown role "function"', mut(lambda r: r['messages'].append({'role': 'function', 'name': 'x', 'content': 'y'})), False),
+ ('unknown key on a message', mut(lambda r: first(r, 'developer').update(mcp_server='host')), False),
+ ('tool call to a tool not allowed', mut(lambda r: first_call(r)['function'].update(name='fetch')), False),
+ ('tool call arguments not JSON', mut(lambda r: first_call(r)['function'].update(arguments='{bad')), False),
+ ('tool call arguments a list', mut(lambda r: first_call(r)['function'].update(arguments='[1]')), False),
+ ('tool call id with odd characters', mut(lambda r: first_call(r).update(id='a b/../c')), False),
+ ('tool result for an unknown call', mut(lambda r: first(r, 'tool').update(tool_call_id='nosuchcall')), False),
+ ('content as a number', mut(lambda r: first(r, 'developer').update(content=5)), False),
+ ('extra tool "fetch" offered', mut(lambda r: r['tools'].append({'type': 'function', 'function': {'name': 'fetch', 'parameters': {'type': 'object'}}})), False),
+ ('duplicate tool', mut(lambda r: r['tools'].append(copy.deepcopy(r['tools'][0]))), False),
+ ('tool renamed to "fetch" (count stays 4)', mut(lambda r: r['tools'][3]['function'].update(name='fetch')), False),
+ ('duplicate tool (count stays 4)', mut(lambda r: r['tools'].__setitem__(3, copy.deepcopy(r['tools'][0]))), False),
+ ('history calls a tool not offered now', mut(lambda r: r.__setitem__('tools', [t for t in r['tools'] if t['function']['name'] != first_call(r)['function']['name']])), False),
+ ('schema with $ref', mut(lambda r: r['tools'][0]['function']['parameters']['properties']['path'].update({'$ref': 'http://x/s.json'})), False),
+ ('schema with unknown keyword', mut(lambda r: r['tools'][1]['function']['parameters'].update({'x-host-exec': True})), False),
+ ('schema top level not object', mut(lambda r: r['tools'][1]['function'].update(parameters={'type': 'string'})), False),
+ ('schema bad type name', mut(lambda r: r['tools'][1]['function']['parameters']['properties']['command'].update(type='file')), False),
+ ('schema required names a missing property', mut(lambda r: r['tools'][1]['function']['parameters']['required'].append('ghost')), False),
+ ('extra key on tool function', mut(lambda r: r['tools'][0]['function'].update(server='host')), False),
+ ('tool_choice names a tool not allowed', mut(lambda r: set_(r, 'tool_choice', {'type': 'function', 'function': {'name': 'fetch'}})), False),
+ ('tool_choice for an allowed tool', mut(lambda r: set_(r, 'tool_choice', {'type': 'function', 'function': {'name': 'bash'}})), True),
+ ('schema nested 10 deep', mut(lambda r: r['tools'][1]['function']['parameters']['properties'].update(
+     deep=__import__('functools').reduce(lambda a, _: {'type': 'array', 'items': a}, range(10), {'type': 'string'}))), False),
+]
+for name, b, want in nested:
+    ok, clean, info = R.check_request('POST', '/v1/chat/completions', b)
+    good = ok == want; ok_all &= good
+    print(('PASS ' if good else 'FAIL ') + f'{name:<44} -> {"allowed" if ok else "refused: " + str(info["denied"])[:80]}')
+ok, clean, info = R.check_request('POST', '/v1/chat/completions', mut(lambda r: None))
+good = ok and json.loads(clean)['messages'] == golden['messages'] and json.loads(clean)['tools'] == golden['tools']
+ok_all &= good; print(('PASS ' if good else 'FAIL ') + 'golden request is forwarded unchanged after rebuilding')
+print('RELAY UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)
