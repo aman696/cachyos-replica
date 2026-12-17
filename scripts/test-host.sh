@@ -18,13 +18,16 @@ run() {  # run NAME DIR CMD...
 }
 run relay-unit        m4                     python3 -I -B relay_unit.py
 run gate-unit         m4                     python3 -I -B gate_unit.py
-# cachy's unit tests use a 2-CPU sample manifest; cachy keeps one host core free, so they need >= 3 cores.
+# cachy's unit tests use a 2-CPU sample manifest and cachy keeps one host core free, so they need >= 3 cores.
+# On smaller hosts (2-core CI runners) they run under a CPU fixture that simulates 4 cores (scripts/cpu_fixture.py);
+# on larger hosts they run natively AND under the fixture, so the fixture itself stays tested.
+fixture="python3 -I -B $root/scripts/cpu_fixture.py 4"
 if [ "$(nproc)" -ge 3 ]; then
   run cachy-unit        m5                     python3 -I -B test_unit.py
   run cachy-1.0.0-unit  releases/cachy-1.0.0/m5 python3 -I -B test_unit.py
-else
-  echo "SKIP  cachy-unit, cachy-1.0.0-unit   host has $(nproc) cores; tests need >= 3 (run locally)"
 fi
+run cachy-unit-cpu4       m5                      $fixture test_unit.py
+run cachy-1.0.0-unit-cpu4 releases/cachy-1.0.0/m5 $fixture test_unit.py
 for t in "$root"/m6/tests/test_*.py; do
   [ -e "$t" ] || continue
   run "m6-$(basename "$t" .py)" m6 python3 -I -B "tests/$(basename "$t")"
