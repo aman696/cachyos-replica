@@ -55,8 +55,9 @@ def go(sess, w, mode, tag):
     res['guard'].append(guard())
     r = D.guest_run(sess, w, mode, tag, out / 'evidence' / sess.name)
     t = r.get('trace')
-    rec = {'mode': mode, 'elapsed_ms': r['meta']['elapsed_ms'], 'exit': r['meta']['workload_exit'], 'outputs': r['meta']['outputs'],
-           'missing': r['missing']}
+    rec = {'mode': mode, 'elapsed_ms': r['meta']['elapsed_ms'], 'exit': r['meta']['workload_exit'], 'outputs': {k: v['sha256'] for k, v in r['outputs'].items()}, 'outputs_claim_ok': all(v['claimed_match'] for v in r['outputs'].values()),
+           'golden': D.check_golden(expect[w], r['outputs'], out / 'evidence' / sess.name, tag),
+           'missing': r['missing'], 'mem_peak': r['meta']['mem_peak']}
     if mode != 'plain':
         rec.update(valid=bool(t and t['valid']), trace_error=r.get('trace_error'),
                    traced_ms=t['elapsed_ms'] if t else None, events=t['events'] if t else None,
@@ -111,8 +112,12 @@ for w in MAIN:
     union_direct = frozenset().union(*directs)
     summary['workloads'][w] = {
         'plain_ms': med(plain), 'traced_ms': med(traced), 'traced_wall_ms': med(wall),
-        'overhead': round(med(traced) / med(plain) - 1, 3) if plain and traced else None,
+        # workload tracing overhead (workload runtime under the tracer) and complete wall-clock overhead (adds tracer
+        # start-up, the final queue drain and writing the trace), both against the median plain run
+        'overhead_workload': round(med(traced) / med(plain) - 1, 3) if plain and traced else None,
+        'overhead_workload_ms': round(med(traced) - med(plain)) if plain and traced else None,
         'overhead_wall': round(med(wall) / med(plain) - 1, 3) if plain and wall else None,
+        'overhead_wall_ms': round(med(wall) - med(plain)) if plain and wall else None,
         'events': a1[0]['events'], 'paths': a1[0]['paths'], 'valid_all': all(r['valid'] for r in tr), 'exit_all_zero': all(r['exit'] == 0 for r in rs),
         'direct': len(directs[0]), 'image': len(images[0]), 'superset': len(superset),
         'size_reduction': reps[0]['summary']['size_reduction'],
@@ -121,7 +126,9 @@ for w in MAIN:
         'coverage': sc['coverage'], 'missed': sc['missed'], 'false_positives': sc['false_positives'],
         'repeat_direct_identical': len(set(directs)) == 1, 'repeat_image_identical': len(set(images)) == 1,
         'repeat_direct_jaccard_min': round(min(len(d) / len(union_direct) for d in directs), 3) if union_direct else None,
-        'repeat_path_counts': pathsets, 'repeat_outputs_identical': len({json.dumps(r['outputs'], sort_keys=True) for r in disc}) == 1,
+        'repeat_path_counts': pathsets, 'repeat_outputs_identical': len({json.dumps(r['outputs'], sort_keys=True) for r in disc}) == 1 and all(r['outputs'] for r in disc),
+        'outputs_per_run': len(disc[0]['outputs']), 'golden_all_runs': all(r['golden']['ok'] for r in rs),
+        'guest_hash_claims_ok': all(r['outputs_claim_ok'] for r in rs), 'guest_mem_peak_mib': round(max(r['mem_peak'] for r in rs) / 2**20, 1),
         'direct_diff': sorted(union_direct - frozenset.intersection(*directs)),
         'refused': reps[0]['refused'], 'unknown_count': reps[0].get('unknown_count'), 'aliases': sorted(reps[0]['aliases']),
         'excluded_volatile': reps[0]['excluded_volatile'],
@@ -142,9 +149,9 @@ summary['overflow'] = {'valid': ov['valid'], 'reason': ov['reason'], 'trace_erro
 summary['vms'] = res['vms']; summary['guard_min'] = [min(g[0] for g in res['guard']), min(g[1] for g in res['guard'])]
 (out / 'summary.json').write_text(json.dumps(summary, indent=1, default=list))
 for w, v in summary['workloads'].items():
-    log(f'{w:8s} plain {v["plain_ms"]} ms traced {v["traced_ms"]} ms (+{v["overhead"]:.1%}; wall +{v["overhead_wall"]:.1%}) '
+    log(f'{w:8s} plain {v["plain_ms"]} ms traced {v["traced_ms"]} ms workload +{v["overhead_workload_ms"]} ms ({v["overhead_workload"]:+.1%}); wall +{v["overhead_wall_ms"]} ms ({v["overhead_wall"]:+.1%}) '
         f'direct {v["direct"]} image {v["image"]}/{v["superset"]} (-{v["size_reduction"]:.1%}) cov {v["coverage"]} FP {v["false_positives"]} '
-        f'missed {v["missed"]} repeat direct={v["repeat_direct_identical"]} image={v["repeat_image_identical"]} outputs={v["repeat_outputs_identical"]}')
+        f'missed {v["missed"]} repeat direct={v["repeat_direct_identical"]} image={v["repeat_image_identical"]} outputs={v["repeat_outputs_identical"]} ({v["outputs_per_run"]} files) golden={v["golden_all_runs"]}')
 log('heldout', json.dumps(summary['heldout']))
 log('missing', json.dumps(summary['missing']))
 log('overflow', json.dumps(summary['overflow']))
