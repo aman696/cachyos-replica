@@ -1,0 +1,12 @@
+{
+ "description": "Loads libGL.so.1 (libglvnd), whose dependency opengl-driver has two providers (mesa, nvidia-utils); no pin: must fail explicitly",
+ "must": [
+  "libglvnd"
+ ],
+ "must_not": [],
+ "expect_m63": "fail",
+ "expect_reason": "ambiguous",
+ "golden": {
+  "result.txt": "libGL.so.1 loaded\n"
+ }
+}

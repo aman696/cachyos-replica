@@ -1,0 +1,18 @@
+{
+ "source": "m6/workloads/ambiguous",
+ "description": "Same as ambiguous, with an explicit reviewed pin: mesa provides opengl-driver",
+ "pins": [
+  "mesa"
+ ],
+ "must": [
+  "libglvnd",
+  "mesa"
+ ],
+ "must_not": [
+  "nvidia-utils"
+ ],
+ "expect_m63": "pass",
+ "golden": {
+  "result.txt": "libGL.so.1 loaded\n"
+ }
+}
