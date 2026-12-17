@@ -1,3 +1,21 @@
-{"description": "HELD-OUT input for pydyn: other plugins (sqlite3, lzma, bz2, dbm.gnu, libxml2 and libcurl through ctypes)",
+{
+ "description": "HELD-OUT input for pydyn: other plugins (sqlite3, lzma, bz2, dbm.gnu, libxml2 and libcurl through ctypes)",
  "heldout_of": "pydyn-a",
- "must": ["python", "sqlite", "xz", "bzip2", "gdbm", "libxml2", "curl"], "must_not": ["gcc", "nodejs"]}
+ "must": [
+  "python",
+  "sqlite",
+  "xz",
+  "bzip2",
+  "gdbm",
+  "libxml2",
+  "curl"
+ ],
+ "must_not": [
+  "gcc",
+  "nodejs"
+ ],
+ "golden": {
+  "result.txt": "p_json {\"a\": 1}\np_sqlite 42\np_lzma 76\np_bz2 45\np_gdbm ok\np_native libxml2,libcurl\n"
+ },
+ "expect_m63": "pass"
+}

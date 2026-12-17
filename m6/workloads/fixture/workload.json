@@ -1,2 +1,22 @@
-{"source": "m3/fixture-src", "description": "M3 tally fixture: C build + Python test runner; also touches /tmp and /workspace copies of system files",
- "must": ["gcc", "binutils", "make", "glibc", "python", "bash"], "must_not": ["nodejs", "perl", "git"]}
+{
+ "source": "m3/fixture-src",
+ "description": "M3 tally fixture: C build + Python test runner; also touches /tmp and /workspace copies of system files",
+ "must": [
+  "gcc",
+  "binutils",
+  "make",
+  "glibc",
+  "python",
+  "bash"
+ ],
+ "must_not": [
+  "nodejs",
+  "perl",
+  "git"
+ ],
+ "golden": {
+  "result.txt": "tests/data/a.txt => 3 11 52 7805dee8\n"
+ },
+ "baseline": "c",
+ "expect_m63": "pass"
+}

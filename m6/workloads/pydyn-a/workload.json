@@ -1,2 +1,21 @@
-{"description": "Python plugins imported at run time by name from a data file (importlib): json, decimal, xml.etree, zlib, ctypes",
- "must": ["python", "expat", "libffi", "mpdecimal", "zlib-ng-compat"], "must_not": ["gcc", "nodejs", "sqlite", "libxml2", "curl"]}
+{
+ "description": "Python plugins imported at run time by name from a data file (importlib): json, decimal, xml.etree, zlib, ctypes",
+ "must": [
+  "python",
+  "expat",
+  "libffi",
+  "mpdecimal",
+  "zlib-ng-compat"
+ ],
+ "must_not": [
+  "gcc",
+  "nodejs",
+  "sqlite",
+  "libxml2",
+  "curl"
+ ],
+ "golden": {
+  "result.txt": "p_json {\"a\": 1}\np_decimal 0.142857\np_xml x\np_zlib 18\np_ctypes 8\n"
+ },
+ "expect_m63": "pass"
+}

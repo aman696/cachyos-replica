@@ -1,2 +1,3 @@
 zlib-1.4/libz.a
 zlib-1.4/example
+result.txt
