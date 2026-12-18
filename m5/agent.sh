@@ -63,6 +63,10 @@ fi
 if [[ -n $RELAY ]]; then python3 /cachy/relay_guest.py > /tmp/relay.log 2>&1 & fi
 if [[ -n ${CACHY_NET:-} && -n $NET ]]; then
   # network = "internet": no network card; HTTP(S) proxy on 127.0.0.1:3128 whose only exit is the host filter (WARP, public sites only)
+  if [[ ! -s /etc/ca-certificates/extracted/tls-ca-bundle.pem && -f /cachy/mozilla.trust.p11-kit ]]; then
+    install -m 644 /cachy/mozilla.trust.p11-kit /usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit   # tmpfs overlay
+    update-ca-trust extract || log "update-ca-trust failed"
+  fi
   python3 /cachy/net_guest.py "$NET" 3128 > /tmp/net.log 2>&1 &
   for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/3128) 2>/dev/null && break; sleep 0.1; done
   P=http://127.0.0.1:3128

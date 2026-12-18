@@ -76,6 +76,7 @@ def atomic_write(p, data):
 # ---------------------------------------------------------------- manifest
 MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'import', 'env', 'setup'}
 NETWORK_MODES = ('none', 'internet')
+MOZILLA_TRUST = Path('/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit')   # ca-certificates-mozilla
 
 def trusted():
     return json.loads(TRUST.read_text())
@@ -349,6 +350,9 @@ def build_initramfs(sess, cfg, nonce, helper, rundir):
     net = cfg.get('network', 'none') == 'internet' and not helper
     if net:
         for f in ('netmux.py', 'net_guest.py'): shutil.copyfile(TOP / 'net' / f, root / 'cachy' / f)
+        # HTTPS needs root certificates; the M3 base images lack ca-certificates-mozilla. Copy only the packaged, public
+        # Mozilla list (never /etc/ca-certificates: locally added CAs stay on the host); the guest extracts the bundle.
+        if MOZILLA_TRUST.is_file(): shutil.copyfile(MOZILLA_TRUST, root / 'cachy' / 'mozilla.trust.p11-kit')
     pi = next((d for d in cfg['disks'] if d.startswith('pi-')), '')
     conf = dict(CACHY_NAME=cfg['name'], CACHY_SESSION=nonce, CACHY_PI=f'/opt/{pi}' if pi else '', CACHY_IMPORT_TO=cfg['import_to'], CACHY_NET='1' if net else '')
     (root / 'cachy' / 'config.sh').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in conf.items()))
