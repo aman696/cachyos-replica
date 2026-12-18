@@ -128,7 +128,13 @@ else:
     b1 = R.build(inv, pl, lambda *_: None, s1, tmp / 'trust' / 't1.json', tmp / 'root')
     b2 = R.build(inv, pl, lambda *_: None, s2, tmp / 'trust' / 't2.json', tmp / 'root')
     check('build: image written, read-only, hash recorded', (s1 / pl['name'] / 'base.img').exists() and not os.access(s1 / pl['name'] / 'base.img', os.W_OK) or os.getuid() == 0)
-    check('build: identical selection gives a bit-identical image', b1['sha256'] == b2['sha256'], f"{b1['sha256'][:12]} {b2['sha256'][:12]}")
+    same = b1['sha256'] == b2['sha256']
+    if not same:   # show which superblock fields differ (e2fsprogs versions differ in what E2FSPROGS_FAKE_TIME covers)
+        h = [dict(l.split(':', 1) for l in sp.run(['/usr/sbin/dumpe2fs' if Path('/usr/sbin/dumpe2fs').exists() else 'dumpe2fs', '-h', str(d / pl['name'] / 'base.img')],
+             capture_output=True, text=True).stdout.splitlines() if ':' in l) for d in (s1, s2)]
+        print('superblock differences:', {k: (h[0].get(k, '').strip(), h[1].get(k, '').strip()) for k in set(h[0]) | set(h[1]) if h[0].get(k) != h[1].get(k)})
+        print('mke2fs version:', sp.run(['/usr/sbin/mkfs.ext4' if Path('/usr/sbin/mkfs.ext4').exists() else 'mkfs.ext4', '-V'], capture_output=True, text=True).stderr.splitlines()[:1])
+    check('build: identical selection gives a bit-identical image', same, f"{b1['sha256'][:12]} {b2['sha256'][:12]}")
     check('build: second call reuses, never overwrites', R.build(inv, pl, lambda *_: None, s1, tmp / 'trust' / 't1.json', tmp / 'root')['reused'])
     man = json.loads((s1 / pl['name'] / 'MANIFEST.json').read_text())
     exc = {x['path']: x['reason'] for x in man['build']['excluded']}
