@@ -280,3 +280,7 @@ Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchange
   - libglvnd turned out not to be ambiguous on this host, so it became `virtual-dep`.
 - **M6.2 rerun (m6.2-bench-d):** the deterministic outputs are equal on repeat for all 5 workloads, and every golden matches. Tracer overhead is +39–68 ms per workload and +99–127 ms wall.
 - **Regression:** make test PASS. scripts/test-kvm.sh 11/11 PASS (final-regression-m6.3). releases/cachy-1.0.0 unchanged.
+- **Fix after merge (2026-12-19):** images were not reproducible across time. e2fsck and resize2fs wrote the real time into the superblock's 'Last checked', and the unit test missed it because its two builds ran within the same second.
+  - The builder now pins that field with `tune2fs -T`, and the test builds 1.1 s apart.
+  - A rebuild of base-m6-7f5bf75acbbc differs from the recorded image only in that field and the superblock checksum.
+  - Existing images and their trust records are unchanged. They are reused by key, never rebuilt.

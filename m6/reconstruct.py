@@ -247,7 +247,7 @@ def build(inv, pl: dict, log=print, store: Path = None, trust: Path = None, root
         size = int(tsize * 1.3) + 64 * 2**20; size -= size % 4096
         with open(img, 'wb') as f: f.truncate(size)
         fs_uuid = str(uuid.UUID(pl['key'][:32]))
-        env = {'PATH': '/usr/bin:/usr/sbin', 'LC_ALL': 'C', 'E2FSPROGS_FAKE_TIME': str(EPOCH)}
+        env = {'PATH': '/usr/bin:/usr/sbin', 'LC_ALL': 'C', 'TZ': 'UTC', 'E2FSPROGS_FAKE_TIME': str(EPOCH)}
         sp.run(['mkfs.ext4', '-q', '-F', '-L', 'cachy-m6', '-m', '0', '-O', '^has_journal', '-U', fs_uuid,
                 '-N', str(int(len(seen) * 1.2) + 2048), '-E', f'root_owner=0:0,hash_seed={fs_uuid}', '-d', str(tpath), str(img)],
                check=True, env=env)
@@ -258,6 +258,8 @@ def build(inv, pl: dict, log=print, store: Path = None, trust: Path = None, root
         blocks = int(next(l for l in info.splitlines() if l.startswith('Block count:')).split()[-1])
         bsize = int(next(l for l in info.splitlines() if l.startswith('Block size:')).split()[-1])
         os.truncate(img, blocks * bsize)
+        # e2fsck/resize2fs before 1.47.4 stamp the real time into 'Last checked'; pin it to the epoch for every version
+        sp.run(['tune2fs', '-T', time.strftime('%Y%m%d%H%M%S', time.gmtime(EPOCH)), str(img)], check=True, env=dict(env, TZ='UTC'), capture_output=True)
         fsck = sp.run(['e2fsck', '-fn', str(img)], env=env, capture_output=True, text=True)
         if fsck.returncode != 0: raise ReconstructionError('built filesystem fails e2fsck', {'fsck': fsck.stdout[-2000:]})
         digest = _sha_file(img); nbytes = img.stat().st_size

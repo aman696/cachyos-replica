@@ -1,6 +1,6 @@
 """Host-only tests for m6/reconstruct.py: selection reasons, explicit failures, pins, baseline, trust records,
 append-only environment registry, golden validation and (where mkfs.ext4 can read tar) a real image build. CI-safe."""
-import importlib.util, json, os, re, subprocess as sp, sys, tempfile
+import time, importlib.util, json, os, re, subprocess as sp, sys, tempfile
 from pathlib import Path
 here = Path(__file__).resolve().parent.parent
 tmp = Path(tempfile.mkdtemp(prefix='m6-rec-', dir=os.environ.get('TMPDIR', '/tmp')))
@@ -126,6 +126,7 @@ if not ver or tuple(map(int, ver.groups())) < (1, 47, 1):
 else:
     s1, s2 = tmp / 's1', tmp / 's2'
     b1 = R.build(inv, pl, lambda *_: None, s1, tmp / 'trust' / 't1.json', tmp / 'root')
+    time.sleep(1.1)        # builds in different seconds: any real timestamp leaking into the image changes its hash
     b2 = R.build(inv, pl, lambda *_: None, s2, tmp / 'trust' / 't2.json', tmp / 'root')
     check('build: image written, read-only, hash recorded', (s1 / pl['name'] / 'base.img').exists() and not os.access(s1 / pl['name'] / 'base.img', os.W_OK) or os.getuid() == 0)
     same = b1['sha256'] == b2['sha256']
