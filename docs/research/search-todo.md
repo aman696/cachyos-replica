@@ -45,9 +45,9 @@ Legend: **[S]** short (under an hour), **[M]** medium, **[L]** large, **[A]** ne
 - [ ] **[S]** Measure how much time goes to Tor versus Qwen per run, and tune timeouts (90 s for onion).
 
 ## 6. Privacy and safety
-- [ ] **[A]** **Searches in Tor mode leave through WARP, not Tor** (audit 2026-12-19). The scout's page downloads use Tor, but its web searches go to the SearXNG VM, which uses WARP. So Cloudflare and the search engines see the queries from this machine's WARP identity. Options: a second SearXNG VM on Tor (some engines block Tor) or the current setup clearly labelled.
+- [x] Decided by Aman (2026-12-19): surface-web searches go through SearXNG on WARP on purpose (speed); Tor is for onion/dark-web searches and page downloads. Not a leak.
 - [ ] **[S]** WARP drop window: the filter re-checks WARP every 60 s. Check what WARP's proxy port does while disconnected; if it could pass traffic directly, check before each connection.
-- [ ] **[S]** Job files on `/mnt/shared` (NTFS) are readable from Windows and by any local user; consider a private folder on Linux, or encryption, for sensitive research.
+- [x] Decided by Aman (2026-12-19): job files on `/mnt/shared` being readable from Windows is acceptable.
 - [ ] **[S]** A new Tor circuit per site, not only per session.
 - [ ] **[S]** Delete job transcripts and page lists after N days (they're stored in `/mnt/shared/AI/vm/cachy-research-jobs`).
 - [ ] **[S]** Review the stop-list with test phrases, including false positives on legitimate pages.
