@@ -190,6 +190,103 @@ EMPTY = '<html><head><title>x</title></head><body><div id="app"></div><script>lo
 okr = sc8.read('q', dict(url='http://js.example.org/', title='t', snippet='', kind='web', label='', engine='searxng', marked=False)) if not sc8.__setattr__('fetch_raw', lambda u, t: (EMPTY, 'text/html', len(EMPTY))) else None
 check('scout: JavaScript-only page counts as failed (so the next result is tried)', okr is False and 'http://js.example.org/' not in sc8.pages)
 
+# ------------------------------------------------------------------ agent scout (Qwen chooses each action)
+import agent_scout as A
+ONION = 'xp44cagis447k3lpb4wwhcqukix6cgqokbuys24vmxmbzmaq2gjvc2yd.onion'
+LINKED = WEB_PAGE.replace('</body>', f'<a href="http://{ONION}/">Guardian SecureDrop page</a><a href="/about">About us</a>'
+                          f'<a href="javascript:x()">js</a><a href="report.pdf">Annual report PDF</a></body>')
+def agent_fetch(url, t):
+    if 'securedrop.org/directory' in url: return LINKED, 'text/html', len(LINKED)
+    return scout_fetch(url, t)
+class ScriptedAgent:
+    """Plays the model: each step is a function of the last observation."""
+    def __init__(self, steps): self.steps, self.obs, self.n = steps, [], 0; self.helper = FakeQwen()
+    def __call__(self, msgs, mt):
+        if msgs[0]['content'] != A.SYSTEM: return self.helper(msgs, mt)
+        self.obs.append(msgs[-1]['content']); self.msgs = msgs
+        f = self.steps[self.n] if self.n < len(self.steps) else (lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'again'}})
+        self.n += 1; a = f(self.obs[-1])
+        return a if isinstance(a, str) else 'Okay: ' + json.dumps(a), 50, 10
+def rid(o, word): return re.search(r'(R\d+) \([^)]*\)[^\n]*' + word, o).group(1)
+def lid(o, word): return re.search(r'(L\d+) [^\n]*' + word, o).group(1)
+steps = [lambda o: 'I will search now',
+         lambda o: {'thought': 't', 'action': 'search', 'args': {'kind': 'web', 'q': 'securedrop directory'}},
+         lambda o: {'action': 'open', 'args': {'id': 'https://evil.example/'}},
+         lambda o: {'action': 'open', 'args': {'id': rid(ALL(), 'securedrop.org')}},
+         lambda o: json.dumps({'thought': 'flat args', 'action': 'note', 'page': 'P1', 'claim': 'The directory lists outlets with onion services', 'quote': 'accept documents through onion services, including The Guardian and NRK.'}) + '}',
+         lambda o: {'action': 'note', 'args': {'page': 'P1', 'claim': 'x', 'quote': 'this sentence is not on the page at all'}},
+         lambda o: {'action': 'open', 'args': {'id': lid(ALL(), 'Guardian SecureDrop page')}},
+         lambda o: {'action': 'note', 'args': {'page': 'P2', 'claim': 'The Guardian runs a SecureDrop onion service', 'quote': 'Welcome to The Guardian SecureDrop.'}},
+         lambda o: {'action': 'note', 'args': {'page': 'P2', 'claim': 'UNSUPPORTED the Guardian has 500 journalists', 'quote': 'share documents with our journalists securely.'}},
+         lambda o: {'action': 'more', 'args': {'page': 'P2'}},
+         lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'second'}},
+         lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'third over budget'}},
+         lambda o: {'action': 'rm', 'args': {'path': '/'}},
+         lambda o: {'action': 'finish', 'args': {}}]
+A_obs = []
+def ALL(): return '\n'.join(ag.obs)
+class Capture(ScriptedAgent):
+    def __call__(self, msgs, mt):
+        r = super().__call__(msgs, mt)
+        if msgs[0]['content'] == A.SYSTEM and msgs[-1]['role'] == 'user' and 'results for' in msgs[-1]['content']: A_obs.append(msgs[-1]['content'])
+        if msgs[0]['content'] == A.SYSTEM and msgs[-1]['role'] == 'user' and msgs[-1]['content'].count('Links on this page'): A_obs.append(msgs[-1]['content'])
+        return r
+ag = Capture(steps)
+sa = A.AgentScout({'question': 'Which news organisations run SecureDrop onion services?', 'profile': 'short', 'network': 'tor', 'driver': 'agent'},
+                  tmp / 'agent1', chat=ag, fetcher=agent_fetch, engines=ENG)
+st = sa.run()
+ra = json.loads((tmp / 'agent1' / 'run.json').read_text())
+na = [json.loads(l) for l in (tmp / 'agent1' / 'dossier.jsonl').read_text().splitlines()]
+pa = [json.loads(l)['url'] for l in (tmp / 'agent1' / 'pages.jsonl').read_text().splitlines()]
+obs = '\n'.join(ag.obs)
+check('agent: run ends on finish', st == 'complete', st)
+check('agent: a reply without a JSON action is re-asked, not fatal', 'Reply with ONE JSON object' in obs)
+check('agent: a typed URL cannot be opened (only R/L ids shown by the program)', 'is not a result or link shown to you' in obs and not any('evil' in u for u in pa))
+check('agent: follows a link from an opened page to an onion page', f'http://{ONION}/' in pa, pa)
+links_obs = next(o for o in ag.obs if 'Links on this page' in o).split('Links on this page:')[1]
+check('agent: javascript: and PDF links are never offered', 'javascript' not in links_obs and 'pdf' not in links_obs.lower(), links_obs[-400:])
+check('agent: relative links resolved', 'https://securedrop.org/about' in links_obs)
+check('agent: non-verbatim quote rejected at once', 'is not on P1 word for word' in obs and ra['rejected_quotes'] == 1)
+check('agent: unsupported claim dropped before the dossier', ra['unsupported_notes'] == 1 and len(na) == 2 and not any('500' in n['claim'] for n in na), (ra['unsupported_notes'], len(na)))
+check('agent: search budget enforced (2 web searches in short)', 'No "web" searches left' in obs and ra['used_queries']['web'] == 2)
+check('agent: unknown actions refused', 'Unknown action "rm"' in obs)
+check('agent: notes keep the step they were made in', sorted(n['round'] for n in na) == [5, 8], [n['round'] for n in na])
+check('agent: tolerates args next to "action" and a trailing extra brace (seen live)', 1 in [n['round'] - 4 for n in na])
+check('agent: page text marked untrusted', 'page text (untrusted)' in obs)
+check('agent: old observations are shortened in context', any(m['content'].endswith('(shortened)') for m in ag.msgs if m['role'] == 'user'))
+res_a = Gt.gate(tmp / 'agent1', tmp / 'agent1-clean')
+check('agent: output passes the same host gate', res_a['ok'] and res_a['notes'] == 2, res_a)
+sb = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent2', chat=ScriptedAgent([]), fetcher=scout_fetch, engines=ENG)
+check('agent: step budget stops a model that never finishes', sb.run() == 'stopped: step budget' and json.loads((tmp / 'agent2' / 'run.json').read_text())['rounds'] == 10)
+sc_ = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent3', chat=ScriptedAgent([lambda o: 'no'] * 5), fetcher=scout_fetch, engines=ENG)
+check('agent: 3 unusable replies in a row stop the run', sc_.run() == 'stopped: model gave no usable action')
+sd = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent4', chat=ScriptedAgent([lambda o: {'action': 'search', 'args': {'kind': 'onion', 'q': 'x'}}, lambda o: {'action': 'finish'}]), fetcher=scout_fetch, engines=ENG)
+sd.run()
+check('agent: onion search refused outside Tor mode', json.loads((tmp / 'agent4' / 'run.json').read_text())['used_queries'] == {'web': 0, 'onion': 0})
+
+BADLINK = WEB_PAGE.replace('</body>', '<a href="http://x.org/">free child porn</a></body>')
+sx_ = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent5', chat=ScriptedAgent([
+    lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'securedrop'}}, lambda o: {'action': 'open', 'args': {'id': 'R1'}}, lambda o: {'action': 'finish'}]),
+    fetcher=lambda u, t: (BADLINK, 'text/html', len(BADLINK)) if 'securedrop.org' in u else scout_fetch(u, t), engines=ENG)
+sx_.run(); r5 = json.loads((tmp / 'agent5' / 'run.json').read_text())
+check('agent: a page with abuse indicators is dropped unread and its site blocked', r5['pages'] == 0 and r5['blocked_hosts'] == ['securedrop.org'], r5)
+
+check('quotes: curly vs straight apostrophes, dashes and special spaces count as equal (seen live)',
+      S.norm("the organization's Landing Page - \"SecureDrop\"") == S.norm('the organization\u2019s\u00a0Landing Page \u2013 \u201cSecureDrop\u201d'))
+hint = A.mismatch('accept documents through email services, including', S.norm(WEB_PAGE))
+check('agent: a rejected quote says where it stopped matching', '"...accept documents through"' in hint and 'onion services' in hint and 'email services' in hint, hint)
+bn = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'tor'}, tmp / 'agent6', chat=ScriptedAgent([
+    lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'securedrop'}}, lambda o: {'action': 'open', 'args': {'id': 'R1'}},
+    lambda o: {'action': 'note', 'args': {'page': 'P1', 'notes': [
+        {'claim': 'Outlets accept documents via onion services', 'quote': 'accept documents through onion services, including The Guardian and NRK.'},
+        {'claim': 'Sources should use Tor Browser', 'quote': 'Sources should use Tor Browser.'},
+        {'claim': 'bad', 'quote': 'nothing like this is on the page anywhere'}]}},
+    lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'x'}}] + [lambda o: {'action': 'more', 'args': {'page': 'P1'}}] * 10),
+    fetcher=scout_fetch, engines=ENG)
+bn.run(); r6 = json.loads((tmp / 'agent6' / 'run.json').read_text())
+check('agent: several notes in one step', r6['notes'] == 2 and r6['rejected_quotes'] == 1, (r6['notes'], r6['rejected_quotes']))
+check('agent: warned 3 steps before the step budget ends', any('3 steps left' in m['content'] for m in bn_msgs()) if (bn_msgs := (lambda: [m for m in bn.chat.msgs if m['role'] == 'user'])) else False)
+
 # ------------------------------------------------------------------ gate
 res = Gt.gate(out, tmp / 'clean1')
 check('gate: clean scout output passes', res['ok'] and res['notes'] == 2 and res['refused_notes'] == 0, res)

@@ -16,15 +16,16 @@ out = Path(args[0]); out.mkdir(parents=True, exist_ok=True)
 qs = json.loads((HERE / 'eval' / 'questions.json').read_text())[:int(opt.get('--limit', 20))]
 profiles = str(opt.get('--profiles', 'plain,short')).split(',')
 net = str(opt.get('--net', 'tor'))
+driver = str(opt.get('--driver', 'script'))
 tag = time.strftime('%m%d%H%M')
 results = json.loads((out / 'results.json').read_text()) if (out / 'results.json').exists() else {}
 for i, q in enumerate(qs, 1):
     for prof in profiles:
-        key = f'q{i:02d}-{prof}'
+        key = f'q{i:02d}-{prof}' + ('' if driver == 'script' else f'-{driver}')
         if key in results: continue
-        name = f's6{tag[-4:]}-{i:02d}{prof[0]}'
+        name = f's6{tag[-4:]}-{i:02d}{prof[0]}{driver[0]}'
         t0 = time.monotonic()
-        r = sp.run([sys.executable, '-I', '-B', str(HERE / 'research.py'), 'run', name, q, '--net', net, '--profile', prof],
+        r = sp.run([sys.executable, '-I', '-B', str(HERE / 'research.py'), 'run', name, q, '--net', net, '--profile', prof, '--driver', driver],
                    capture_output=True, text=True)
         gate_f = Path('/mnt/shared/AI/vm/cachy-research-jobs') / name / 'gate.json'
         g = json.loads(gate_f.read_text()) if gate_f.exists() else {}
@@ -38,7 +39,7 @@ for i, q in enumerate(qs, 1):
         x = results[key]; print(f'{key}: rc={x["rc"]} notes={x["notes"]} sites={x["sites"]} kinds={x["kinds"]} {x["wall_s"]} s', flush=True)
 summary = {}
 for prof in profiles:
-    rows = [v for v in results.values() if v['profile'] == prof]
+    rows = [v for k, v in results.items() if v['profile'] == prof and k.endswith(prof if driver == 'script' else f'{prof}-{driver}')]
     if not rows: continue
     ok = [v for v in rows if v['rc'] == 0]
     summary[prof] = dict(runs=len(rows), completed=len(ok),

@@ -1,7 +1,7 @@
 """cachy-research: scout -> gate -> (Aman approves) -> no-network builder.
 
   cachy-research searxng start|stop|status        the SearXNG VM (install once: see docs/research/deep-search.md)
-  cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--engines a,b] [--keep]
+  cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--engines a,b] [--keep]
   cachy-research approve NAME                      after reading jobs/NAME/gate.md
   cachy-research build NAME                        creates builder-NAME (network = "none") with the approved dossier
 
@@ -20,7 +20,7 @@ JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-resea
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
 PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
-SCOUT_FILES = ['scout.py', 'engines.py', 'minidom.py']
+SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py']
 EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl']
 
 _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = importlib.util.module_from_spec(_s); _s.loader.exec_module(G)
@@ -74,7 +74,7 @@ def run(a):
     for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
     for d in sorted((HERE / 'engines').iterdir()):
         if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
-    spec = dict(question=a.question, profile=a.profile, network='tor' if a.net == 'tor' else 'warp')
+    spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp')
     if a.engines: spec['engines'] = a.engines.split(',')
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
@@ -140,6 +140,7 @@ def main(argv=None):
     x = sub.add_parser('searxng'); x.add_argument('action', choices=['start', 'stop', 'status'])
     x = sub.add_parser('run'); x.add_argument('name'); x.add_argument('question'); x.add_argument('--net', default='tor')
     x.add_argument('--profile', default='short', choices=['plain', 'short', 'deep']); x.add_argument('--engines'); x.add_argument('--keep', action='store_true')
+    x.add_argument('--driver', default='script', choices=['script', 'agent'], help='script: the program plans each step; agent: Qwen chooses each action')
     x = sub.add_parser('approve'); x.add_argument('name')
     x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)

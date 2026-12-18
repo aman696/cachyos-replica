@@ -44,14 +44,24 @@ class BudgetSpent(Exception): pass
 STOP = {'which', 'what', 'that', 'this', 'with', 'from', 'they', 'them', 'have', 'does', 'other', 'someone', 'check', 'there', 'their', 'about', 'into', 'how', 'can', 'and', 'the', 'reach', 'safely', 'countries', 'readers'}
 
 
-def norm(s): return ' '.join(s.split()).lower()
+PUNCT = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u2032': "'", '\u00b4': "'", '`': "'",
+                       '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2033': '"', '\u00ab': '"', '\u00bb': '"',
+                       '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
+                       '\u00a0': ' ', '\u202f': ' ', '\u2009': ' ', '\u200b': '', '\u00ad': '', '\u2026': '...'})
+
+
+def norm(s):
+    """Text compared for verbatim quotes: case, whitespace and typographic quotes/dashes/spaces do not count."""
+    return ' '.join(s.translate(PUNCT).split()).lower()
 
 
 class Scout:
+    PROFILES = PROFILES
+
     def __init__(self, job, out, chat=None, fetcher=None, engines=None, clock=time.monotonic):
         self.job, self.out, self.clock = job, Path(out), clock
         self.out.mkdir(parents=True, exist_ok=True)
-        p = dict(PROFILES[job.get('profile', 'short')]); p.update(job.get('budget', {}))
+        p = dict(self.PROFILES[job.get('profile', 'short')]); p.update(job.get('budget', {}))
         self.budget = p
         self.network = job.get('network', 'tor')
         self.chat = chat or self._relay_chat
@@ -197,7 +207,8 @@ class Scout:
         if not ids: ids = list(range(min(k, len(shown))))           # fallback: engine order
         return [shown[i] for i in dict.fromkeys(ids)][:k]
 
-    def read(self, question, cand):
+    def load(self, cand):
+        """Fetch and parse one page (onion https -> http retry). Returns (page, text, doc) or None; logs why it failed."""
         url = cand['url']
         tries = [url]
         sp = urlsplit(url)
@@ -208,19 +219,25 @@ class Scout:
             try: raw = self.fetch(u); url = u; break
             except BudgetSpent: raise
             except Exception as x: self.event('fetch_failed', url=u, why=f'{x.__class__.__name__}: {str(x)[:200]}')
-        if raw is None: return False
+        if raw is None: return None
         doc = minidom.parse(raw) if '<' in raw[:2000] else None
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
         if ABUSE.search(title + ' ' + text[:20000]):
-            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname); return False
+            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname); return None
         if len(' '.join(text.split())) < MIN_TEXT:
-            self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return False
+            self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         sha = hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
         page = dict(url=url, title=title, sha256=sha, fetched=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), kind=cand['kind'],
                     label=cand['label'], engine=cand['engine'], chars=len(text), norm=norm(text))
         self.pages[url] = page
         self.db.execute('INSERT INTO pages VALUES (?, ?, ?)', (url, title, text))
+        return page, text, doc
+
+    def read(self, question, cand):
+        got = self.load(cand)
+        if not got: return False
+        page, text, _ = got; url, title = page['url'], page['title']
         r = self.ask('summarize', f'Research question:\n{question}\n\nPage: {title}\nURL: {url}\n---\n{text[:PAGE_CHARS]}\n---\n'
                                   f'Summarise what this page says that is relevant, and give up to 5 notes. Each note is a short claim '
                                   f'plus an EXACT quote copied word for word from the page text above (no paraphrase).\n'
@@ -343,5 +360,9 @@ def rank(question, cands):
 
 if __name__ == '__main__':
     job = json.loads(Path(sys.argv[1]).read_text())
-    status = Scout(job, sys.argv[2]).run()
+    if job.get('driver', 'script') == 'agent':
+        import agent_scout
+        status = agent_scout.AgentScout(job, sys.argv[2]).run()
+    else:
+        status = Scout(job, sys.argv[2]).run()
     print('SCOUT', status)
