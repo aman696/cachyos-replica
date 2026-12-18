@@ -15,6 +15,7 @@
 | M6.6 | Deep-search test: short scout run, 1 web + 1 onion query, no builder | Done: 20 verified notes from 4 sources (2 onion), 0 refused, 65 s (`docs/benchmarks/m6.6/`) |
 | S1–S5 | Deep search: `network = "tor"`, SearXNG VM + engine plug-ins, scout, gate, `cachy-research` | Done on `feature/deep-search` (ADR 0012) |
 | S6 | Evaluation, 20 questions, plain vs short | Partial: 6 of 40 runs (3 short); rest later |
+| Search+ | Improve the searcher as a whole: sources, reading, fact checks, both scouts, speed, privacy, tests, ease of use | To do: [docs/research/search-todo.md](docs/research/search-todo.md) |
 | NET | `network = "none" \| "internet"`: no NIC; host filter → Cloudflare WARP; public 80/443 only; fail closed (ADR 0011) | Done: 99 host tests; live VM test 14/14 (`scripts/test-net-vm.sh`, 2026-12-19) |
 
 ## Deferred (needs Aman)
