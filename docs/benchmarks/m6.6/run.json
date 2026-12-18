@@ -1,0 +1,39 @@
+{
+ "question": "Which news organizations run SecureDrop or other onion services so that sources and readers in censored countries can reach them safely, and how can someone check that a SecureDrop onion address is genuine?",
+ "profile": "short",
+ "network": "tor",
+ "status": "complete",
+ "budget": {
+  "rounds": 1,
+  "queries": {
+   "web": 1,
+   "onion": 1
+  },
+  "pages": 4,
+  "mbytes": 50,
+  "minutes": 25
+ },
+ "rounds": 1,
+ "used_queries": {
+  "web": 1,
+  "onion": 1
+ },
+ "pages": 4,
+ "notes": 20,
+ "rejected_quotes": 0,
+ "mbytes": 0.98,
+ "model_calls": 8,
+ "tokens": {
+  "prompt": 9662,
+  "completion": 2529
+ },
+ "seconds": 58.3,
+ "engines": [
+  "ahmia",
+  "searxng",
+  "vormweb"
+ ],
+ "engine_errors": {},
+ "events": [],
+ "blocked_hosts": []
+}
