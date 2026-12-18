@@ -74,6 +74,8 @@ if [[ -n ${CACHY_NET:-} && -n $NET ]]; then
   printf 'export http_proxy=%s https_proxy=%s HTTP_PROXY=%s HTTPS_PROXY=%s no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost\n' $P $P $P $P >> /etc/profile.d/zz-cachy.sh
   printf 'export npm_config_proxy=%s npm_config_https_proxy=%s\n' $P $P >> /etc/profile.d/zz-cachy.sh
 fi
+SVC=$(port svc0 || true)
+if [[ -n ${CACHY_SERVE:-} && -n $SVC ]]; then python3 /cachy/svc.py guest "$SVC" "$CACHY_SERVE" > /tmp/svc.log 2>&1 & fi
 if [[ -s /cachy/setup.sh ]]; then (cd /workspace && bash /cachy/setup.sh) > /tmp/setup.log 2>&1 || log "setup.sh failed (see /tmp/setup.log)"; fi
 
 ( echo 0 > /proc/self/oom_score_adj; while :; do setsid -c -w env TERM=xterm-256color bash -l < /dev/hvc0 > /dev/hvc0 2>&1; sleep 0.3; done ) &

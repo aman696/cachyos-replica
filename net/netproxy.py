@@ -41,6 +41,8 @@ HOST_RE = re.compile(r'(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)
 
 
 class Refused(Exception): pass          # policy: the guest asked for something it may not have
+class _Direct(Exception):               # internal: a local service socket was opened instead of an upstream connection
+    def __init__(self, sock, ip): self.sock, self.ip = sock, ip
 class UpstreamError(Exception): pass    # WARP / SOCKS / DoH failed
 class NetError(Exception): pass         # cannot start: no verified upstream (WARP or Tor)
 
@@ -215,9 +217,13 @@ class DohResolver:
 class HostNet:
     """Listens on a unix socket for QEMU's chardev (QEMU connects as client), serves exactly one guest."""
     def __init__(self, sock_path, log_path, logf=print, upstream=None, resolver=None, connector=None, health=None,
-                 byte_cap=BYTE_CAP, max_streams=MAX_STREAMS, health_every=HEALTH_EVERY, mode='warp'):
+                 byte_cap=BYTE_CAP, max_streams=MAX_STREAMS, health_every=HEALTH_EVERY, mode='warp', services=None):
         if mode not in MODES: raise NetError(f'unknown network mode {mode!r}')
         self.mode, self.tor = mode, mode == 'tor'
+        # local services of other sessions: '<session>.cachy' on port 80 -> that session's service socket (net/svc.py)
+        self.services = {k.lower(): Path(v) for k, v in (services or {}).items()}
+        for k in self.services:
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,23}\.cachy', k): raise NetError(f'bad service name {k!r}')
         self.what = 'Tor' if self.tor else 'WARP'
         self.sock_path, self.log_path, self.logf = Path(sock_path), Path(log_path), logf
         self.upstream = parse_upstream(upstream or (TOR_UPSTREAM if self.tor else UPSTREAM))
@@ -316,11 +322,20 @@ class HostNet:
         t0 = time.monotonic(); req = None
         try:
             host, port = parse_open(p); req = f'{host}:{port}'
+            if host.lower() in self.services:
+                if port != 80: raise Refused('services are reachable on port 80 only')
+                s = socket.socket(socket.AF_UNIX)
+                try: s.settimeout(10); s.connect(str(self.services[host.lower()])); s.settimeout(None)
+                except OSError as e: s.close(); raise UpstreamError(f'service {host} is not running ({e.strerror or e})')
+                ip = 'local-service'
+                raise _Direct(s, ip)
             if not self.healthy: raise UpstreamError(f'{self.what} not verified: {self.health_why}')
             kind, v = check_target(host, port, self.tor)
             if kind == 'ip' or self.tor: ip = v                # Tor resolves names (and reaches .onion) itself
             else: ip = choose_ip(v, self.resolve(v))
             s = self.connect(ip, port)
+        except _Direct as d:
+            s, ip = d.sock, d.ip
         except Refused as e:
             with self.lock: self.pending.discard(sid); self.stats['refused'] += 1
             self._fail(sid, str(e), req); return

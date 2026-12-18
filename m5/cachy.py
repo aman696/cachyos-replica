@@ -75,7 +75,7 @@ def atomic_write(p, data):
     os.replace(tmp, p)
 
 # ---------------------------------------------------------------- manifest
-MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'import', 'env', 'setup'}
+MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'serve', 'services', 'import', 'env', 'setup'}
 NETWORK_MODES = ('none', 'internet', 'tor')
 MOZILLA_TRUST = Path('/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit')   # ca-certificates-mozilla
 
@@ -119,6 +119,13 @@ def load_manifest(path, name_override=None):
     if out['model'] and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
     out['network'] = m.get('network', 'none')
     if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none", "internet" (Cloudflare WARP) or "tor"')
+    out['serve'] = m.get('serve', 0)       # one guest port the host (and listed sessions) may reach, e.g. SearXNG 8888
+    if not isinstance(out['serve'], int) or isinstance(out['serve'], bool) or not (out['serve'] == 0 or 1024 <= out['serve'] <= 65535):
+        raise CachyError('manifest: serve must be a port 1024..65535')
+    out['services'] = m.get('services', [])  # other sessions whose served port this session reaches as http://<name>.cachy/
+    if not isinstance(out['services'], list) or len(out['services']) > 4 or not all(isinstance(x, str) and NAME_RE.fullmatch(x) for x in out['services']):
+        raise CachyError('manifest: services must be a list of up to 4 session names')
+    if out['services'] and out['network'] == 'none': raise CachyError('manifest: services need network = "internet" or "tor"')
     imp = m.get('import', {})
     if not isinstance(imp, dict) or set(imp) - {'files', 'to'}: raise CachyError('manifest: [import] takes files and to')
     out['import_files'] = imp.get('files', [])
@@ -354,8 +361,11 @@ def build_initramfs(sess, cfg, nonce, helper, rundir):
         # HTTPS needs root certificates; the M3 base images lack ca-certificates-mozilla. Copy only the packaged, public
         # Mozilla list (never /etc/ca-certificates: locally added CAs stay on the host); the guest extracts the bundle.
         if MOZILLA_TRUST.is_file(): shutil.copyfile(MOZILLA_TRUST, root / 'cachy' / 'mozilla.trust.p11-kit')
+    serve = cfg.get('serve', 0) if not helper else 0
+    if serve:
+        for f in ('netmux.py', 'svc.py'): shutil.copyfile(TOP / 'net' / f, root / 'cachy' / f)
     pi = next((d for d in cfg['disks'] if d.startswith('pi-')), '')
-    conf = dict(CACHY_NAME=cfg['name'], CACHY_SESSION=nonce, CACHY_PI=f'/opt/{pi}' if pi else '', CACHY_IMPORT_TO=cfg['import_to'], CACHY_NET='1' if net else '')
+    conf = dict(CACHY_NAME=cfg['name'], CACHY_SESSION=nonce, CACHY_PI=f'/opt/{pi}' if pi else '', CACHY_IMPORT_TO=cfg['import_to'], CACHY_NET='1' if net else '', CACHY_SERVE=str(serve or ''))
     (root / 'cachy' / 'config.sh').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in conf.items()))
     (root / 'cachy' / 'env.sh').write_text(''.join(f'export {k}={shlex.quote(v)}\n' for k, v in cfg['env'].items()))
     (root / 'cachy' / 'setup.sh').write_text('' if helper else 'set -e\n' + ''.join(c + '\n' for c in cfg['setup']))
@@ -444,7 +454,8 @@ class Supervisor:
         if self.cfg.get('network', 'none') in ('internet', 'tor') and not self.helper:
             N = _load('netproxy', TOP / 'net' / 'netproxy.py')
             self.net = N.HostNet(self.run / 'net.sock', self.run / 'net.log', logf=self.log,
-                                 mode='tor' if self.cfg['network'] == 'tor' else 'warp')
+                                 mode='tor' if self.cfg['network'] == 'tor' else 'warp',
+                                 services={f'{n}.cachy': RUNTIME / n / 'svc.sock' for n in self.cfg.get('services', [])})
             try: self.net.start()            # verifies WARP first; refuses to boot without it (no direct fallback)
             except N.NetError as e:
                 if relay: relay.close()
@@ -466,6 +477,11 @@ class Supervisor:
               '-chardev', f'socket,id=xf0,path={self.run}/xfer.sock,server=on,wait=on', '-device', 'virtserialport,chardev=xf0,name=xfer']
         if relay: q += ['-chardev', f'socket,id=rl0,path={self.run}/relay.sock', '-device', 'virtserialport,chardev=rl0,name=relay0']
         if self.net: q += ['-chardev', f'socket,id=nt0,path={self.run}/net.sock', '-device', 'virtserialport,chardev=nt0,name=net0']
+        self.svc = None
+        if self.cfg.get('serve') and not self.helper:
+            S = _load('svc', TOP / 'net' / 'svc.py')
+            self.svc = S.HostService(self.run / 'svcq.sock', self.run / 'svc.sock', logf=self.log); self.svc.start()
+            q += ['-chardev', f'socket,id=sv0,path={self.run}/svcq.sock', '-device', 'virtserialport,chardev=sv0,name=svc0']
         scope = []
         if shutil.which('systemd-run'):
             limit = size_bytes(mem, 'memory') + 768 * 2**20     # guest RAM + QEMU overhead
@@ -504,6 +520,7 @@ class Supervisor:
         while self.active and time.monotonic() < end: time.sleep(0.05)      # let in-flight replies (e.g. stop) go out
         if relay: relay.close()
         if self.net: self.net.close()
+        if self.svc: self.svc.close()
         logs = self.sess.dir / 'logs'; logs.mkdir(exist_ok=True)
         shutil.copyfile(self.run / 'console.log', logs / f'{time.strftime("%Y%m%d-%H%M%S")}-console.log')
         for old in sorted(logs.glob('*-console.log'))[:-5]: old.unlink()

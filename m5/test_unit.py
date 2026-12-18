@@ -41,6 +41,9 @@ for label, text, want in [
     ('setup not a list', good + 'setup = "rm -rf /"\n', 'setup'),
     ('network = lan', good + 'network = "lan"\n', 'network'),
     ('network = true', good + 'network = true\n', 'network'),
+    ('serve = 80', good + 'serve = 80\n', 'serve'),
+    ('services without network', good + 'services = ["searxng"]\n', 'services'),
+    ('services bad name', good + 'network = "tor"\nservices = ["../x"]\n', 'services'),
     ('env sets https_proxy', good + '[env]\nHTTPS_PROXY = "http://evil:1"\n', 'proxy'),
 ]:
     r = refused(text); check(f'manifest refused: {label}', r and want in r, r)

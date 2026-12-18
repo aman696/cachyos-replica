@@ -6,7 +6,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 def load(n):
     s = importlib.util.spec_from_file_location(n, here / f'{n}.py'); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-P, G = load('netproxy'), load('net_guest')
+P, G, S = load('netproxy'), load('net_guest'), load('svc')
 M = P.M
 tmp = Path(tempfile.mkdtemp(prefix='cachy-net-', dir=os.environ.get('TMPDIR', '/tmp')))
 ok_all = True
@@ -279,6 +279,41 @@ e = raises(P.NetError, P.HostNet(tmp / 'notor.sock', tmp / 'notor.log', upstream
 check('Tor mode: start refuses without verified Tor (no fallback)', e and 'tor' in e and 'no direct fallback' in e, e)
 health['ok'] = True
 check('unknown mode refused', raises(P.NetError, lambda: P.HostNet(tmp / 'x.sock', tmp / 'x.log', mode='vpn')))
+
+# ------------------------------------------------------------------ service channel (host -> one guest port)
+gport_srv = listener(); serve_forever(gport_srv, internet)        # stands in for SearXNG on the guest's 127.0.0.1:PORT
+ha, gb = socket.socketpair()
+threading.Thread(target=S.guest_serve, args=(M.Mux(gb.recv, M.sock_writer(gb)), gport_srv.getsockname()[1]), daemon=True).start()
+hs = S.HostService(tmp / 'svcq.sock', tmp / 'svcpub.sock', logf=lambda *a: None); hs.attach(ha.recv, M.sock_writer(ha))
+cl, sv = socket.socketpair(); threading.Thread(target=hs.bridge, args=(sv,), daemon=True).start()
+cl.sendall(b'GET /search?q=x&format=json HTTP/1.1\r\nHost: searxng.cachy\r\n\r\n'); cl.settimeout(5)
+got = b''
+try:
+    while (d := cl.recv(4096)): got += d
+except socket.timeout: pass
+check('service channel: host reaches the guest port', got.startswith(b'HTTP/1.1 200') and b'GET /search?q=x' in got, got[:80])
+a2, b2 = socket.socketpair()
+hs2 = S.HostService(tmp / 'q2.sock', tmp / 'p2.sock', logf=lambda *a: None); hs2.attach(a2.recv, M.sock_writer(a2))
+b2.sendall(M.encode(M.OPEN, 1, b'x')); time.sleep(0.5)
+check('service channel: a guest that opens streams is cut off', hs2.mux.dead)
+c3, d3 = socket.socketpair()
+t3 = threading.Thread(target=S.guest_serve, args=(M.Mux(d3.recv, M.sock_writer(d3)), 1), daemon=True); t3.start()
+c3.sendall(M.encode(M.OPEN, 1, b'svc'))
+r3 = M.Reader(c3.recv).frame()
+check('service channel: guest refuses when nothing listens (only its own port)', r3[0] == M.FAIL, r3)
+
+# the scout's filter maps <session>.cachy:80 to that session's service socket
+pub = tmp / 'searx-pub.sock'
+us = socket.socket(socket.AF_UNIX); us.bind(str(pub)); us.listen(8); serve_forever(us, internet)
+hn5, gp5, _ = stack('svcmap', services={'searxng.cachy': pub})
+body = urllib.request.build_opener(urllib.request.ProxyHandler({'http': f'http://127.0.0.1:{gp5}'})).open('http://searxng.cachy/search?q=a&format=json', timeout=10).read()
+check('filter: http://searxng.cachy/ reaches the service socket', body.startswith(b'GET /search?q=a&format=json'), body[:80])
+c, st, _ = connect(gp5, 'searxng.cachy:443'); c.close()
+check('filter: service only on port 80', st == 403)
+c, st, _ = connect(gp5, 'other.cachy:80'); c.close()
+check('filter: unlisted .cachy name refused', st == 403)
+hn5.close()
+check('bad service name refused', raises(P.NetError, lambda: P.HostNet(tmp / 'y.sock', tmp / 'y.log', services={'../x': '/tmp/x'})))
 
 print('NET UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)
