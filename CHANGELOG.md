@@ -25,6 +25,13 @@ Released versions are never edited after tagging; corrections go in a later entr
   `report.json`), `m6/bench_m62.py`, 9 workloads with expectations, 56 new host-only tests, ADR 0009.
 - Inventory: offline symlink resolution, reverse symlink lookup and missing-name candidates.
 
+- M6.3 reconstruction (`m6/reconstruct.py`, ADR 0010): reduced read-only images built deterministically from discovery
+  reports into `/mnt/shared/AI/vm/cachy-layers` (30 GiB cap, sha256 on btrfs), validated in fresh VMs without the tracer
+  against golden output bytes, diagnosed and rebuilt for at most 3 rounds; `m6/bench_m63.py`; workloads for held-out
+  plugins, dlopen, missing tools/headers, symlinks, real provider ambiguity, virtual deps, foreign packages and a silent
+  wrong result. Workloads now export deterministic outputs checked on the host. CI runs the launcher tests under a
+  4-CPU fixture on small runners.
+
 ### Changed
 - M6.3 acceptance: zlib minimal image ≤ boot core ∪ C closure (94 packages today) instead of ≤ 83.
 - Ambiguity is never resolved by picking the first candidate: a path with several owners, or a dependency with several

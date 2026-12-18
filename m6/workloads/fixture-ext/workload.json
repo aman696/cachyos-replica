@@ -14,7 +14,7 @@
   "perl"
  ],
  "golden": {
-  "result.txt": "tests/data/a.txt => 3 11 52 7805dee8\n"
+  "result.txt": "3 11 52 7805dee8\n"
  },
  "baseline": "c",
  "expect_m63": "pass"

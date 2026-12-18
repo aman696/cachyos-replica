@@ -1,18 +1,20 @@
 {
  "source": "m6/workloads/ambiguous",
- "description": "Same as ambiguous, with an explicit reviewed pin: mesa provides opengl-driver",
+ "description": "Same as ambiguous, with an explicit reviewed pin: ttf-dejavu provides ttf-font",
  "pins": [
-  "mesa"
+  "ttf-dejavu"
  ],
  "must": [
-  "libglvnd",
-  "mesa"
+  "zen-browser-bin",
+  "ttf-dejavu"
  ],
  "must_not": [
-  "nvidia-utils"
+  "noto-fonts",
+  "ttf-liberation",
+  "ttf-bitstream-vera"
  ],
  "expect_m63": "pass",
  "golden": {
-  "result.txt": "libGL.so.1 loaded\n"
+  "result.txt": "zen ok\n"
  }
 }

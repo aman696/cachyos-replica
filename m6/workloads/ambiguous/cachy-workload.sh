@@ -1,3 +1,5 @@
 set -e
-# libGL.so.1 belongs to libglvnd, which depends on the virtual opengl-driver (mesa or nvidia-utils)
-python3 -c 'import ctypes; ctypes.CDLL("libGL.so.1"); open("result.txt", "w").write("libGL.so.1 loaded\n")'
+# zen-browser-bin depends on the virtual ttf-font, provided by noto-fonts, ttf-bitstream-vera, ttf-dejavu and ttf-liberation;
+# nothing else in the closure picks one. This was the only real provider ambiguity on this host (2026-12-19).
+zen-browser --version > version.txt
+echo 'zen ok' > result.txt

@@ -17,7 +17,7 @@ D, I = R.D, R.I
 CHAINS = [  # (target, initial discovery workload or None = same)
     ('fixture', None), ('zlib', None), ('pydyn-a', None), ('pyc', None), ('node', None),
     ('fixture-ext', 'fixture-build'), ('pydyn-b', 'pydyn-a'), ('dlopen-b', 'dlopen-a'), ('silent-b', 'silent-a'),
-    ('needs-tools', None), ('symlink', None), ('ambiguous', None), ('ambiguous-pinned', None), ('prohibited', None),
+    ('needs-tools', None), ('symlink', None), ('ambiguous', None), ('ambiguous-pinned', None), ('virtual-dep', None), ('prohibited', None),
 ]
 FULL = D.DISCOVERY_BASE
 FULL_IMG = Path('/mnt/shared/AI/vm/cachy-m3') / FULL / 'base.img'
