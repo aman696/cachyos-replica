@@ -2,7 +2,8 @@
 """cachy: disposable CachyOS KVM sessions for agents.
 OS changes vanish at every stop; the workspace disk, explicitly imported files and conversation history persist.
 No shared folders, no network card, no GPU. Model access (optional) only through the restricted relay to a verified offline engine.
-network = "internet" (opt-in) gives an HTTP(S) proxy whose only exit is a host filter that dials through Cloudflare WARP:
+network = "internet" (opt-in) gives an HTTP(S) proxy whose only exit is a host filter that dials through Cloudflare WARP
+(network = "tor": through the local Tor service instead, .onion allowed, own circuits per session):
 public sites on ports 80/443 only, never the LAN or the host, no connection at all unless WARP is verified (net/netproxy.py).
 
   cachy create MANIFEST.toml        cachy start NAME [--attach]     cachy stop NAME [--force]
@@ -75,7 +76,7 @@ def atomic_write(p, data):
 
 # ---------------------------------------------------------------- manifest
 MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'import', 'env', 'setup'}
-NETWORK_MODES = ('none', 'internet')
+NETWORK_MODES = ('none', 'internet', 'tor')
 MOZILLA_TRUST = Path('/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit')   # ca-certificates-mozilla
 
 def trusted():
@@ -117,7 +118,7 @@ def load_manifest(path, name_override=None):
     if not isinstance(out['model'], bool): raise CachyError('manifest: model must be true or false')
     if out['model'] and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
     out['network'] = m.get('network', 'none')
-    if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none" or "internet"')
+    if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none", "internet" (Cloudflare WARP) or "tor"')
     imp = m.get('import', {})
     if not isinstance(imp, dict) or set(imp) - {'files', 'to'}: raise CachyError('manifest: [import] takes files and to')
     out['import_files'] = imp.get('files', [])
@@ -347,7 +348,7 @@ def build_initramfs(sess, cfg, nonce, helper, rundir):
     shutil.copyfile(f'/usr/lib/modules/{os.uname().release}/kernel/fs/overlayfs/overlay.ko.zst', root / 'overlay.ko.zst')
     for f in ('agent.sh', 'xfer.py'): shutil.copyfile(HERE / f, root / 'cachy' / f)
     shutil.copyfile(TOP / 'm4' / 'relay_guest.py', root / 'cachy' / 'relay_guest.py')
-    net = cfg.get('network', 'none') == 'internet' and not helper
+    net = cfg.get('network', 'none') in ('internet', 'tor') and not helper
     if net:
         for f in ('netmux.py', 'net_guest.py'): shutil.copyfile(TOP / 'net' / f, root / 'cachy' / f)
         # HTTPS needs root certificates; the M3 base images lack ca-certificates-mozilla. Copy only the packaged, public
@@ -440,9 +441,10 @@ class Supervisor:
         if self.cfg['model'] and not self.helper:
             relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log); relay.start()
         self.net = None
-        if self.cfg.get('network', 'none') == 'internet' and not self.helper:
+        if self.cfg.get('network', 'none') in ('internet', 'tor') and not self.helper:
             N = _load('netproxy', TOP / 'net' / 'netproxy.py')
-            self.net = N.HostNet(self.run / 'net.sock', self.run / 'net.log', logf=self.log)
+            self.net = N.HostNet(self.run / 'net.sock', self.run / 'net.log', logf=self.log,
+                                 mode='tor' if self.cfg['network'] == 'tor' else 'warp')
             try: self.net.start()            # verifies WARP first; refuses to boot without it (no direct fallback)
             except N.NetError as e:
                 if relay: relay.close()
@@ -478,7 +480,7 @@ class Supervisor:
         xs = self._connect(self.run / 'xfer.sock'); self.xfer = XferParser(self.nonce, self.run / 'xfer')
         threading.Thread(target=self.xfer.feed_forever, args=(xs.makefile('rb'),), daemon=True).start()
         self.state(state='booting', qemu_pid=self.qemu.pid, unit=self.unit, verify_s=round(verify_s, 2),
-                   network=('internet via WARP: ' + self.net.health_why) if self.net else 'none')
+                   network=(f'{self.cfg["network"]} via {self.net.what}: ' + self.net.health_why) if self.net else 'none')
         end = time.monotonic() + 90
         with self.cv:
             while not any(e.startswith('EVENT ready') for e in self.events):
@@ -807,7 +809,7 @@ def cmd_status(a):
     if a.json: print(json.dumps(out, indent=1)); return
     print(f'{a.name}: {s["state"]}' + (f', booted in {s.get("boot_s")} s' if s['state'] != 'stopped' else ''))
     print(f'  limits: {c["cpus"]} CPU, {c["memory"]} RAM, {c["storage"]} workspace, {c["os_overlay"]} OS overlay')
-    print(f'  network: {s.get("network", c.get("network", "none"))}' + (f' ({net_summary(sess.run / "net.log")})' if s['state'] != 'stopped' and c.get('network') == 'internet' else ''))
+    print(f'  network: {s.get("network", c.get("network", "none"))}' + (f' ({net_summary(sess.run / "net.log")})' if s['state'] != 'stopped' and c.get('network') in ('internet', 'tor') else ''))
     print(f'  storage: workspace {human(store["workspace_on_disk"])} used of {human(store["workspace_apparent"])}, '
           f'checkpoints {human(store["checkpoints_on_disk"])}, history {human(store["history_bytes"])}, total {human(store["session_total"])}')
     if 'idle' in out:

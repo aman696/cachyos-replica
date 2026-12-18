@@ -85,9 +85,15 @@ def internet(c):
 
 web = listener(); serve_forever(web, internet)
 socks_seen = []
+socks_auth = []
 def socks(c):
     try:
-        assert c.recv(3) == b'\x05\x01\x00'; c.sendall(b'\x05\x00')
+        g = c.recv(3)
+        if g == b'\x05\x01\x02':                                  # username/password (Tor isolation)
+            c.sendall(b'\x05\x02'); v = c.recv(2); u = c.recv(v[1]); pl = c.recv(1)[0]; pw = c.recv(pl)
+            socks_auth.append(u.decode()); c.sendall(b'\x01\x00')
+        else:
+            assert g == b'\x05\x01\x00'; c.sendall(b'\x05\x00')
         h = c.recv(4); atyp = h[3]
         if atyp == 1: addr = socket.inet_ntop(socket.AF_INET, c.recv(4))
         elif atyp == 4: addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
@@ -232,6 +238,47 @@ for label, frames in [('DATA on a never-opened stream', [M.encode(M.DATA, 5, b'x
     t.join(5)
     check(f'protocol violation closes the channel: {label}', not t.is_alive())
     a.close(); b.close()
+
+# ------------------------------------------------------------------ Tor mode
+ONION = 'expyuzz4wqqyqhjn' + 'a' * 40 + '.onion'          # 56 base32 chars: v3 shape
+check('.onion refused outside Tor mode', 'network = "tor"' in (raises(P.Refused, P.check_target, ONION, 80) or ''))
+check('v3 .onion allowed in Tor mode', P.check_target(ONION, 80, tor=True) == ('onion', ONION))
+check('subdomain of v3 .onion allowed in Tor mode', P.check_target('www.' + ONION, 443, tor=True)[0] == 'onion')
+check('v2 (16-char) .onion refused', raises(P.Refused, P.check_target, 'expyuzz4wqqyqhjn.onion', 80, True))
+check('private IP still refused in Tor mode', raises(P.Refused, P.check_target, '192.168.1.1', 80, True))
+check('local names still refused in Tor mode', raises(P.Refused, P.check_target, 'router.lan', 80, True))
+check('Tor mode keeps the port rule', raises(P.Refused, P.check_target, ONION, 22, True))
+check('default Tor upstream is loopback 9050', P.parse_upstream(P.TOR_UPSTREAM) == ('127.0.0.1', 9050))
+
+def no_dns(name): raise AssertionError('Tor mode must never resolve names locally')
+def tor_stack(name, **kw):
+    hn = P.HostNet(tmp / f'{name}.sock', tmp / f'{name}.log', logf=lambda *a: None, upstream=UP, resolver=no_dns, health=hcheck, mode='tor', **kw)
+    hn.resolve = no_dns
+    hn.start()
+    q = socket.socket(socket.AF_UNIX); q.connect(str(tmp / f'{name}.sock'))
+    port = {}; ev = threading.Event()
+    threading.Thread(target=G.serve, args=(M.Mux(q.recv, M.sock_writer(q)), 0, lambda s: (port.setdefault('p', s.getsockname()[1]), ev.set())), daemon=True).start()
+    ev.wait(5)
+    return hn, port['p']
+del socks_seen[:]; del socks_auth[:]
+t1, tp1 = tor_stack('tor1')
+c, st, _ = connect(tp1, f'{ONION}:80'); c.sendall(b'onion hello'); got = c.recv(100); c.close()
+check('Tor mode: CONNECT to a .onion works end to end', st == 200 and got == b'onion hello', (st, got))
+c, st, _ = connect(tp1, 'pkg.site-a.org:443'); c.close()
+check('Tor mode: clear-web name works', st == 200)
+check('Tor mode: names go to Tor unresolved (SOCKS ATYP 3), never resolved here', [(a, h) for a, h, _ in socks_seen] == [(3, ONION), (3, 'pkg.site-a.org')], socks_seen)
+c, st, _ = connect(tp1, '192.168.1.254:80'); c.close()
+check('Tor mode: router IP refused', st == 403)
+t2, tp2 = tor_stack('tor2')
+c, st, _ = connect(tp2, f'{ONION}:80'); c.close()
+check('Tor mode: every session uses SOCKS credentials', len(socks_auth) == 3 and all(a.startswith('cachy-') for a in socks_auth), socks_auth)
+check('Tor mode: two sessions get different credentials (separate circuits)', socks_auth[0] == socks_auth[1] != socks_auth[2], socks_auth)
+t1.close(); t2.close()
+health['ok'] = False
+e = raises(P.NetError, P.HostNet(tmp / 'notor.sock', tmp / 'notor.log', upstream=UP, health=hcheck, mode='tor').start)
+check('Tor mode: start refuses without verified Tor (no fallback)', e and 'tor' in e and 'no direct fallback' in e, e)
+health['ok'] = True
+check('unknown mode refused', raises(P.NetError, lambda: P.HostNet(tmp / 'x.sock', tmp / 'x.log', mode='vpn')))
 
 print('NET UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

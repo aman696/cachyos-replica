@@ -24,6 +24,8 @@ Released versions are never edited after tagging; corrections go in a later entr
   (`trace-run.sh`, missing-command hook, recognisers), `m6/discover.py` (strict parsing of guest exports, explained
   `report.json`), `m6/bench_m62.py`, 9 workloads with expectations, 56 new host-only tests, ADR 0009.
 - Inventory: offline symlink resolution, reverse symlink lookup and missing-name candidates.
+- `network = "tor"` (ADR 0012): local Tor service as the upstream; v3 .onion only; names resolved by Tor; random
+  SOCKS credentials per session for separate circuits; fails closed without IsTor. Live VM test 15/15.
 - Network scope (ADR 0011): manifest key `network = "none" | "internet"` in the dev launcher (`bin/cachy-dev`).
   Internet mode keeps `-nic none` and adds a framed virtio channel to a host filter (`net/`) that allows only public
   addresses on ports 80/443, resolves names over DoH through Cloudflare WARP, dials only WARP's loopback SOCKS port,
