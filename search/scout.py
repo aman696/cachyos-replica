@@ -41,6 +41,15 @@ ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|prete
 class BudgetSpent(Exception): pass
 
 
+class NoDowngrade(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never from https to plain http on the clear web (an exit relay could rewrite it)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if old.scheme == 'https' and new.scheme == 'http' and not (new.hostname or '').endswith('.onion'):
+            raise urllib.error.HTTPError(newurl, code, 'redirect from https to http refused', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 STOP = {'which', 'what', 'that', 'this', 'with', 'from', 'they', 'them', 'have', 'does', 'other', 'someone', 'check', 'there', 'their', 'about', 'into', 'how', 'can', 'and', 'the', 'reach', 'safely', 'countries', 'readers'}
 
 
@@ -90,7 +99,7 @@ class Scout:
     def _http_get(self, url, timeout):
         ca = next((f for f in CA_FILES if os.path.isfile(f) and os.path.getsize(f) > 0), None)
         ctx = ssl.create_default_context(cafile=ca)                              # normal certificate checks, explicit bundle
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx), NoDowngrade())
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
                                                    'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8'})
         with opener.open(req, timeout=timeout) as r:
@@ -211,12 +220,18 @@ class Scout:
         """Fetch and parse one page (onion https -> http retry). Returns (page, text, doc) or None; logs why it failed."""
         url = cand['url']
         tries = [url]
-        sp = urlsplit(url)
-        if sp.scheme == 'https' and (sp.hostname or '').endswith('.onion'):
+        sp = urlsplit(url); onion = (sp.hostname or '').endswith('.onion')
+        if sp.scheme == 'https' and onion:
             tries.append('http://' + url[len('https://'):])      # many onion sites serve plain http only (Tor already encrypts)
+        if sp.scheme == 'http' and not onion and self.network == 'tor':
+            # clear-web http over Tor can be read and rewritten by the exit relay: use https; plain http only as a logged fallback
+            tries = ['https://' + url[len('http://'):], url]
         raw = None
         for u in tries:
-            try: raw = self.fetch(u); url = u; break
+            try:
+                raw = self.fetch(u); url = u
+                if u.startswith('http://') and not onion and self.network == 'tor': self.event('insecure_http', url=u)
+                break
             except BudgetSpent: raise
             except Exception as x: self.event('fetch_failed', url=u, why=f'{x.__class__.__name__}: {str(x)[:200]}')
         if raw is None: return None

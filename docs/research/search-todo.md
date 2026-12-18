@@ -45,6 +45,9 @@ Legend: **[S]** short (under an hour), **[M]** medium, **[L]** large, **[A]** ne
 - [ ] **[S]** Measure how much time goes to Tor versus Qwen per run, and tune timeouts (90 s for onion).
 
 ## 6. Privacy and safety
+- [x] Decided by Aman (2026-12-19): surface-web searches go through SearXNG on WARP on purpose (speed); Tor is for onion/dark-web searches and page downloads. Not a leak.
+- [ ] **[S]** WARP drop window: the filter re-checks WARP every 60 s. Check what WARP's proxy port does while disconnected; if it could pass traffic directly, check before each connection.
+- [x] Decided by Aman (2026-12-19): job files on `/mnt/shared` being readable from Windows is acceptable.
 - [ ] **[S]** A new Tor circuit per site, not only per session.
 - [ ] **[S]** Delete job transcripts and page lists after N days (they're stored in `/mnt/shared/AI/vm/cachy-research-jobs`).
 - [ ] **[S]** Review the stop-list with test phrases, including false positives on legitimate pages.

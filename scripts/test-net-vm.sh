@@ -4,7 +4,7 @@
 set -u
 MODE=${1:-internet}
 case $MODE in internet|tor) ;; *) echo 'mode must be internet or tor'; exit 2 ;; esac
-cd /home/aman/cachyos-replica || exit 1
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
 export CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest
 C="nice -n 10 bin/cachy-dev"
 mkdir -p $CACHY_HOME
