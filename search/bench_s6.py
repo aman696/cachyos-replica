@@ -6,7 +6,7 @@ For each question and profile it runs `cachy-research run` (one throwaway scout 
 results: verified notes, distinct sites, onion vs web notes, quotes the scout rejected as not verbatim, notes refused by
 the gate, Qwen calls/tokens, wall time. Qwen must be running. Resumable: finished runs are skipped.
 """
-import json, statistics, subprocess as sp, sys, time
+import json, signal, statistics, subprocess as sp, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,8 +25,13 @@ for i, q in enumerate(qs, 1):
         if key in results: continue
         name = f's6{tag[-4:]}-{i:02d}{prof[0]}{driver[0]}'
         t0 = time.monotonic()
-        r = sp.run([sys.executable, '-I', '-B', str(HERE / 'research.py'), 'run', name, q, '--net', net, '--profile', prof, '--driver', driver],
-                   capture_output=True, text=True)
+        child = sp.Popen([sys.executable, '-I', '-B', str(HERE / 'research.py'), 'run', name, q, '--net', net, '--profile', prof, '--driver', driver],
+                         stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+        def _fwd(signum, frame, child=child):        # pass a stop on to the running research.py so it removes its VM
+            child.send_signal(signal.SIGTERM); child.wait(); sys.exit(130)
+        for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sg, _fwd)
+        out, err = child.communicate()
+        r = sp.CompletedProcess(child.args, child.returncode, out, err)
         gate_f = Path('/mnt/shared/AI/vm/cachy-research-jobs') / name / 'gate.json'
         g = json.loads(gate_f.read_text()) if gate_f.exists() else {}
         run = g.get('run', {})

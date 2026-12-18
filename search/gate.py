@@ -20,6 +20,9 @@ SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')), (
            ('API key (sk-)', re.compile(r'\bsk-[A-Za-z0-9_-]{20,}')), ('Google API key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'))]
 NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'page_sha256': str, 'fetched': str, 'kind': str,
              'label': str, 'net': str, 'round': int, 'verified': bool}
+# The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scout import ABUSE            # noqa: E402  (our own host-side copy of the scout code, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300}
 
 
@@ -43,6 +46,7 @@ def check_note(n):
     if not re.fullmatch(r'[0-9a-f]{64}', n['page_sha256']): return 'page_sha256: bad'
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
+    if ABUSE.search(' '.join((n['claim'], n['quote'], n['title'], n['url']))): return 'content stop-list'
     for k in ('claim', 'quote', 'title', 'url'):
         p = text_problem(n[k])
         if p: return f'{k}: {p}'
@@ -73,7 +77,7 @@ def gate(raw, out=None):
     report = ''
     if isinstance(res['files'].get('report.md'), int):
         report = (raw / 'report.md').read_text('utf-8', 'replace')
-        p = text_problem(report)
+        p = text_problem(report) or ('content stop-list' if ABUSE.search(report) else None)
         if p: res['refused'].append(dict(file='report.md', why=p)); report = ''
         else: report = re.sub(r'\[(n\d+)\]', lambda m: m.group(0) if m.group(1) in ids else '[removed]', report)
     run = {}
@@ -89,15 +93,36 @@ def gate(raw, out=None):
     out.mkdir(parents=True)
     with open(out / 'dossier.jsonl', 'w') as f:
         for n in notes: f.write(json.dumps(n, ensure_ascii=False) + '\n')
-    (out / 'report.md').write_text(report)
+    (out / 'report.md').write_text(safe_report(report))
     res['clean_sha256'] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(out.iterdir())}
     (out.parent / 'gate.json').write_text(json.dumps(res, indent=1))     # reports sit beside clean/, in the job folder
     (out.parent / 'gate.md').write_text(render(res, notes, report))
     return res
 
 
+def safe(t):
+    """Text from the web, made inert for Markdown viewers: no images, HTML, autolinks or link syntax that could load or
+    open anything (a remote image in a previewer would reveal the host's real IP, outside Tor/WARP)."""
+    t = str(t).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    return re.sub(r'([!\[\]()`*_|])', r'\\\1', t)
+
+
+def safe_report(text):
+    """Qwen's Markdown report keeps headings, lists and bold; images, HTML and links are made inert."""
+    t = str(text).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    t = t.replace('![', '!\\[')
+    t = re.sub(r'\]\(', '\\](', t)                     # [text](url) no longer forms a link
+    t = re.sub(r'^\s*\[[^\]]+\]:\s*\S+', lambda m: '\\' + m.group(0).lstrip(), t, flags=re.M)   # reference-style link definitions
+    return t
+
+
+def code(t): return '`' + str(t).replace('`', "'") + '`'
+
+
 def render(res, notes, report):
-    r = res['run']; L = [f'# Gate report — {"OK" if res["ok"] else "PROBLEMS"}', '']
+    r = res['run']; L = [f'# Gate report — {"OK" if res["ok"] else "PROBLEMS"}', '',
+                         '> Web text below is shown as plain text. URLs are not links on purpose: opening one in a normal browser '
+                         'goes out from your real IP; open .onion addresses only in Tor Browser.', '']
     L.append(f'- Run: {r.get("status")}, profile {r.get("profile")}, network {r.get("network")}, {r.get("rounds")} round(s), '
              f'queries {r.get("used_queries")}, {r.get("pages")} pages, {r.get("mbytes")} MB, {r.get("seconds")} s, '
              f'{r.get("model_calls")} Qwen calls, tokens {r.get("tokens")}')
@@ -106,10 +131,10 @@ def render(res, notes, report):
              f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
     if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {r.get("engine_errors")}; blocked sites: {r.get("blocked_hosts")}')
     if res['unexpected']: L.append(f'- Unexpected files (refused): {res["unexpected"]}')
-    L += ['', '## Sources', ''] + [f'- {h}: {c} note(s)' for h, c in res['sites'].items()]
+    L += ['', '## Sources', ''] + [f'- {code(h)}: {c} note(s)' for h, c in res['sites'].items()]
     if res['refused']: L += ['', '## Refused', ''] + [f'- {x["file"]}{":" + str(x["line"]) if "line" in x else ""}: {x["why"]}' for x in res['refused'][:100]]
-    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}) {n["claim"]}\n  > {n["quote"][:400]}\n  — {n["url"]}' for n in notes]
-    L += ['', '## Scout report (citations checked)', '', report]
+    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}\n  — {code(n["url"])}' for n in notes]
+    L += ['', '## Scout report (citations checked)', '', safe_report(report)]
     return '\n'.join(L) + '\n'
 
 

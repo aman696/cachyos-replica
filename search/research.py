@@ -9,7 +9,7 @@ Every scout VM is created for one run and destroyed afterwards (unless --keep). 
 they pass gate.py before anything else sees them. Qwen must already be running (qwen --no-web); this tool never starts
 or stops it.
 """
-import argparse, hashlib, importlib.util, json, os, re, shutil, socket, subprocess as sp, sys, time
+import argparse, hashlib, importlib.util, json, os, re, shutil, signal, socket, subprocess as sp, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -96,8 +96,14 @@ def run(a):
         files = [f'out/{f}' for f in EXPORTS if f in present]
         if files: step('export', sess, *files, '--out', str(job / 'export'), timeout=600)
     finally:
-        if state(sess) == 'running': cachy('stop', sess, timeout=300, check=False)
+        for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sg, signal.SIG_IGN)   # cleanup is not interruptible
+        if state(sess) not in (None, 'stopped'):
+            cachy('stop', sess, timeout=300, check=False)
+            if state(sess) not in (None, 'stopped'): cachy('stop', sess, '--force', timeout=120, check=False)
         if not a.keep: cachy('destroy', sess, '--yes', check=False)
+        if state(sess) not in (None, 'stopped'): print(f'cachy-research: WARNING {sess} is still {state(sess)}; stop it by hand', file=sys.stderr)
+        for sg in (signal.SIGTERM, signal.SIGHUP): signal.signal(sg, _stop_on_signal)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     res = G.gate(job / 'export' / 'out', job / 'clean')
     res['wall_s'] = round(time.monotonic() - t0, 1)
     (job / 'gate.json').write_text(json.dumps(res, indent=1))
@@ -134,7 +140,14 @@ def build(a):
           f'  CACHY_HOME={HOME} bin/cachy-dev start {sess} --attach   then run pi-agent inside')
 
 
+def _stop_on_signal(signum, frame):
+    # A plain `kill` (SIGTERM) or a closed terminal (SIGHUP) must still run the cleanup in run(): stop and destroy the
+    # scout VM. Python's default for these signals exits at once and would leave a networked VM running.
+    raise KeyboardInterrupt(f'signal {signum}')
+
+
 def main(argv=None):
+    for sig in (signal.SIGTERM, signal.SIGHUP): signal.signal(sig, _stop_on_signal)
     p = argparse.ArgumentParser(prog='cachy-research', description=__doc__.split('\n')[0])
     sub = p.add_subparsers(dest='cmd', required=True)
     x = sub.add_parser('searxng'); x.add_argument('action', choices=['start', 'stop', 'status'])
@@ -151,6 +164,8 @@ def main(argv=None):
         elif a.cmd == 'build': build(a)
     except ResearchError as e:
         print(f'cachy-research: {e}', file=sys.stderr); return 1
+    except KeyboardInterrupt as e:
+        print(f'cachy-research: stopped ({e or "Ctrl-C"}); the scout VM was stopped and removed', file=sys.stderr); return 130
     return 0
 
 
