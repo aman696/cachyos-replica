@@ -70,9 +70,9 @@ check('engines: non-http(s) and duplicate URLs dropped', [x['url'] for x in r] =
 
 # ------------------------------------------------------------------ scout loop with a fake Qwen
 WEB_PAGE = ('<html><head><title>SecureDrop directory</title></head><body><p>The SecureDrop directory lists news organizations that '
-            'accept documents through onion services, including The Guardian and NRK.</p><p>Sources should use Tor Browser.</p></body></html>')
+            'accept documents through onion services, including The Guardian and NRK.</p><p>Sources should use Tor Browser.</p><p>SecureDrop is an open-source whistleblower submission system that media organizations can install to accept documents from anonymous sources. It is maintained by the Freedom of the Press Foundation.</p></body></html>')
 ONION_PAGE = ('<html><head><title>The Guardian | SecureDrop</title></head><body><p>Welcome to The Guardian SecureDrop. '
-              'Use this service to share documents with our journalists securely.</p></body></html>')
+              'Use this service to share documents with our journalists securely.</p><p>SecureDrop is an open-source whistleblower submission system that media organizations can install to accept documents from anonymous sources. It is maintained by the Freedom of the Press Foundation.</p></body></html>')
 SX = json.dumps({'results': [{'title': 'SecureDrop directory', 'url': 'https://securedrop.org/directory/', 'content': 'organizations'},
                              {'title': 'Other', 'url': 'https://example.net/other', 'content': 'misc'}]})
 def scout_fetch(url, timeout):
@@ -99,10 +99,14 @@ class FakeQwen:
             if 'Guardian SecureDrop' in p:
                 a = {'relevant': True, 'summary': 'Guardian runs SecureDrop', 'notes': [
                     {'claim': 'The Guardian runs a SecureDrop onion service', 'quote': 'Welcome to The Guardian SecureDrop.'},
-                    {'claim': 'invented', 'quote': 'The Guardian pays sources one million dollars'}]}
+                    {'claim': 'invented', 'quote': 'The Guardian pays sources one million dollars'},
+                    {'claim': 'UNSUPPORTED: the Guardian has 500 journalists', 'quote': 'share documents with our journalists securely.'}]}
             else:
                 a = {'relevant': True, 'summary': 'directory', 'notes': [
                     {'claim': 'The directory lists outlets with onion services', 'quote': 'accept documents through onion services, including The Guardian and NRK.'}]}
+        elif 'Check each claim against its quote' in p:
+            claims = re.findall(r'\[(\d+)\] CLAIM: ([^\n]*)', p)
+            a = {'supported': [int(i) for i, c in claims if 'UNSUPPORTED' not in c]}
         elif 'What is still missing' in p: a = {'done': True}
         elif 'Write a concise report' in p: a = {'report': 'Several outlets run SecureDrop [n1]. The Guardian is one [n2]. Made up [n9].'}
         else: a = {}
@@ -122,10 +126,12 @@ check('scout: the onion query went to both onion engines, the web query to SearX
       [('onion', 'ahmia'), ('onion', 'vormweb'), ('web', 'searxng')], [(s['kind'], s['engine']) for s in srch])
 check('scout: reads a web page and an onion page', run['pages'] == 2, run['pages'])
 check('scout: only verbatim quotes become notes', len(notes) == 2 and all(n['verified'] for n in notes) and run['rejected_quotes'] == 1, (len(notes), run['rejected_quotes']))
+check('scout: a verbatim quote that does not support its claim is dropped', run['unsupported_notes'] == 1 and not any('500' in n['claim'] for n in notes), run['unsupported_notes'])
 check('scout: notes carry source, hash, kind and network', notes[1]['kind'] == 'onion' and notes[1]['net'] == 'tor' and len(notes[1]['page_sha256']) == 64)
 rep = (out / 'report.md').read_text()
 check('scout: report citations to unknown notes are marked', '[n1]' in rep and '[n9]' not in rep and '[unverified]' in rep, rep)
-check('scout: model tolerated prose around its JSON', run['model_calls'] >= 5 and not run['events'], run['events'])
+check('scout: model tolerated prose around its JSON', run['model_calls'] >= 5 and not [e for e in run['events'] if e['kind'] != 'fetch_failed'], run['events'])
+check('scout: fallbacks are capped (share + 3 tries per kind)', sum(1 for e in run['events'] if e['kind'] == 'fetch_failed') <= 2 * (2 + 3), len(run['events']))
 
 # abuse stop-list: queries and pages
 q2 = FakeQwen(plan={'queries': [{'kind': 'web', 'q': 'cp links onion'}]})
@@ -156,6 +162,33 @@ def binfetch(url, t): raise ValueError('content type image/png not allowed (text
 sc5 = S.Scout({'question': 'Which news organisations run SecureDrop?', 'profile': 'plain', 'network': 'warp'}, tmp / 'run5', chat=FakeQwen(),
               fetcher=lambda u, t: scout_fetch(u, t) if 'searxng' in u else binfetch(u, t), engines=ENG); sc5.run()
 check('scout: non-text pages are refused, not read', any(e['kind'] == 'fetch_failed' and 'text only' in e['why'] for e in json.loads((tmp / 'run5' / 'run.json').read_text())['events']))
+
+# fallback to the next result when the chosen page fails
+OTHER = WEB_PAGE.replace('SecureDrop directory', 'Other page')
+def fail_first(url, t):
+    if 'securedrop.org' in url: raise OSError('Tunnel connection failed: 502 Bad Gateway')
+    if 'example.net/other' in url: return OTHER, 'text/html', len(OTHER)
+    return scout_fetch(url, t)
+sc7 = S.Scout({'question': 'Which news organisations run SecureDrop?', 'profile': 'plain', 'network': 'warp'}, tmp / 'run7', chat=FakeQwen(), fetcher=fail_first, engines=ENG); sc7.run()
+p7 = [json.loads(l)['url'] for l in (tmp / 'run7' / 'pages.jsonl').read_text().splitlines()]
+check('scout: a failed page is replaced by the next ranked result', 'https://example.net/other' in p7, p7)
+# onion https -> http retry
+tried = []
+def https_dead(url, t):
+    tried.append(url)
+    if url.startswith('https://'): raise OSError('Tunnel connection failed: 502 Bad Gateway')
+    return ONION_PAGE, 'text/html', len(ONION_PAGE)
+sc8 = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'run8', chat=FakeQwen(), fetcher=https_dead, engines=ENG)
+sc8.round = 1
+onion = 'xp44cagis447k3lpb4wwhcqukix6cgqokbuys24vmxmbzmaq2gjvc2yd.onion'
+okr = sc8.read('q', dict(url=f'https://{onion}/', title='t', snippet='', kind='onion', label='', engine='ahmia', marked=False))
+check('scout: onion https that fails is retried over http', okr and tried == [f'https://{onion}/', f'http://{onion}/'] and f'http://{onion}/' in sc8.pages, tried)
+tried.clear()
+sc8.read('q', dict(url='https://dead.example.org/', title='t', snippet='', kind='web', label='', engine='searxng', marked=False))
+check('scout: clear-web https is never downgraded to http', tried == ['https://dead.example.org/'], tried)
+EMPTY = '<html><head><title>x</title></head><body><div id="app"></div><script>load()</script></body></html>'
+okr = sc8.read('q', dict(url='http://js.example.org/', title='t', snippet='', kind='web', label='', engine='searxng', marked=False)) if not sc8.__setattr__('fetch_raw', lambda u, t: (EMPTY, 'text/html', len(EMPTY))) else None
+check('scout: JavaScript-only page counts as failed (so the next result is tried)', okr is False and 'http://js.example.org/' not in sc8.pages)
 
 # ------------------------------------------------------------------ gate
 res = Gt.gate(out, tmp / 'clean1')

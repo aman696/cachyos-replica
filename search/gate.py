@@ -84,7 +84,7 @@ def gate(raw, out=None):
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), run={k: run.get(k) for k in ('status', 'profile', 'network', 'rounds', 'used_queries',
-               'pages', 'notes', 'rejected_quotes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts')})
+               'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts')})
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     with open(out / 'dossier.jsonl', 'w') as f:
@@ -102,7 +102,8 @@ def render(res, notes, report):
              f'queries {r.get("used_queries")}, {r.get("pages")} pages, {r.get("mbytes")} MB, {r.get("seconds")} s, '
              f'{r.get("model_calls")} Qwen calls, tokens {r.get("tokens")}')
     L.append(f'- Notes kept: {res["notes"]} (kinds {res["kinds"]}, labels {res["labels"]}); refused by the gate: {res["refused_notes"]}; '
-             f'quotes the scout itself rejected as not verbatim: {r.get("rejected_quotes")}')
+             f'quotes the scout rejected as not verbatim: {r.get("rejected_quotes")}; '
+             f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
     if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {r.get("engine_errors")}; blocked sites: {r.get("blocked_hosts")}')
     if res['unexpected']: L.append(f'- Unexpected files (refused): {res["unexpected"]}')
     L += ['', '## Sources', ''] + [f'- {h}: {c} note(s)' for h, c in res['sites'].items()]

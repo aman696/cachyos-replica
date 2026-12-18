@@ -29,6 +29,8 @@ PROFILES = {
     'deep':  dict(rounds=4, queries={'web': 12, 'onion': 8}, pages=60, mbytes=200, minutes=45),
 }
 CA_FILES = ('/etc/ssl/certs/ca-certificates.crt', '/etc/ca-certificates/extracted/tls-ca-bundle.pem', '/etc/ssl/cert.pem')
+FALLBACKS = 3               # extra results tried per kind and round when pages fail
+MIN_TEXT = 200              # a page with less readable text than this counts as a failed fetch
 PAGE_CHARS = 12000           # page text shown to Qwen per summary call
 PAGE_CAP = 2 * 2**20         # bytes downloaded per page
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
@@ -61,7 +63,7 @@ class Scout:
         self.engines = {n: e for n, e in engines.items() if n in allow and e.usable(self.network)}
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []
-        self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0
+        self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0
         self.db = sqlite3.connect(':memory:')        # local page index (FTS5 when available); vanishes with the VM
         try: self.db.execute('CREATE VIRTUAL TABLE pages USING fts5(url, title, body)'); self.fts = True
         except sqlite3.OperationalError: self.db.execute('CREATE TABLE pages (url, title, body)'); self.fts = False
@@ -197,15 +199,23 @@ class Scout:
 
     def read(self, question, cand):
         url = cand['url']
-        try: raw = self.fetch(url)
-        except BudgetSpent: raise
-        except Exception as x:
-            self.event('fetch_failed', url=url, why=f'{x.__class__.__name__}: {str(x)[:200]}'); return
+        tries = [url]
+        sp = urlsplit(url)
+        if sp.scheme == 'https' and (sp.hostname or '').endswith('.onion'):
+            tries.append('http://' + url[len('https://'):])      # many onion sites serve plain http only (Tor already encrypts)
+        raw = None
+        for u in tries:
+            try: raw = self.fetch(u); url = u; break
+            except BudgetSpent: raise
+            except Exception as x: self.event('fetch_failed', url=u, why=f'{x.__class__.__name__}: {str(x)[:200]}')
+        if raw is None: return False
         doc = minidom.parse(raw) if '<' in raw[:2000] else None
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
         if ABUSE.search(title + ' ' + text[:20000]):
-            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname); return
+            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname); return False
+        if len(' '.join(text.split())) < MIN_TEXT:
+            self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return False
         sha = hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
         page = dict(url=url, title=title, sha256=sha, fetched=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), kind=cand['kind'],
                     label=cand['label'], engine=cand['engine'], chars=len(text), norm=norm(text))
@@ -216,8 +226,28 @@ class Scout:
                                   f'plus an EXACT quote copied word for word from the page text above (no paraphrase).\n'
                                   f'Return {{"relevant": true|false, "summary": "...", "notes": [{{"claim": "...", "quote": "..."}}]}}', 2000)
         page['summary'] = ' '.join(str(r.get('summary', '')).split())[:2000]
+        cand_notes = []
         for n in (r.get('notes') or [])[:5]:
-            if isinstance(n, dict): self.add_note(n.get('claim', ''), n.get('quote', ''), page)
+            if not isinstance(n, dict): continue
+            claim, quote = ' '.join(str(n.get('claim', '')).split()), ' '.join(str(n.get('quote', '')).split())
+            if len(quote) < 12 or norm(quote) not in page['norm']: self.rejected_quotes += 1      # not verbatim
+            elif claim: cand_notes.append((claim, quote))
+        ok = self.support(cand_notes) if cand_notes else set()
+        for i, (claim, quote) in enumerate(cand_notes):
+            if ok is None or i in ok: self.add_note(claim, quote, page)
+            else: self.unsupported += 1
+        return True
+
+    def support(self, cand_notes):
+        """Second opinion: does each (verbatim) quote by itself state its claim? Returns the indices kept, or None to keep all."""
+        lines = '\n'.join(f'[{i}] CLAIM: {c}\n    QUOTE: {q}' for i, (c, q) in enumerate(cand_notes))
+        r = self.ask('support', f'Check each claim against its quote.\n{lines}\n\nA claim is supported only if the quote by itself '
+                                f'states it. Mark it unsupported if the claim adds names, numbers, dates, places or conclusions '
+                                f'that are not in the quote, or if the quote is in another language and does not say the same thing.\n'
+                                f'Return {{"supported": [claim numbers], "unsupported": [claim numbers]}}', 400)
+        sup = r.get('supported')
+        if not isinstance(sup, list): self.event('support_check_failed'); return None
+        return {i for i in sup if isinstance(i, int) and not isinstance(i, bool)}
 
     def gaps(self, question):
         notes = '\n'.join(f'[n{n["id"]}] {n["claim"]}' for n in self.notes[-60:]) or '(none yet)'
@@ -256,7 +286,14 @@ class Scout:
                 room = self.budget['pages'] - len(self.pages)
                 share = max(1, min(room, self.budget['pages'] // max(1, self.budget['rounds'])) // max(1, len(kinds)))
                 for k in kinds:                     # each kind gets its share, so onion results are read too
-                    for c in self.choose(q, [c for c in cands if c['kind'] == k], share): self.read(q, c)
+                    kc = [c for c in cands if c['kind'] == k]
+                    picks = self.choose(q, kc, share)
+                    got = tries = 0
+                    for c in picks + [c for c in kc if c not in picks]:   # Qwen's picks first, then the next ranked results
+                        if got >= share or tries >= share + FALLBACKS or len(self.pages) >= self.budget['pages']: break
+                        if c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
+                        tries += 1
+                        if self.read(q, c): got += 1
                 if self.round >= self.budget['rounds']: break
                 self.round += 1
                 queries = self.gaps(q)
@@ -277,7 +314,7 @@ class Scout:
         (self.out / 'report.md').write_text(rep)
         run = dict(question=self.job['question'], profile=self.job.get('profile', 'short'), network=self.network, status=status,
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
-                   rejected_quotes=self.rejected_quotes, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
+                   rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
                    tokens=self.tokens, seconds=round(self.clock() - self.t0, 1), engines=sorted(self.engines),
                    engine_errors=self.engine_errors, events=self.events, blocked_hosts=sorted(self.blocked_hosts))
         (self.out / 'run.json').write_text(json.dumps(run, indent=1))
