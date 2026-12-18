@@ -13,11 +13,12 @@
 | M6.4 | Configuration policy and secret scanner | Planned |
 | M6.5 | Content-addressed layers, incremental generation, `layers =` in cachy | Planned — target release 1.1.0 |
 | M6.6 | Pilot on a real project | Needs Aman's choice of project |
+| NET | `network = "none" \| "internet"`: no NIC; host filter → Cloudflare WARP; public 80/443 only; fail closed (ADR 0011) | Done: 99 host tests; live VM test 14/14 (`scripts/test-net-vm.sh`, 2026-12-19) |
 
 ## Deferred (needs Aman)
 - 119K-token relay benchmark retry.
 - GPU passthrough.
 - Cloud agent credentials.
-- Network access of any kind; foreign/AUR packages; dotfiles.
+- Foreign/AUR packages in guests; dotfiles; an allowlist network mode.
 
 Design: [docs/architecture/m6-selective-replication.md](docs/architecture/m6-selective-replication.md).

@@ -24,6 +24,10 @@ Released versions are never edited after tagging; corrections go in a later entr
   (`trace-run.sh`, missing-command hook, recognisers), `m6/discover.py` (strict parsing of guest exports, explained
   `report.json`), `m6/bench_m62.py`, 9 workloads with expectations, 56 new host-only tests, ADR 0009.
 - Inventory: offline symlink resolution, reverse symlink lookup and missing-name candidates.
+- Network scope (ADR 0011): manifest key `network = "none" | "internet"` in the dev launcher (`bin/cachy-dev`).
+  Internet mode keeps `-nic none` and adds a framed virtio channel to a host filter (`net/`) that allows only public
+  addresses on ports 80/443, resolves names over DoH through Cloudflare WARP, dials only WARP's loopback SOCKS port,
+  and refuses to start or resets connections when WARP is not verified. 99 host-only tests (`net/test_net.py`).
 
 - M6.3 reconstruction (`m6/reconstruct.py`, ADR 0010): reduced read-only images built deterministically from discovery
   reports into `/mnt/shared/AI/vm/cachy-layers` (30 GiB cap, sha256 on btrfs), validated in fresh VMs without the tracer

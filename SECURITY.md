@@ -9,7 +9,7 @@ The agent in the guest is assumed hostile: it knows it is virtualised and runs a
 | Host files | No shared folders, 9p or virtiofs. Data enters only by explicit import; credential-like paths are refused |
 | Host execution | Project code, package scriptlets and project-file parsers never run on the host |
 | Exports | Framed protocol with session nonce, per-file sha256, size and count caps, strict parser, atomic publish; the host never mounts guest filesystems |
-| Network | `-nic none`; the model relay is the only channel, allowlisted per route, model and field |
+| Network | `-nic none` always. Default: the model relay is the only channel, allowlisted per route, model and field. Opt-in `network = "internet"`: an HTTP proxy whose only exit is the host filter → Cloudflare WARP; public IPs on ports 80/443 only, never LAN or host, DNS over HTTPS through WARP, fails closed (ADR 0011) |
 | Model engine | Engine MCP gate checks the engine process tree, arguments, environment and listening sockets before every request; fails closed |
 | Devices | No GPU, USB or host devices; `-nodefaults` |
 | Resources | systemd scope: MemoryMax, MemorySwapMax=0, CPUQuota, TasksMax; QEMU `-sandbox` seccomp |

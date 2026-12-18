@@ -5,7 +5,7 @@
 - **Reset at every stop:** the operating system. Anything an agent installs or breaks is gone after the next stop.
 - **Kept:** the project workspace, the files you chose to import, checkpoints, and the conversation history.
 
-The VM never has network access, a GPU, your home folder or any shared folder. Model access, if you turn it on, goes only through a restricted relay to a local Qwen engine that has been verified to run offline.
+The VM never has a network card, a GPU, your home folder or any shared folder. Model access, if you turn it on, goes only through a restricted relay to a local Qwen engine that has been verified to run offline.
 
 ## Setup
 
@@ -141,3 +141,33 @@ It caps `max_tokens` at 32768.
 - `failed to start`: see `/run/user/1000/cachy/NAME/supervisor.log` and the console log in `SESSION/logs/`.
 - `relay: model engine failed verification`: the engine is missing, or was started with web/MCP. Start it with `qwen --no-web`.
 - A stuck session: `cachy stop NAME --force`.
+
+## Internet access (`network = "internet"`, dev launcher only)
+
+The default is `network = "none"`. With `network = "internet"` in the manifest, `bin/cachy-dev` gives the guest an HTTP(S) proxy:
+- The guest has no network card; the proxy's only exit is a filter on the host.
+- The filter allows public sites on ports 80 and 443 only. It never allows your LAN, router, laptop or Tailscale addresses.
+- Every connection goes through Cloudflare WARP, so sites see a Cloudflare IP instead of yours.
+- If WARP is off, the session refuses to start. If WARP drops while running, all connections stop until it is back. Your real connection is never used directly.
+
+One-time WARP setup (you run these; WARP is an AUR package):
+
+    paru -S cloudflare-warp-bin            # or yay -S
+    sudo systemctl enable --now warp-svc
+    warp-cli registration new              # accept the terms; no account needed
+    warp-cli mode proxy                    # only programs that use the proxy go through WARP
+    warp-cli proxy port 40000
+    warp-cli connect
+    curl -s -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace | grep warp    # must print warp=on
+
+Then:
+
+    network = "internet"                   # in the manifest
+    bin/cachy-dev create my.toml && bin/cachy-dev start my
+    bin/cachy-dev status my                # connections, bytes, refusals; log path
+
+Inside the guest, `pacman -Sy`, `pip install`, `npm install`, `git clone https://…` and `curl` work. ssh, `git://` and UDP do not.
+
+Limits:
+- WARP hides your IP from websites, not from Cloudflare.
+- Anything you imported into the VM could be uploaded by the agent.

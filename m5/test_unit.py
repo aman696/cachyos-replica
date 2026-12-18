@@ -18,7 +18,8 @@ def refused(text):
 
 good = 'name = "demo"\nbase = "base-20261216"\ncpus = 2\nmemory = "1024M"\nstorage = "1G"\n'
 cfg = C.load_manifest(manifest(good))
-check('valid manifest accepted with defaults', cfg['os_overlay'] == '1024M' and cfg['model'] is False and cfg['import_to'] == '/workspace/import')
+check('valid manifest accepted with defaults', cfg['os_overlay'] == '1024M' and cfg['model'] is False and cfg['network'] == 'none' and cfg['import_to'] == '/workspace/import')
+check('network = "internet" accepted', C.load_manifest(manifest(good + 'network = "internet"\n'))['network'] == 'internet')
 for label, text, want in [
     ('unknown key', good + 'gpu = true\n', 'unknown key'),
     ('bad name', good.replace('"demo"', '"Demo!"'), 'name'),
@@ -37,6 +38,9 @@ for label, text, want in [
     ('env sets LD_PRELOAD', good + '[env]\nLD_PRELOAD = "/x.so"\n', 'env'),
     ('env lowercase key', good + '[env]\nfoo = "1"\n', 'env'),
     ('setup not a list', good + 'setup = "rm -rf /"\n', 'setup'),
+    ('network = lan', good + 'network = "lan"\n', 'network'),
+    ('network = true', good + 'network = true\n', 'network'),
+    ('env sets https_proxy', good + '[env]\nHTTPS_PROXY = "http://evil:1"\n', 'proxy'),
 ]:
     r = refused(text); check(f'manifest refused: {label}', r and want in r, r)
 
