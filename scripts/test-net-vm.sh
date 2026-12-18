@@ -27,6 +27,7 @@ t 'traffic goes out through Tor'       '"IsTor":true'                'curl -s --
 t 'Tor Project onion reachable'        '200'                          'curl -s -o /dev/null -w "%{http_code}" --max-time 120 http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/'
 t 'v2 onion refused'                   '403'                          'curl -s -o /dev/null -w "%{http_code}" --max-time $TO http://expyuzz4wqqyqhjn.onion/'
 fi
+t 'Python HTTPS verifies certificates'  'PY_TLS_OK'                    'python3 -c "import urllib.request as u; u.urlopen(\"https://pypi.org/simple/pip/\", timeout=$TO).read(100); print(\"PY_TLS_OK\")" 2>&1 | tail -1'
 t 'pypi reachable by name'             'pip'                          'curl -s --max-time $TO https://pypi.org/simple/pip/ | head -c 300'
 t 'github reachable (git over https)'  'HEAD'                         'git ls-remote https://github.com/git/git HEAD 2>&1 | head -2'
 t 'plain http works'                   '200|301|302'                  'curl -s -o /dev/null -w "%{http_code}" --max-time $TO http://neverssl.com/'
