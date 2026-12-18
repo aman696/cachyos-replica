@@ -1,0 +1,20 @@
+{
+ "source": "m6/workloads/ambiguous",
+ "description": "Same as ambiguous, with an explicit reviewed pin: ttf-dejavu provides ttf-font",
+ "pins": [
+  "ttf-dejavu"
+ ],
+ "must": [
+  "zen-browser-bin",
+  "ttf-dejavu"
+ ],
+ "must_not": [
+  "noto-fonts",
+  "ttf-liberation",
+  "ttf-bitstream-vera"
+ ],
+ "expect_m63": "pass",
+ "golden": {
+  "result.txt": "zen ok\n"
+ }
+}

@@ -1,0 +1,15 @@
+PASS correct engine (offline, loopback)     -> accepted
+PASS --offline missing                      -> ABORT: server lacks --offline
+PASS --mcp-config present                   -> ABORT: server has forbidden args ['--mcp-config']; MCP-like processes in the engine tree: [101]
+PASS --web=1 present                        -> ABORT: server has forbidden args ['--web=1']
+PASS bound to 0.0.0.0                       -> ABORT: server not bound to --host 127.0.0.1
+PASS socket listening on all addresses      -> ABORT: engine listens beyond loopback: [(101, '00000000', 8095)]
+PASS extra socket on LAN address            -> ABORT: engine listens beyond loopback: [(101, '0101A8C0', 9000)]
+PASS nothing listening on 8095              -> ABORT: no engine socket listening on port 8095
+PASS MCP helper process in tree             -> ABORT: MCP-like processes in the engine tree: [102]
+PASS MCP variable in server env             -> ABORT: server environment has MCP variables ['STRATA_MCP_CONFIG']
+PASS two server processes                   -> ABORT: expected exactly 1 Strata server process, found 2
+PASS no server process                      -> ABORT: launcher has no child processes; expected exactly 1 Strata server process, found 0; no eng
+PASS cmdline unreadable                     -> ABORT: cannot read cmdline of 101; expected exactly 1 Strata server process, found 0
+PASS real process that is not an engine     -> ABORT: launcher has no child processes; expected exactly 1 Strata server process, found 0; no eng
+GATE UNIT: PASS

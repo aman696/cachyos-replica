@@ -1,0 +1,12 @@
+{
+ "description": "Runs zen-browser (zen-browser-bin), whose dependency ttf-font has four providers and nothing selects one; no pin: must fail explicitly",
+ "must": [
+  "zen-browser-bin"
+ ],
+ "must_not": [],
+ "expect_m63": "fail",
+ "expect_reason": "ambiguous",
+ "golden": {
+  "result.txt": "zen ok\n"
+ }
+}

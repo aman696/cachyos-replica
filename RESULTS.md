@@ -262,3 +262,21 @@ Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchange
 - Overflow self-test: INVALID (queue_overflow), 0 packages selected. No workspace or /tmp paths in any trace. A gcc symlink alias in the Node run was reported, not selected.
 - First run (m6.2-bench-a) had scorer and expectation errors (boot-core and closure packages counted as false positives; zlib wrongly expected to use grep). Fixed; traces unchanged.
 - Regression after M6.2: make test PASS; scripts/test-kvm.sh 11/11 PASS (final-regression-m6.2/). releases/cachy-1.0.0 checksums OK; m4/m5 unchanged since v1.0.0.
+
+# M6.3: reconstruction and validation, 2026-12-19 — PASS (m6/runs/m6.3-bench-b)
+
+- **15 chains, all as expected:**
+  - 13/13 expected passes succeeded: 8 on the first attempt, 5 after 2–3 rounds.
+  - 2/2 expected failures failed explicitly: a real provider ambiguity (ttf-font) and a foreign package.
+- **Image size:** reduced images have 55–97 packages, against 141 in the full image. That is 297–776 MiB on disk against 1337 MiB, 42–78% smaller.
+  - The pinned zen-browser case is larger by design: 276 packages, 1552 MiB.
+- **Boot:** 1.5–2.2 s cold, 1.4–1.7 s warm. The full image takes 3.9 s cold and 2.1 s warm.
+- **Memory:** 7–127 MiB guest, 249–386 MiB host. That excludes the zen case: 211 / 449 MiB.
+- **C baseline:** 94 packages preserved. zlib = 94 + gzip, sed and tar.
+- **Outputs:** all 13 golden outputs match. 8 equal the full-image run; for 5, the full image itself fails because it lacks the packages the loop added.
+- **First-run bugs, all fixed before m6.3-bench-b:**
+  - The validation toolkit was staged under the wrong path.
+  - Three workloads had wrong golden values or scripts. Validation caught them as explicit failures, not silent passes.
+  - libglvnd turned out not to be ambiguous on this host, so it became `virtual-dep`.
+- **M6.2 rerun (m6.2-bench-d):** the deterministic outputs are equal on repeat for all 5 workloads, and every golden matches. Tracer overhead is +39–68 ms per workload and +99–127 ms wall.
+- **Regression:** make test PASS. scripts/test-kvm.sh 11/11 PASS (final-regression-m6.3). releases/cachy-1.0.0 unchanged.

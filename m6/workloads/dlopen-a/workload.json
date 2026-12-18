@@ -1,0 +1,14 @@
+{
+ "description": "Initial: C loader dlopen()s libraries named in libs.txt (libz.so.1)",
+ "must": [
+  "gcc",
+  "zlib-ng-compat"
+ ],
+ "must_not": [
+  "nodejs"
+ ],
+ "baseline": "c",
+ "golden": {
+  "result.txt": "libz.so.1 loaded\n"
+ }
+}

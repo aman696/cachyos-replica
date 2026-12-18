@@ -1,0 +1,16 @@
+{
+ "description": "Needs a command (jq) and a header + library (yaml.h, -lyaml) absent from the discovery image; set -e stops at the first miss",
+ "must": [
+  "gcc",
+  "jq",
+  "libyaml"
+ ],
+ "must_not": [
+  "nodejs"
+ ],
+ "baseline": "c",
+ "expect_m63": "pass",
+ "golden": {
+  "result.txt": "{\"tool\":\"jq\",\"ok\":true}\nyaml 0.2.5\n"
+ }
+}

@@ -6,6 +6,8 @@
 | `discover.py` | M6.2 host side: stage workload, run a fresh discovery VM via frozen cachy 1.0, parse exports as untrusted data, `report.json` |
 | `trace/` | **Guest-only** toolkit: `cachy-trace.c` (fanotify tracer), `trace-run.sh`, `hooks.sh`, `recognize.py` |
 | `workloads/` | Discovery workloads with hand-written expectations (`workload.json`) |
+| `reconstruct.py` | M6.3: plan (reasons for every package and rejection), deterministic image build into the layer store, tracer-free validation, ≤ 3-round convergence |
+| `bench_m63.py` | M6.3 benchmark: 15 chains, full-image reference, cold/warm boots, memory, success rates; `--analyze` |
 | `bench_m62.py` | M6.2 benchmark (overhead, coverage, repeatability, held-out, missing, overflow); `--analyze` re-scores saved `raw.json` |
 | `host_check.py` | M6.1 acceptance on the real pacman db |
 | `tests/` | Host-only unit tests (run by `make test`, CI-safe) |

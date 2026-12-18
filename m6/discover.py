@@ -90,7 +90,7 @@ def parse_meta(data: bytes) -> dict:
     if len(data) > 64 * 1024: raise TraceError('meta.json too large')
     try: obj = json.loads(data)
     except (ValueError, UnicodeDecodeError): raise TraceError('meta.json is not JSON')
-    want = {'mode': str, 'tracer_rc': int, 'workload_exit': int, 'elapsed_ms': int, 'outputs': dict}
+    want = {'mode': str, 'tracer_rc': int, 'workload_exit': int, 'elapsed_ms': int, 'mem_peak': int, 'guest_used': int, 'outputs': dict}
     if not isinstance(obj, dict) or set(obj) != set(want) or any(not isinstance(obj[k], t) for k, t in want.items()):
         raise TraceError('meta.json: wrong fields')
     if obj['mode'] not in ('trace', 'plain', 'overflow-selftest'): raise TraceError('meta.json: bad mode')
@@ -104,6 +104,30 @@ def parse_meta(data: bytes) -> dict:
 def superset_packages() -> list[str]:
     """Packages of the discovery image, from its build manifest (informational: used for size comparison only)."""
     return sorted(json.loads(BASE_MANIFEST.read_text())['packages'])
+
+
+def resolve_missing(inv, missing: dict) -> dict:
+    """Map recognised missing names (commands, headers, libraries, ...) to eligible packages. One owner only; several
+    owners are ambiguous (never chosen); ineligible owners and privacy-blocked candidates are refused."""
+    out = {'selected': {}, 'entries': {}, 'refused': {}, 'ambiguous': {}}
+    for kind in MISSING_KINDS:
+        for name in missing.get(kind, []):
+            cands = inv.candidates(kind, name)
+            owners = sorted({o for c in cands for o in inv.owners(c)})
+            entry = {'kind': kind, 'name': name, 'candidates': cands[:10], 'owners': owners}
+            key = f'{kind}:{name}'
+            if not owners: entry['result'] = 'unknown (no installed package provides it)'
+            elif len(owners) > 1: entry['result'] = 'ambiguous (not chosen automatically)'; out['ambiguous'][key] = owners
+            else:
+                ok, w = inv.package_eligibility(owners[0])
+                pe = [inv.path_eligibility(c, (inv.file(c) or [(None,) * 4])[0][3]) for c in cands]
+                if not ok: entry['result'] = f'refused: {owners[0]}: {w}'; out['refused'][key] = f'{owners[0]}: {w}'
+                elif not any(e for e, _ in pe): entry['result'] = f'refused: {pe[0][1]}'; out['refused'][key] = pe[0][1]
+                else:
+                    entry['result'] = f'selected {owners[0]}'
+                    out['selected'].setdefault(owners[0], {'kind': 'missing-' + kind, 'name': name, 'candidate': cands[0]})
+            out['entries'][key] = entry
+    return out
 
 
 def resolve(inv, trace: dict | None, missing: dict, superset: list[str], boot_roots=BOOT_CORE_ROOTS) -> dict:
@@ -141,23 +165,10 @@ def resolve(inv, trace: dict | None, missing: dict, superset: list[str], boot_ro
                 if owner != pkg: rep['aliases'].setdefault(owner, []).append({'link': link, 'target': p, 'target_owner': pkg})
 
     # 2. missing names -> candidate files -> owners
-    missing_sel = set()
-    for kind in MISSING_KINDS:
-        for name in missing.get(kind, []):
-            cands = inv.candidates(kind, name)
-            owners = sorted({o for c in cands for o in inv.owners(c)})
-            entry = {'kind': kind, 'name': name, 'candidates': cands[:10], 'owners': owners}
-            if not owners: entry['result'] = 'unknown (no installed package provides it)'
-            elif len(owners) > 1: entry['result'] = 'ambiguous (not chosen automatically)'; rep['ambiguous'][f'{kind}:{name}'] = owners
-            else:
-                ok, w = inv.package_eligibility(owners[0])
-                pe = [inv.path_eligibility(c, (inv.file(c) or [(None,) * 4])[0][3]) for c in cands]
-                if not ok: entry['result'] = f'refused: {owners[0]}: {w}'; rep['refused'][f'{kind}:{name}'] = f'{owners[0]}: {w}'
-                elif not any(e for e, _ in pe): entry['result'] = f'refused: {pe[0][1]}'; rep['refused'][f'{kind}:{name}'] = pe[0][1]
-                else:
-                    entry['result'] = f'selected {owners[0]}'; missing_sel.add(owners[0])
-                    reason(owners[0], {'kind': 'missing-' + kind, 'name': name, 'candidate': cands[0]})
-            rep['missing'][f'{kind}:{name}'] = entry
+    mres = resolve_missing(inv, missing)
+    missing_sel = set(mres['selected'])
+    for pkg, r in mres['selected'].items(): reason(pkg, r)
+    rep['missing'] = mres['entries']; rep['refused'].update(mres['refused']); rep['ambiguous'].update(mres['ambiguous'])
 
     # 3. closures
     direct = sorted(accepted | missing_sel)
@@ -232,15 +243,33 @@ def stage_workload(name: str, dest: Path) -> Path:
 
 class Session:
     """A fresh discovery VM driven through the frozen cachy 1.0 CLI."""
-    def __init__(self, name: str, home: Path, imports: list[Path], cpus=2, memory='2048M', storage='2G'):
-        self.name, self.home = name, home
-        self.env = dict(os.environ, CACHY_HOME=str(home))
+    def __init__(self, name: str, home: Path, imports: list[Path], cpus=2, memory='2048M', storage='2G', base=DISCOVERY_BASE,
+                 env: dict | None = None, before_start=None):
+        self.name, self.home, self.base = name, home, base
+        self.env = dict(os.environ, CACHY_HOME=str(home), **(env or {}))
         home.mkdir(parents=True, exist_ok=True)
         man = home / f'{name}.toml'
-        man.write_text(f'name = "{name}"\nbase = "{DISCOVERY_BASE}"\ncpus = {cpus}\nmemory = "{memory}"\nstorage = "{storage}"\n'
+        man.write_text(f'name = "{name}"\nbase = "{base}"\ncpus = {cpus}\nmemory = "{memory}"\nstorage = "{storage}"\n'
                        f'[import]\nfiles = {json.dumps([str(p) for p in imports])}\nto = "/workspace/import"\n')
-        self.cli('create', str(man)); self.started = time.perf_counter(); self.cli('start', name)
+        self.cli('create', str(man))
+        if before_start: before_start()
+        self.started = time.perf_counter(); self.cli('start', name)
         self.boot_s = time.perf_counter() - self.started
+        self.verify_s = self.run_state().get('verify_s')
+
+    def run_state(self) -> dict:
+        st = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'cachy' / self.name / 'state.json'
+        try: return json.loads(st.read_text())
+        except (OSError, ValueError): return {}
+
+    def host_mem_peak(self) -> int | None:
+        """Peak memory of the VM's systemd scope (QEMU + guest RAM actually touched), from cgroup v2 memory.peak."""
+        unit = self.run_state().get('unit')
+        if not unit: return None
+        for c in Path('/sys/fs/cgroup').glob(f'user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/**/{unit}.scope'):
+            try: return int((c / 'memory.peak').read_text())
+            except (OSError, ValueError): return None
+        return None
 
     def cli(self, *args, timeout=900, check=True):
         r = sp.run(['nice', '-n', '10', str(CACHY), *args], env=self.env, capture_output=True, text=True, timeout=timeout)
@@ -269,10 +298,43 @@ def guest_run(sess: Session, project: str, mode: str, tag: str, evidence: Path, 
     d = evidence / 'out' / tag
     res = {'driver': r.stdout.strip().splitlines()[-1:] if r.stdout else [], 'meta': parse_meta((d / 'meta.json').read_bytes()),
            'missing': parse_missing((d / 'missing.json').read_bytes())}
+    res['outputs'] = fetch_outputs(sess, tag, res['meta']['outputs'], evidence)
     if mode != 'plain':
         try: res['trace'] = parse_trace((d / 'trace.txt').read_bytes())
         except TraceError as e: res['trace'] = None; res['trace_error'] = str(e)
     return res
+
+
+def output_name(rel: str) -> str:
+    return rel.replace('/', '__')
+
+
+def fetch_outputs(sess, tag: str, claimed: dict, evidence: Path) -> dict:
+    """Export the output files themselves and hash them on the host. Returns {rel: {'sha256', 'bytes', 'claimed_match'}};
+    the guest's own hash (claimed) is only cross-checked, never trusted."""
+    if not claimed: return {}
+    names = [f'out/{tag}/outputs/{output_name(k)}' for k in claimed]
+    sess.export(names, evidence)
+    got = {}
+    for k, want in claimed.items():
+        f = evidence / 'out' / tag / 'outputs' / output_name(k)
+        if not f.is_file(): got[k] = {'sha256': None, 'bytes': 0, 'claimed_match': False}; continue
+        data = f.read_bytes(); h = hashlib.sha256(data).hexdigest()
+        got[k] = {'sha256': h, 'bytes': len(data), 'claimed_match': h == want}
+    return got
+
+
+def check_golden(spec: dict, outputs: dict, evidence_dir: Path, tag: str) -> dict:
+    """Independent validation: compare exported output files byte-for-byte with the golden content in workload.json
+    (written by hand / computed on the host with the Python standard library, never by the workload)."""
+    gold = spec.get('golden') or {}
+    res = {}
+    for rel, content in gold.items():
+        f = evidence_dir / 'out' / tag / 'outputs' / output_name(rel)
+        try: data = f.read_bytes()
+        except OSError: res[rel] = 'missing'; continue
+        res[rel] = 'match' if data == content.encode() else 'MISMATCH'
+    return {'files': res, 'ok': bool(gold) and all(v == 'match' for v in res.values())}
 
 
 def make_toolkit(dest: Path) -> Path:

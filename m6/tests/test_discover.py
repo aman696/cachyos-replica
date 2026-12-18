@@ -86,7 +86,7 @@ for label, bad in [('unknown key', {'evil': []}), ('not a list', {'commands': 'j
                    ('absolute node path outside node_modules', {'node_modules': ['/etc/shadow']}), ('node traversal', {'node_modules': ['/usr/lib/node_modules/../../etc']})]:
     check(f'missing.json refused: {label}', raises(D.parse_missing, json.dumps(bad).encode()))
 check('missing.json refused: not JSON', raises(D.parse_missing, b'{nope'))
-meta = {'mode': 'trace', 'tracer_rc': 0, 'workload_exit': 0, 'elapsed_ms': 5, 'outputs': {'tally': 'a' * 64}}
+meta = {'mode': 'trace', 'tracer_rc': 0, 'workload_exit': 0, 'elapsed_ms': 5, 'mem_peak': 1, 'guest_used': 1, 'outputs': {'tally': 'a' * 64}}
 check('meta.json parsed', D.parse_meta(json.dumps(meta).encode())['outputs'] == {'tally': 'a' * 64})
 check('meta.json refused: extra field', raises(D.parse_meta, json.dumps(dict(meta, x=1)).encode()))
 check('meta.json refused: bad hash', raises(D.parse_meta, json.dumps(dict(meta, outputs={'t': 'zz'})).encode()))
