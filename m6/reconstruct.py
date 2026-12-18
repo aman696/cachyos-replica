@@ -247,7 +247,7 @@ def build(inv, pl: dict, log=print, store: Path = None, trust: Path = None, root
         size = int(tsize * 1.3) + 64 * 2**20; size -= size % 4096
         with open(img, 'wb') as f: f.truncate(size)
         fs_uuid = str(uuid.UUID(pl['key'][:32]))
-        env = {'PATH': '/usr/bin', 'LC_ALL': 'C', 'E2FSPROGS_FAKE_TIME': str(EPOCH)}
+        env = {'PATH': '/usr/bin:/usr/sbin', 'LC_ALL': 'C', 'E2FSPROGS_FAKE_TIME': str(EPOCH)}
         sp.run(['mkfs.ext4', '-q', '-F', '-L', 'cachy-m6', '-m', '0', '-O', '^has_journal', '-U', fs_uuid,
                 '-N', str(int(len(seen) * 1.2) + 2048), '-E', f'root_owner=0:0,hash_seed={fs_uuid}', '-d', str(tpath), str(img)],
                check=True, env=env)
