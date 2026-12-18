@@ -5,12 +5,13 @@
 # Exports (history, selected workspace files) go to virtio port "xfer" as framed, hashed files (xfer.py).
 set -uo pipefail
 echo -1000 > /proc/self/oom_score_adj     # the agent must survive a guest OOM; commands it runs get normal priority
-source /cachy/config.sh                       # host-written, shell-quoted: CACHY_NAME CACHY_SESSION CACHY_PI CACHY_IMPORT_TO
+source /cachy/config.sh                       # host-written, shell-quoted: CACHY_NAME CACHY_SESSION CACHY_PI CACHY_IMPORT_TO CACHY_NET
 log() { echo "AGENT $*"; }
 port() { local n; for n in /sys/class/virtio-ports/*; do [[ $(cat "$n/name" 2>/dev/null) == "$1" ]] && { echo "/dev/${n##*/}"; return 0; }; done; return 1; }
 CTL=$(port ctl) || { log "no ctl port"; exit 1; }
 XFER=$(port xfer) || { log "no xfer port"; exit 1; }
 RELAY=$(port relay0 || true)
+NET=$(port net0 || true)
 
 ip link set lo up 2>/dev/null || python3 - <<'EOF'
 import fcntl, socket, struct
@@ -60,6 +61,15 @@ EOF
   echo '[[ $- == *i* ]] && echo "cachy: conversation history has $(ls /var/lib/cachy/history | wc -l) session(s); pi-agent -c continues the last one"' >> /etc/profile.d/zz-cachy.sh
 fi
 if [[ -n $RELAY ]]; then python3 /cachy/relay_guest.py > /tmp/relay.log 2>&1 & fi
+if [[ -n ${CACHY_NET:-} && -n $NET ]]; then
+  # network = "internet": no network card; HTTP(S) proxy on 127.0.0.1:3128 whose only exit is the host filter (WARP, public sites only)
+  python3 /cachy/net_guest.py "$NET" 3128 > /tmp/net.log 2>&1 &
+  for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/3128) 2>/dev/null && break; sleep 0.1; done
+  P=http://127.0.0.1:3128
+  export http_proxy=$P https_proxy=$P HTTP_PROXY=$P HTTPS_PROXY=$P no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
+  printf 'export http_proxy=%s https_proxy=%s HTTP_PROXY=%s HTTPS_PROXY=%s no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost\n' $P $P $P $P >> /etc/profile.d/zz-cachy.sh
+  printf 'export npm_config_proxy=%s npm_config_https_proxy=%s\n' $P $P >> /etc/profile.d/zz-cachy.sh
+fi
 if [[ -s /cachy/setup.sh ]]; then (cd /workspace && bash /cachy/setup.sh) > /tmp/setup.log 2>&1 || log "setup.sh failed (see /tmp/setup.log)"; fi
 
 ( echo 0 > /proc/self/oom_score_adj; while :; do setsid -c -w env TERM=xterm-256color bash -l < /dev/hvc0 > /dev/hvc0 2>&1; sleep 0.3; done ) &

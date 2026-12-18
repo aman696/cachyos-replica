@@ -25,6 +25,7 @@ if [ "$(nproc)" -ge 3 ]; then
 else
   echo "SKIP  cachy-unit, cachy-1.0.0-unit   host has $(nproc) cores; tests need >= 3 (run locally)"
 fi
+run net-unit          net                    python3 -I -B test_net.py
 for t in "$root"/m6/tests/test_*.py; do
   [ -e "$t" ] || continue
   run "m6-$(basename "$t" .py)" m6 python3 -I -B "tests/$(basename "$t")"

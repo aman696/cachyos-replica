@@ -2,7 +2,7 @@
 
 Disposable, task-specific CachyOS KVM guests for AI coding agents (Claude Code, Codex CLI, Pi with local Qwen).
 
-The agent gets **root inside the guest** and nothing outside it: no personal files, credentials, devices, GPU or network. Approved work and conversations survive; the guest OS is thrown away.
+The agent gets **root inside the guest** and nothing outside it: no personal files, credentials, devices, GPU or network card. Internet is opt-in (`network = "internet"`) and goes only through a host filter and Cloudflare WARP: public sites, never your LAN or real IP ([ADR 0011](docs/decisions/0011-network-scope.md)). Approved work and conversations survive; the guest OS is thrown away.
 
 Status: **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). M6 (automatic selective environment replication) is in development as **1.1.0-dev**.
 

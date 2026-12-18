@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """cachy: disposable CachyOS KVM sessions for agents.
 OS changes vanish at every stop; the workspace disk, explicitly imported files and conversation history persist.
-No shared folders, no network, no GPU. Model access (optional) only through the restricted relay to a verified offline engine.
+No shared folders, no network card, no GPU. Model access (optional) only through the restricted relay to a verified offline engine.
+network = "internet" (opt-in) gives an HTTP(S) proxy whose only exit is a host filter that dials through Cloudflare WARP:
+public sites on ports 80/443 only, never the LAN or the host, no connection at all unless WARP is verified (net/netproxy.py).
 
   cachy create MANIFEST.toml        cachy start NAME [--attach]     cachy stop NAME [--force]
   cachy resume NAME                 cachy shell NAME                cachy exec NAME -- CMD...
@@ -34,6 +36,8 @@ SENSITIVE = [re.compile(p) for p in (r'/\.ssh(/|$)', r'/\.gnupg(/|$)', r'/\.pi/a
              r'(^|/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$', r'^/etc/(shadow|gshadow|sudoers)', r'^/(proc|sys|dev|run)(/|$)')]
 
 class CachyError(Exception): pass
+
+PROXY_VARS = {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'}
 
 def _load(name, path):
     s = importlib.util.spec_from_file_location(name, path); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
@@ -70,7 +74,8 @@ def atomic_write(p, data):
     os.replace(tmp, p)
 
 # ---------------------------------------------------------------- manifest
-MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'import', 'env', 'setup'}
+MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'import', 'env', 'setup'}
+NETWORK_MODES = ('none', 'internet')
 
 def trusted():
     return json.loads(TRUST.read_text())
@@ -110,6 +115,8 @@ def load_manifest(path, name_override=None):
     out['model'] = m.get('model', False)
     if not isinstance(out['model'], bool): raise CachyError('manifest: model must be true or false')
     if out['model'] and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
+    out['network'] = m.get('network', 'none')
+    if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none" or "internet"')
     imp = m.get('import', {})
     if not isinstance(imp, dict) or set(imp) - {'files', 'to'}: raise CachyError('manifest: [import] takes files and to')
     out['import_files'] = imp.get('files', [])
@@ -121,6 +128,7 @@ def load_manifest(path, name_override=None):
     if not isinstance(env, dict) or len(env) > 64 or not all(isinstance(k, str) and re.fullmatch(r'[A-Z_][A-Z0-9_]{0,63}', k) and isinstance(v, str) and len(v) <= 4096 for k, v in env.items()):
         raise CachyError('manifest: env must be a table of UPPER_CASE = "string"')
     if set(env) & {'PATH', 'HOME', 'LD_PRELOAD', 'LD_LIBRARY_PATH'}: raise CachyError('manifest: env may not set PATH, HOME or LD_*')
+    if any(k.lower() in PROXY_VARS for k in env): raise CachyError('manifest: env may not set proxy variables (the network mode sets them)')
     out['env'] = env
     setup = m.get('setup', [])
     if not isinstance(setup, list) or len(setup) > 64 or not all(isinstance(x, str) and len(x) <= 4096 for x in setup): raise CachyError('manifest: setup must be a list of shell commands')
@@ -338,8 +346,11 @@ def build_initramfs(sess, cfg, nonce, helper, rundir):
     shutil.copyfile(f'/usr/lib/modules/{os.uname().release}/kernel/fs/overlayfs/overlay.ko.zst', root / 'overlay.ko.zst')
     for f in ('agent.sh', 'xfer.py'): shutil.copyfile(HERE / f, root / 'cachy' / f)
     shutil.copyfile(TOP / 'm4' / 'relay_guest.py', root / 'cachy' / 'relay_guest.py')
+    net = cfg.get('network', 'none') == 'internet' and not helper
+    if net:
+        for f in ('netmux.py', 'net_guest.py'): shutil.copyfile(TOP / 'net' / f, root / 'cachy' / f)
     pi = next((d for d in cfg['disks'] if d.startswith('pi-')), '')
-    conf = dict(CACHY_NAME=cfg['name'], CACHY_SESSION=nonce, CACHY_PI=f'/opt/{pi}' if pi else '', CACHY_IMPORT_TO=cfg['import_to'])
+    conf = dict(CACHY_NAME=cfg['name'], CACHY_SESSION=nonce, CACHY_PI=f'/opt/{pi}' if pi else '', CACHY_IMPORT_TO=cfg['import_to'], CACHY_NET='1' if net else '')
     (root / 'cachy' / 'config.sh').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in conf.items()))
     (root / 'cachy' / 'env.sh').write_text(''.join(f'export {k}={shlex.quote(v)}\n' for k, v in cfg['env'].items()))
     (root / 'cachy' / 'setup.sh').write_text('' if helper else 'set -e\n' + ''.join(c + '\n' for c in cfg['setup']))
@@ -424,6 +435,14 @@ class Supervisor:
         relay = None
         if self.cfg['model'] and not self.helper:
             relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log); relay.start()
+        self.net = None
+        if self.cfg.get('network', 'none') == 'internet' and not self.helper:
+            N = _load('netproxy', TOP / 'net' / 'netproxy.py')
+            self.net = N.HostNet(self.run / 'net.sock', self.run / 'net.log', logf=self.log)
+            try: self.net.start()            # verifies WARP first; refuses to boot without it (no direct fallback)
+            except N.NetError as e:
+                if relay: relay.close()
+                raise CachyError(str(e))
         mem = self.cfg['memory']; cpus = self.cfg['cpus']
         append = f'console=ttyS0 panic=-1 loglevel=4 cachy.name={self.cfg["name"]} cachy.overlay={self.cfg["os_overlay"].lower()} cachy.session={self.nonce}'
         if self.helper: append += ' cachy.workro=1'
@@ -440,6 +459,7 @@ class Supervisor:
               '-chardev', f'socket,id=ctl0,path={self.run}/ctl.sock,server=on,wait=on', '-device', 'virtserialport,chardev=ctl0,name=ctl',
               '-chardev', f'socket,id=xf0,path={self.run}/xfer.sock,server=on,wait=on', '-device', 'virtserialport,chardev=xf0,name=xfer']
         if relay: q += ['-chardev', f'socket,id=rl0,path={self.run}/relay.sock', '-device', 'virtserialport,chardev=rl0,name=relay0']
+        if self.net: q += ['-chardev', f'socket,id=nt0,path={self.run}/net.sock', '-device', 'virtserialport,chardev=nt0,name=net0']
         scope = []
         if shutil.which('systemd-run'):
             limit = size_bytes(mem, 'memory') + 768 * 2**20     # guest RAM + QEMU overhead
@@ -453,7 +473,8 @@ class Supervisor:
         threading.Thread(target=self._ctl_reader, daemon=True).start()
         xs = self._connect(self.run / 'xfer.sock'); self.xfer = XferParser(self.nonce, self.run / 'xfer')
         threading.Thread(target=self.xfer.feed_forever, args=(xs.makefile('rb'),), daemon=True).start()
-        self.state(state='booting', qemu_pid=self.qemu.pid, unit=self.unit, verify_s=round(verify_s, 2))
+        self.state(state='booting', qemu_pid=self.qemu.pid, unit=self.unit, verify_s=round(verify_s, 2),
+                   network=('internet via WARP: ' + self.net.health_why) if self.net else 'none')
         end = time.monotonic() + 90
         with self.cv:
             while not any(e.startswith('EVENT ready') for e in self.events):
@@ -476,6 +497,7 @@ class Supervisor:
         end = time.monotonic() + 10
         while self.active and time.monotonic() < end: time.sleep(0.05)      # let in-flight replies (e.g. stop) go out
         if relay: relay.close()
+        if self.net: self.net.close()
         logs = self.sess.dir / 'logs'; logs.mkdir(exist_ok=True)
         shutil.copyfile(self.run / 'console.log', logs / f'{time.strftime("%Y%m%d-%H%M%S")}-console.log')
         for old in sorted(logs.glob('*-console.log'))[:-5]: old.unlink()
@@ -609,7 +631,7 @@ def cmd_create(a):
     (tmp / 'history').mkdir()
     os.rename(tmp, sess.dir)
     print(f'created {cfg["name"]}: {cfg["cpus"]} CPU, {cfg["memory"]} RAM, {cfg["storage"]} workspace, OS overlay {cfg["os_overlay"]}, '
-          f'base {cfg["base"]}{", disks " + ", ".join(cfg["disks"]) if cfg["disks"] else ""}{", model via relay" if cfg["model"] else ""}')
+          f'base {cfg["base"]}{", disks " + ", ".join(cfg["disks"]) if cfg["disks"] else ""}{", model via relay" if cfg["model"] else ""}, network {cfg["network"]}')
     if cfg['import_files']: _report_import(*stage_import(sess.dir, cfg['import_files'], cfg['import_to']), cfg['import_to'])
 
 def _report_import(staged, refused, to):
@@ -781,11 +803,19 @@ def cmd_status(a):
     if a.json: print(json.dumps(out, indent=1)); return
     print(f'{a.name}: {s["state"]}' + (f', booted in {s.get("boot_s")} s' if s['state'] != 'stopped' else ''))
     print(f'  limits: {c["cpus"]} CPU, {c["memory"]} RAM, {c["storage"]} workspace, {c["os_overlay"]} OS overlay')
+    print(f'  network: {s.get("network", c.get("network", "none"))}' + (f' ({net_summary(sess.run / "net.log")})' if s['state'] != 'stopped' and c.get('network') == 'internet' else ''))
     print(f'  storage: workspace {human(store["workspace_on_disk"])} used of {human(store["workspace_apparent"])}, '
           f'checkpoints {human(store["checkpoints_on_disk"])}, history {human(store["history_bytes"])}, total {human(store["session_total"])}')
     if 'idle' in out:
         for k in ('qemu', 'supervisor'):
             i = out['idle'][k]; print(f'  idle {k}: {i["cpu_percent"]} % of one CPU, RSS {human(i["rss"])}, PSS {human(i["pss"])} (over {out["idle"]["seconds"]} s)')
+
+def net_summary(path):
+    try: recs = [json.loads(l) for l in path.read_text().splitlines()]
+    except (OSError, ValueError): return 'no log'
+    closed = [r for r in recs if r.get('event') == 'closed']
+    return (f'{len(closed)} connection(s), {human(sum(r.get("sent", 0) for r in closed))} sent, {human(sum(r.get("received", 0) for r in closed))} received, '
+            f'{sum(r.get("event") == "refused" for r in recs)} refused; log {path}')
 
 def transcript(b):
     """Readable conversation from a Pi session file (host side, no VM or Pi needed)."""

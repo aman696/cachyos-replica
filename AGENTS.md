@@ -9,7 +9,7 @@ Read this before changing anything. The owner (Aman) wants short, plain answers 
 - Never mount a guest filesystem on the host. Guest data leaves only through the framed export channel.
 - Never read or copy `~/.pi/agent/auth.json` or any credential store. Never type tokens, passwords or API keys.
 - Never auto-restore plugins, hooks, shell startup files or tokens into a guest.
-- Keep guest networking disabled. Deny `strata_mcp`, remote fetches and admin routes in the relay.
+- Guests have no network card. Internet only with `network = "internet"` (opt-in, approved 2026-12-18), and only through `net/netproxy.py` and Cloudflare WARP: public addresses on ports 80/443, fail closed without verified WARP (ADR 0011). Never add a direct path, a NIC, LAN access or a non-loopback upstream. Deny `strata_mcp`, remote fetches and admin routes in the relay.
 - Ask before any download or new external service. Ask before accessing a real repository.
 - GPU passthrough, cloud credentials and the 119K benchmark retry are deferred.
 - Keep `~/.local/share/baloo`; never suggest deleting it.

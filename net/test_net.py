@@ -1,0 +1,237 @@
+"""Host-only tests for network = "internet" (no VM, no real network, no WARP): policy, framing, and the whole path
+client -> guest proxy -> framed channel -> host filter -> SOCKS5 (a fake WARP) -> a fake internet server on loopback."""
+import importlib.util, json, os, socket, struct, sys, tempfile, threading, time, urllib.request
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+def load(n):
+    s = importlib.util.spec_from_file_location(n, here / f'{n}.py'); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+P, G = load('netproxy'), load('net_guest')
+M = P.M
+tmp = Path(tempfile.mkdtemp(prefix='cachy-net-', dir=os.environ.get('TMPDIR', '/tmp')))
+ok_all = True
+def check(name, cond, detail=''):
+    global ok_all
+    ok_all &= bool(cond); print(('PASS ' if cond else 'FAIL ') + name + (f'  [{detail}]' if detail and not cond else ''))
+def raises(exc, f, *a):
+    try: f(*a); return None
+    except exc as e: return str(e) or exc.__name__
+
+# ------------------------------------------------------------------ policy
+for host in ['192.168.1.1', '10.0.0.1', '172.16.5.4', '127.0.0.1', '169.254.169.254', '100.100.100.100', '100.64.0.1', '0.0.0.0',
+             '224.0.0.1', '255.255.255.255', '::1', '[::1]', 'fe80::1', 'fc00::1', '::ffff:192.168.1.1', '2002:c0a8:101::1', '::']:
+    check(f'refuses non-public address {host}', raises(P.Refused, P.check_target, host, 443))
+for host in ['router.lan', 'printer.local', 'localhost', 'x.localhost', 'nas.home', 'db.internal', 'box.home.arpa', 'abc.onion',
+             '1.168.192.in-addr.arpa', 'laptop.tail1234.ts.net', 'evil host', 'a..b', '-a.com', 'a.b/c', '', 'x' * 300, 'com', '1.2.3']:
+    check(f'refuses name {host[:30]!r}', raises(P.Refused, P.check_target, host, 443))
+for port in (22, 25, 53, 8080, 3128, 40000, 0):
+    check(f'refuses port {port}', 'port' in (raises(P.Refused, P.check_target, 'pypi.org', port) or ''))
+check('allows public name on 443', P.check_target('PyPI.org.', 443) == ('name', 'pypi.org'))
+check('allows public name on 80', P.check_target('mirror.cachyos.org', 80)[0] == 'name')
+check('allows public IPv4 literal', str(P.check_target('1.1.1.1', 443)[1]) == '1.1.1.1')
+check('allows public IPv6 literal', str(P.check_target('[2606:4700::1111]', 443)[1]) == '2606:4700::1111')
+check('name resolving only to LAN is refused', raises(P.Refused, P.choose_ip, 'x.org', ['192.168.0.10']))
+check('mixed public+private answer is refused (rebinding)', raises(P.Refused, P.choose_ip, 'x.org', ['93.184.215.14', '10.1.1.1']))
+check('empty answer is refused', raises(P.Refused, P.choose_ip, 'x.org', []))
+check('IPv4 preferred among public answers', str(P.choose_ip('x.org', ['2606:4700::1', '93.184.215.14'])) == '93.184.215.14')
+check('OPEN payload parsed', P.parse_open(b'pypi.org 443') == ('pypi.org', 443))
+for bad in (b'pypi.org', b'pypi.org 44a', b'a b c', b'\xff 443', b'pypi.org 999999'):
+    check(f'bad OPEN payload {bad!r} refused', raises(P.Refused, P.parse_open, bad))
+check('upstream must be loopback', raises(P.NetError, P.parse_upstream, '192.168.1.5:40000'))
+check('upstream needs a port', raises(P.NetError, P.parse_upstream, '127.0.0.1'))
+check('loopback upstream accepted', P.parse_upstream('127.0.0.1:40000') == ('127.0.0.1', 40000))
+
+# guest request parsing
+h, p, pre, c = G.parse_head(b'CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org:443')
+check('guest parses CONNECT', (h, p, pre, c) == ('pypi.org', 443, b'', True))
+h, p, pre, c = G.parse_head(b'GET http://a.org:8080/x?y=1 HTTP/1.1\r\nHost: a.org\r\nProxy-Connection: keep-alive\r\nConnection: keep-alive\r\nAccept: */*')
+check('guest rewrites absolute http:// to origin form', (h, p, c) == ('a.org', 8080, False) and pre.startswith(b'GET /x?y=1 HTTP/1.1\r\n')
+      and b'Proxy-Connection' not in pre and pre.endswith(b'Connection: close\r\n\r\n') and b'Accept: */*' in pre, pre)
+check('guest refuses https:// without CONNECT', raises(ValueError, G.parse_head, b'GET https://a.org/ HTTP/1.1'))
+check('guest refuses garbage request line', raises(ValueError, G.parse_head, b'HELLO'))
+
+# ------------------------------------------------------------------ framing
+def src(*chunks):
+    it = iter(chunks); return lambda n: next(it, b'')
+check('frame round trip', M.Reader(src(M.encode(M.DATA, 7, b'abc'))).frame() == (M.DATA, 7, b'abc'))
+check('oversize payload cannot be encoded', raises(M.ProtocolError, M.encode, M.DATA, 1, b'x' * (M.MAX_PAYLOAD + 1)))
+for label, raw in [('unknown type', struct.pack('>BII', 99, 1, 0)), ('stream 0', struct.pack('>BII', M.DATA, 0, 0)),
+                   ('oversize header', struct.pack('>BII', M.DATA, 1, M.MAX_PAYLOAD + 1))]:
+    check(f'reader rejects {label}', raises(M.ProtocolError, M.Reader(src(raw)).frame))
+
+# ------------------------------------------------------------------ fake internet + fake WARP SOCKS5
+def serve_forever(srv, handler):
+    def loop():
+        while True:
+            try: c, _ = srv.accept()
+            except OSError: return
+            threading.Thread(target=handler, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+
+def listener():
+    s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(64); return s
+
+def internet(c):
+    """Port-agnostic fake server: plain HTTP gets a 200 echoing the request head; anything else is echoed back."""
+    first = c.recv(65536)
+    if first.startswith((b'GET ', b'POST ')):
+        while b'\r\n\r\n' not in first: first += c.recv(65536)
+        head = first.split(b'\r\n\r\n')[0]
+        c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(head) + head); c.close(); return
+    try:
+        while first: c.sendall(first); first = c.recv(65536)
+    except OSError: pass
+    c.close()
+
+web = listener(); serve_forever(web, internet)
+socks_seen = []
+def socks(c):
+    try:
+        assert c.recv(3) == b'\x05\x01\x00'; c.sendall(b'\x05\x00')
+        h = c.recv(4); atyp = h[3]
+        if atyp == 1: addr = socket.inet_ntop(socket.AF_INET, c.recv(4))
+        elif atyp == 4: addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
+        else: addr = c.recv(c.recv(1)[0]).decode()
+        port = struct.unpack('>H', c.recv(2))[0]; socks_seen.append((atyp, addr, port))
+        u = socket.create_connection(web.getsockname())
+        c.sendall(b'\x05\x00\x00\x01' + bytes(4) + b'\x00\x00')
+    except Exception: c.close(); return
+    def pipe(a, b):
+        try:
+            while (d := a.recv(65536)): b.sendall(d)
+        except OSError: pass
+        for x in (a, b):
+            try: x.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+    threading.Thread(target=pipe, args=(u, c), daemon=True).start(); pipe(c, u)
+
+sk = listener(); serve_forever(sk, socks)
+UP = '127.0.0.1:%d' % sk.getsockname()[1]
+DNS = {'pkg.site-a.org': ['93.184.215.14'], 'v6.site-a.org': ['2606:4700::6810:1'], 'evil-rebind.org': ['93.184.215.14', '192.168.1.1'],
+       'to-router.org': ['192.168.1.1'], 'tailnet.org': ['100.101.102.103']}
+def resolver(name):
+    if name not in DNS: raise P.Refused(f'{name}: no such host')
+    return DNS[name]
+
+# record every outbound TCP connection the filter makes: it may only ever dial the SOCKS port
+dialed = []
+_real_cc = socket.create_connection
+def spy_cc(addr, *a, **k):
+    if sys._getframe(1).f_globals.get('__name__') == 'netproxy': dialed.append(addr[:2])   # only the filter's own dials
+    return _real_cc(addr, *a, **k)
+P.socket.create_connection = spy_cc
+
+health = {'ok': True}
+def hcheck():
+    if not health['ok']: raise P.UpstreamError('warp=off')
+    return {'warp': 'on', 'colo': 'TEST'}
+
+def stack(name, **kw):
+    """host filter on a unix socket (as QEMU would connect) + guest proxy on a random loopback port"""
+    hn = P.HostNet(tmp / f'{name}.sock', tmp / f'{name}.log', logf=lambda *a: None, upstream=UP, resolver=resolver, health=hcheck, **kw)
+    hn.start()
+    q = socket.socket(socket.AF_UNIX); q.connect(str(tmp / f'{name}.sock'))
+    port = {}; ev = threading.Event()
+    threading.Thread(target=G.serve, args=(M.Mux(q.recv, M.sock_writer(q)), 0, lambda s: (port.setdefault('p', s.getsockname()[1]), ev.set())), daemon=True).start()
+    ev.wait(5)
+    return hn, port['p'], q
+
+def connect(gport, target, timeout=10):
+    c = socket.create_connection(('127.0.0.1', gport), timeout); c.sendall(f'CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n'.encode())
+    head = b''
+    while b'\r\n\r\n' not in head:
+        d = c.recv(4096)
+        if not d: break
+        head += d
+    status = int(head.split(b' ', 2)[1]) if head.startswith(b'HTTP/') else 0
+    return c, status, head
+
+hn, gport, qsock = stack('main', health_every=0.3)
+c, st, _ = connect(gport, 'pkg.site-a.org:443')
+c.sendall(b'hello through warp'); got = c.recv(100)
+check('CONNECT to a public name works end to end', st == 200 and got == b'hello through warp', (st, got))
+c.close()
+c, st, _ = connect(gport, 'v6.site-a.org:443'); check('IPv6-only public name works', st == 200); c.close()
+c, st, _ = connect(gport, '1.1.1.1:443'); check('public IP literal works', st == 200); c.close()
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': f'http://127.0.0.1:{gport}'}))
+body = opener.open('http://pkg.site-a.org/simple/pip/?x=1', timeout=10).read()
+check('plain http:// works and reaches the server in origin form', body.startswith(b'GET /simple/pip/?x=1 HTTP/1.1') and b'Connection: close' in body
+      and b'Proxy-Connection' not in body, body[:200])
+
+for target, want, label in [('192.168.1.1:443', 403, 'LAN IP'), ('10.0.0.1:80', 403, 'private IP'), ('127.0.0.1:443', 403, 'loopback'),
+                            ('169.254.169.254:80', 403, 'cloud metadata IP'), ('router.lan:443', 403, '.lan name'),
+                            ('to-router.org:443', 403, 'name resolving to LAN'), ('evil-rebind.org:443', 403, 'mixed public/LAN answer'),
+                            ('tailnet.org:443', 403, 'name resolving to Tailscale CGNAT'), ('pkg.site-a.org:22', 403, 'SSH port'),
+                            ('pkg.site-a.org:40000', 403, 'WARP SOCKS port number'), ('nosuch.org:443', 403, 'unknown name')]:
+    c, st, head = connect(gport, target); c.close()
+    check(f'refused: {label} -> HTTP {want}', st == want, head[:120])
+
+check('filter only ever dialled the SOCKS port', dialed and set(dialed) == {sk.getsockname()}, set(dialed))
+check('SOCKS only ever saw public IP addresses, never names', socks_seen and all(a in (1, 4) and P.public_ip(addr) for a, addr, _ in socks_seen), socks_seen)
+
+# 3 MiB each way through the credit window, integrity checked
+data = os.urandom(3 * 2**20)
+c, st, _ = connect(gport, 'pkg.site-a.org:443', timeout=30)
+recv = bytearray()
+def rd():
+    while len(recv) < len(data):
+        d = c.recv(262144)
+        if not d: break
+        recv.extend(d)
+t = threading.Thread(target=rd); t.start(); c.sendall(data); t.join(30); c.close()
+check('3 MiB echoed intact through the flow-controlled channel', bytes(recv) == data, len(recv))
+
+# fail closed: WARP check failing resets open streams and refuses new ones; recovery re-allows
+c, st, _ = connect(gport, 'pkg.site-a.org:443'); c.settimeout(5)
+health['ok'] = False; time.sleep(1.0)
+try: gone = c.recv(10) == b''
+except (ConnectionResetError, socket.timeout): gone = True
+check('WARP down: open connection is reset', gone)
+c2, st2, head2 = connect(gport, 'pkg.site-a.org:443'); c2.close()
+check('WARP down: new connection refused (502, nothing dialled)', st2 == 502 and b'WARP' in head2, head2[:150])
+health['ok'] = True; time.sleep(1.0)
+c, st, _ = connect(gport, 'pkg.site-a.org:443'); c.close()
+check('WARP back: connections allowed again', st == 200)
+
+log = [json.loads(l) for l in (tmp / 'main.log').read_text().splitlines()]
+check('log records closed, refused and health events', {'closed', 'refused', 'health'} <= {r['event'] for r in log}, {r['event'] for r in log})
+check('log has bytes per connection', any(r['event'] == 'closed' and r['sent'] >= 3 * 2**20 for r in log))
+hn.close()
+
+# start refuses without verified WARP
+health['ok'] = False
+e = raises(P.NetError, P.HostNet(tmp / 'nowarp.sock', tmp / 'nowarp.log', upstream=UP, resolver=resolver, health=hcheck).start)
+check('start refuses when WARP is not verified (no fallback)', e and 'WARP' in e and 'no direct fallback' in e, e)
+check('no socket is created when start is refused', not (tmp / 'nowarp.sock').exists())
+health['ok'] = True
+
+# byte cap and stream cap
+hn2, gport2, _ = stack('caps', byte_cap=100_000, max_streams=2)
+c, st, _ = connect(gport2, 'pkg.site-a.org:443'); c.settimeout(5)
+try:
+    c.sendall(os.urandom(400_000)); n = 0
+    while (d := c.recv(65536)): n += len(d)
+except (OSError, socket.timeout): pass
+check('byte cap cuts the connection', hn2.total > 100_000 and hn2.total < 400_000, hn2.total)
+a, sa, _ = connect(gport2, 'pkg.site-a.org:443'); b, sb, _ = connect(gport2, 'pkg.site-a.org:443')
+x, sx, hx = connect(gport2, 'pkg.site-a.org:443')
+check('stream cap: third concurrent connection refused', (sa, sb, sx) == (200, 200, 403) and b'too many' in hx, (sa, sb, sx))
+for s in (a, b, x, c): s.close()
+hn2.close()
+
+# a misbehaving guest: frames that break the protocol close the channel
+for label, frames in [('DATA on a never-opened stream', [M.encode(M.DATA, 5, b'x')]),
+                      ('guest sends OK', [M.encode(M.OK, 1, b'')]),
+                      ('stream id reused', [M.encode(M.OPEN, 3, b'pkg.site-a.org 443'), M.encode(M.OPEN, 3, b'pkg.site-a.org 443')]),
+                      ('garbage header', [b'\x63' * 9])]:
+    hn3 = P.HostNet(tmp / 'x.sock', tmp / 'proto.log', logf=lambda *a: None, upstream=UP, resolver=resolver, health=hcheck)
+    a, b = socket.socketpair()
+    t = threading.Thread(target=hn3.serve, args=(a.recv, M.sock_writer(a)), daemon=True); t.start()
+    for f in frames: b.sendall(f)
+    t.join(5)
+    check(f'protocol violation closes the channel: {label}', not t.is_alive())
+    a.close(); b.close()
+
+print('NET UNIT:', 'PASS' if ok_all else 'FAIL')
+sys.exit(0 if ok_all else 1)
