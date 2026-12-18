@@ -285,7 +285,7 @@ def build(inv, pl: dict, log=print, store: Path = None, trust: Path = None, root
 # ------------------------------------------------------------------------------------------------- VMs
 def validation_toolkit(dest: Path) -> Path:
     """Guest scripts for validation: runner, missing-command hook and recognisers. No tracer binary."""
-    tk = dest / 'vtoolkit'; tk.mkdir(parents=True, exist_ok=True)
+    tk = dest / 'validation' / 'toolkit'; tk.mkdir(parents=True, exist_ok=True)    # guest path /workspace/import/toolkit, like discovery
     for f in ('trace-run.sh', 'hooks.sh', 'recognize.py'): shutil.copy2(HERE / 'trace' / f, tk / f)
     return tk
 
