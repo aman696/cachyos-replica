@@ -171,3 +171,19 @@ Inside the guest, `pacman -Sy`, `pip install`, `npm install`, `git clone https:/
 Limits:
 - WARP hides your IP from websites, not from Cloudflare.
 - Anything you imported into the VM could be uploaded by the agent.
+
+## Tor (`network = "tor"`, dev launcher only)
+
+The same filter as internet mode, but traffic goes through the local Tor service instead of WARP:
+- `.onion` sites work, v3 addresses only.
+- Names are resolved by Tor, so there is no local DNS.
+- Each session gets its own Tor circuits.
+
+If Tor isn't running and connected, the session refuses to start.
+
+One-time setup (you run it):
+
+    sudo pacman -S tor && sudo systemctl enable --now tor
+    curl -s -x socks5h://127.0.0.1:9050 https://check.torproject.org/api/ip    # must say "IsTor":true
+
+Test: `scripts/test-net-vm.sh tor`. Use https:// for clear-web sites (Tor exits can read plain http).

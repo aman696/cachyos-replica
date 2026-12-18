@@ -1,0 +1,86 @@
+#!/usr/bin/bash
+# Cheat sheet for the cachy VMs, local Qwen and deep search.  Usage: cachy-help [vm|qwen|net|search|test|files]
+R=$(readlink -f "$(dirname "$(readlink -f "$0")")/..")
+b=$'\e[1m'; c=$'\e[36m'; d=$'\e[2m'; n=$'\e[0m'
+sec() { [[ -z $want || $want == "$1" ]]; }
+h() { printf '\n%s== %s ==%s\n' "$b" "$1" "$n"; }
+row() { printf '  %s%-58s%s %s\n' "$c" "$1" "$n" "$2"; }
+note() { printf '  %s%s%s\n' "$d" "$1" "$n"; }
+want=${1:-}
+command -v cachy-dev >/dev/null || printf '%sNote: cachy-dev / cachy-research are not on PATH. Once, in fish:  fish_add_path %s/bin%s\n' "$d" "$R" "$n"
+
+if sec vm; then
+h "VMs (cachy). cachy = frozen 1.0.0; cachy-dev = 1.1.0-dev (network, services, search)"
+note "Set where sessions live first, e.g.:  set -x CACHY_HOME /mnt/shared/AI/vm/cachy-test   (fish)"
+row "cachy-dev list" "all sessions and their state"
+row "cachy-dev create MANIFEST.toml [--name N]" "new session (examples: $R/m5/examples/*.toml)"
+row "cachy-dev start N [--attach]" "boot (about 2 s); --attach opens the terminal"
+row "cachy-dev shell N" "terminal into a running VM (Ctrl-] detaches)"
+row "cachy-dev resume N" "start if needed, then open the terminal"
+row "cachy-dev exec --timeout 600 N -- 'CMD'" "run one command in /workspace (timeout before the name)"
+row "cachy-dev status N [--json]" "state, limits, network, storage"
+row "cachy-dev stop N [--force]" "stop cleanly (OS changes vanish, workspace stays)"
+row "cachy-dev import N FILES... [--to DIR]" "copy chosen host files in"
+row "cachy-dev export N PATHS... --out DIR" "copy files out (the only way data leaves)"
+row "cachy-dev checkpoint N -m 'msg'" "save workspace + history"
+row "cachy-dev rollback N ID" "restore a checkpoint (VM stopped)"
+row "cachy-dev history N [--transcript]" "Pi conversation history kept on the host"
+row "cachy-dev destroy N --yes" "delete a session"
+note "Manifest keys: name, base, disks, model, cpus, memory, storage, network, serve, services, setup, env, [import]"
+fi
+
+if sec qwen; then
+h "Local Qwen4 (Strata, port 8095)"
+row "qwen --no-web" "start Qwen offline (needed for VMs: the relay refuses MCP/web engines)"
+row "qwen --abliterated --no-web" "start the abliterated (uncensored) model, offline"
+row "qwen" "start with the chat page + web fetch tool (not for VMs)"
+row "qwen --ctx 262144 --no-web" "other context size (default 131072)"
+row "qwen --stop" "stop the engine (always do this after a run)"
+row "curl -s 127.0.0.1:8095/v1/models" "is it up, which model"
+row "nvidia-smi" "GPU: about 6.7 GiB VRAM used while Qwen is loaded"
+note "Pi agent in a VM: create from $R/m5/examples/pi-agent.toml, start --attach, then run: pi-agent"
+note "Rules: AC power only; stop if free RAM < 1.5 GiB or free VRAM < 300 MiB"
+fi
+
+if sec net; then
+h "Network for VMs (manifest key: network = ...)"
+row 'network = "none"' "default: no network card at all"
+row 'network = "internet"' "through Cloudflare WARP; public sites, ports 80/443 only"
+row 'network = "tor"' "through local Tor; .onion allowed; own circuit per session"
+row "warp-cli status / warp-cli connect" "WARP must be connected in proxy mode (port 40000)"
+row "systemctl status tor" "Tor must be running (127.0.0.1:9050)"
+row "curl -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace" "WARP exit IP from the host"
+row "curl --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip" "Tor exit IP from the host"
+row "bash $R/scripts/test-net-vm.sh internet|tor" "live network test in a throwaway VM (16 checks)"
+fi
+
+if sec search; then
+h "Deep search (scout VM -> gate -> your approval -> no-network builder)"
+note "Needs: qwen --no-web (or --abliterated --no-web) running, WARP and Tor up"
+row "cachy-research searxng start|stop|status" "the SearXNG search VM"
+row 'cachy-research run NAME "question"' "short run: 1 web + 1 onion search, script scout, Tor"
+row "   --profile plain|short|deep" "plain = web only; deep = several rounds, up to 60 pages"
+row "   --driver script|agent" "agent = Qwen chooses every step (search/open/follow links/note)"
+row "   --net tor|internet   --engines searxng,ahmia,vormweb   --keep" "network, engines, keep the VM"
+row "cachy-research approve NAME" "after reading the gate report"
+row "cachy-research build NAME" "makes builder-NAME: no network, approved dossier only"
+row "less /mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md" "the report to review (notes, quotes, sources)"
+row "python3 $R/search/bench_s6.py OUT --limit=N --profiles=short --driver=agent" "evaluation runs (resumable)"
+note "Add a search engine: new folder in $R/search/engines/ with engine.toml + parse.py"
+note "Search VMs live in CACHY_HOME=/mnt/shared/AI/vm/cachy-research"
+fi
+
+if sec test; then
+h "Tests"
+row "make -C $R test" "all host tests (no VM, no network)"
+row "make -C $R test-kvm" "VM regression tests (needs KVM)"
+fi
+
+if sec files; then
+h "Where things are"
+row "$R" "project (git: aman696/cachyos-replica, private)"
+row "/mnt/shared/AI/vm/" "VM images, sessions, layers, search jobs"
+row "/mnt/shared/AI/qwen4/" "Qwen model and Strata engine"
+row "$R/m5/USAGE.md  $R/docs/" "full docs"
+fi
+echo

@@ -1,0 +1,22 @@
+[
+ "Which news organizations run SecureDrop instances, and how can a source verify that an instance's onion address is genuine?",
+ "Which major news websites offer official onion (.onion) versions for readers in censored countries?",
+ "Which human-rights organizations provide onion services, and what do they use them for?",
+ "How do Tor bridges and pluggable transports such as obfs4 and Snowflake help people in countries that block Tor?",
+ "What practices do investigative journalists use to verify the authenticity of leaked documents?",
+ "How does the Freedom of the Press Foundation recommend sources contact journalists safely?",
+ "Which privacy-respecting email providers offer onion addresses, and what are their limitations?",
+ "What are the known weaknesses of Tor onion services, and how do operators mitigate them?",
+ "How do whistleblower protection laws differ between the EU directive and the US Whistleblower Protection Act?",
+ "Which search engines index onion services, and how do they filter abusive content?",
+ "How did the Signal protocol become the basis for end-to-end encryption in other messengers?",
+ "What tools exist for journalists to detect stalkerware or spyware such as Pegasus on their phones?",
+ "How do OONI measurements document internet censorship, and what have they found recently?",
+ "How do library and archive projects preserve censored or deleted web content?",
+ "What is metadata minimization, and how do secure messengers reduce the metadata they collect?",
+ "How do Tails and Whonix differ in protecting a user's anonymity?",
+ "What guidance exists for activists on secure document storage and deletion?",
+ "Which organizations run Tor relays at scale, and why does relay diversity matter?",
+ "How do reverse image search and geolocation help verify photos from conflict zones?",
+ "What legal protections exist for journalists' sources in India?"
+]

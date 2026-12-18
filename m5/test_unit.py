@@ -20,6 +20,7 @@ good = 'name = "demo"\nbase = "base-20261216"\ncpus = 2\nmemory = "1024M"\nstora
 cfg = C.load_manifest(manifest(good))
 check('valid manifest accepted with defaults', cfg['os_overlay'] == '1024M' and cfg['model'] is False and cfg['network'] == 'none' and cfg['import_to'] == '/workspace/import')
 check('network = "internet" accepted', C.load_manifest(manifest(good + 'network = "internet"\n'))['network'] == 'internet')
+check('network = "tor" accepted', C.load_manifest(manifest(good + 'network = "tor"\n'))['network'] == 'tor')
 for label, text, want in [
     ('unknown key', good + 'gpu = true\n', 'unknown key'),
     ('bad name', good.replace('"demo"', '"Demo!"'), 'name'),
@@ -40,6 +41,9 @@ for label, text, want in [
     ('setup not a list', good + 'setup = "rm -rf /"\n', 'setup'),
     ('network = lan', good + 'network = "lan"\n', 'network'),
     ('network = true', good + 'network = true\n', 'network'),
+    ('serve = 80', good + 'serve = 80\n', 'serve'),
+    ('services without network', good + 'services = ["searxng"]\n', 'services'),
+    ('services bad name', good + 'network = "tor"\nservices = ["../x"]\n', 'services'),
     ('env sets https_proxy', good + '[env]\nHTTPS_PROXY = "http://evil:1"\n', 'proxy'),
 ]:
     r = refused(text); check(f'manifest refused: {label}', r and want in r, r)

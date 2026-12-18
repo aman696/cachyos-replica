@@ -1,0 +1,9 @@
+name = "scout-m66d-securedrop"
+base = "base-20261216-node"
+disks = ["pi-0.73.1"]
+model = true
+cpus = 2
+memory = "2048M"
+storage = "1G"
+network = "tor"
+services = ["searxng"]

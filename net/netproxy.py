@@ -1,4 +1,9 @@
-"""Host side of network = "internet": a filter between the guest's virtio port 'net0' and Cloudflare WARP.
+"""Host side of network = "internet" (Cloudflare WARP) and network = "tor": a filter between the guest's virtio port
+'net0' and one SOCKS5 upstream on loopback.
+
+Tor mode differs from WARP mode only where Tor needs it: names (and .onion addresses, allowed only here) are sent to Tor
+unresolved, so no DNS query leaves this machine; each session authenticates to Tor with random SOCKS credentials, so it
+gets circuits of its own (IsolateSOCKSAuth, on by default); health = check.torproject.org reports IsTor.
 
 The guest has no network card. Each guest connection arrives as OPEN "host port" on the framed channel (netmux.py).
 This filter:
@@ -11,17 +16,21 @@ This filter:
     While unverified it refuses new connections and resets open ones (fail closed, never the real IP);
   - caps streams and total bytes per session and logs every connection (JSON lines, runtime dir only).
 """
-import http.client, importlib.util, ipaddress, json, os, re, socket, ssl, struct, threading, time
+import http.client, importlib.util, ipaddress, json, os, re, secrets, socket, ssl, struct, threading, time
 from pathlib import Path
 
 _s = importlib.util.spec_from_file_location('netmux', Path(__file__).resolve().parent / 'netmux.py')
 M = importlib.util.module_from_spec(_s); _s.loader.exec_module(M)
 
 UPSTREAM = os.environ.get('CACHY_NET_SOCKS', '127.0.0.1:40000')     # warp-cli mode proxy; warp-cli proxy port 40000
+TOR_UPSTREAM = os.environ.get('CACHY_TOR_SOCKS', '127.0.0.1:9050')   # tor service, SocksPort on loopback
+MODES = ('warp', 'tor')
+ONION_RE = re.compile(r'(?:[a-z0-9-]{1,63}\.)*[a-z2-7]{56}\.onion')   # v3 onion services only (v2 is dead and weak)
 PORTS = {80, 443}
 MAX_STREAMS = 64
 BYTE_CAP = int(os.environ.get('CACHY_NET_BYTE_CAP', 8 * 2**30))      # per session, both directions
 CONNECT_TIMEOUT = 15
+TOR_CONNECT_TIMEOUT = 90
 HEALTH_EVERY = 60
 LOG_CAP = 16 * 2**20
 DOH_IP, DOH_NAME = '1.1.1.1', 'cloudflare-dns.com'
@@ -32,8 +41,10 @@ HOST_RE = re.compile(r'(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)
 
 
 class Refused(Exception): pass          # policy: the guest asked for something it may not have
+class _Direct(Exception):               # internal: a local service socket was opened instead of an upstream connection
+    def __init__(self, sock, ip): self.sock, self.ip = sock, ip
 class UpstreamError(Exception): pass    # WARP / SOCKS / DoH failed
-class NetError(Exception): pass         # cannot start: no verified WARP upstream
+class NetError(Exception): pass         # cannot start: no verified upstream (WARP or Tor)
 
 
 # ------------------------------------------------------------------ policy (pure functions, unit-tested)
@@ -56,7 +67,7 @@ def public_ip(a):
     return ip
 
 
-def check_target(host, port):
+def check_target(host, port, tor=False):
     """Validates an OPEN request. Returns (kind, value): ('ip', ip_address) or ('name', lowercase name). Raises Refused."""
     if port not in PORTS: raise Refused(f'port {port} not allowed (only 80 and 443)')
     if not isinstance(host, str) or not host or len(host) > 253: raise Refused('bad host')
@@ -68,6 +79,10 @@ def check_target(host, port):
         ip = public_ip(lit)
         if ip is None: raise Refused(f'{lit} is not a public address')
         return 'ip', ip
+    if h.endswith('.onion'):
+        if not tor: raise Refused(f'{h}: .onion addresses need network = "tor"')
+        if not ONION_RE.fullmatch(h): raise Refused(f'{h}: not a v3 onion address')
+        return 'onion', h
     if not HOST_RE.fullmatch(h): raise Refused('bad host name')
     if any(h == s or h.endswith('.' + s) for s in DENY_SUFFIX): raise Refused(f'{h}: local or special-use name')
     labels = h.split('.')
@@ -103,17 +118,32 @@ def _recvn(s, n):
     return b
 
 
-def socks5_connect(upstream, ip, port, timeout=CONNECT_TIMEOUT):
-    """CONNECT to an IP address (never a name: names were resolved and checked first) through the SOCKS5 proxy."""
-    ip = ipaddress.ip_address(ip)
+def socks5_connect(upstream, target, port, timeout=CONNECT_TIMEOUT, auth=None):
+    """CONNECT through the SOCKS5 proxy. WARP mode passes an IP address that was already resolved and checked; Tor mode
+    passes the name itself (Tor resolves it at the exit, or it is an .onion). auth = (user, password) for Tor isolation."""
+    try: target = ipaddress.ip_address(target)
+    except ValueError: target = str(target)
     try: s = socket.create_connection(upstream, timeout)
-    except OSError as e: raise UpstreamError(f'WARP SOCKS port {upstream[0]}:{upstream[1]} unreachable: {e.strerror or e}')
+    except OSError as e: raise UpstreamError(f'SOCKS port {upstream[0]}:{upstream[1]} unreachable: {e.strerror or e}')
     try:
-        s.sendall(b'\x05\x01\x00')
-        if _recvn(s, 2) != b'\x05\x00': raise UpstreamError('SOCKS proxy wants authentication or is not SOCKS5')
-        s.sendall(b'\x05\x01\x00' + (b'\x01' if ip.version == 4 else b'\x04') + ip.packed + struct.pack('>H', port))
+        if auth:
+            s.sendall(b'\x05\x01\x02')
+            if _recvn(s, 2) != b'\x05\x02': raise UpstreamError('SOCKS proxy refused username/password (isolation) auth')
+            u, pw = (x.encode() for x in auth)
+            s.sendall(b'\x01' + bytes([len(u)]) + u + bytes([len(pw)]) + pw)
+            if _recvn(s, 2)[1] != 0: raise UpstreamError('SOCKS auth failed')
+        else:
+            s.sendall(b'\x05\x01\x00')
+            if _recvn(s, 2) != b'\x05\x00': raise UpstreamError('SOCKS proxy wants authentication or is not SOCKS5')
+        if isinstance(target, str):
+            n = target.encode('ascii')
+            if not 0 < len(n) < 256: raise UpstreamError('bad SOCKS target name')
+            addr = b'\x03' + bytes([len(n)]) + n
+        else:
+            addr = (b'\x01' if target.version == 4 else b'\x04') + target.packed
+        s.sendall(b'\x05\x01\x00' + addr + struct.pack('>H', port))
         r = _recvn(s, 4)
-        if r[0] != 5 or r[1] != 0: raise UpstreamError(f'SOCKS connect to {ip}:{port} failed (reply {r[1]})')
+        if r[0] != 5 or r[1] != 0: raise UpstreamError(f'SOCKS connect to {target}:{port} failed (reply {r[1]})')
         n = {1: 4, 4: 16}.get(r[3])
         if n is None:
             if r[3] != 3: raise UpstreamError('SOCKS reply with unknown address type')
@@ -127,16 +157,16 @@ def socks5_connect(upstream, ip, port, timeout=CONNECT_TIMEOUT):
 
 
 class _Via(http.client.HTTPSConnection):
-    """HTTPS to a fixed IP through the SOCKS5 proxy, with normal certificate checking for `name`."""
-    def __init__(self, upstream, ip, name):
-        super().__init__(name, 443, timeout=10, context=ssl.create_default_context())
-        self.up, self.ip = upstream, ip
+    """HTTPS to `target` (an IP, or a name in Tor mode) through the SOCKS5 proxy, with normal certificate checks for `name`."""
+    def __init__(self, upstream, target, name, auth=None, timeout=10):
+        super().__init__(name, 443, timeout=timeout, context=ssl.create_default_context())
+        self.up, self.target, self.auth, self.to = upstream, target, auth, timeout
     def connect(self):
-        self.sock = self._context.wrap_socket(socks5_connect(self.up, self.ip, 443, 10), server_hostname=self.host)
+        self.sock = self._context.wrap_socket(socks5_connect(self.up, self.target, 443, self.to, self.auth), server_hostname=self.host)
 
 
-def https_get(upstream, ip, name, path, accept='*/*', cap=65536):
-    c = _Via(upstream, ip, name)
+def https_get(upstream, ip, name, path, accept='*/*', cap=65536, auth=None, timeout=10):
+    c = _Via(upstream, ip, name, auth, timeout)
     try:
         c.request('GET', path, headers={'Accept': accept, 'User-Agent': 'cachy-net', 'Connection': 'close'})
         r = c.getresponse(); body = r.read(cap + 1)
@@ -153,6 +183,15 @@ def warp_trace(upstream):
     f = dict(l.split('=', 1) for l in body.splitlines() if '=' in l)
     if f.get('warp') not in ('on', 'plus'): raise UpstreamError(f'traffic on {upstream[0]}:{upstream[1]} is not going through WARP (warp={f.get("warp")})')
     return f
+
+
+def tor_check(upstream, auth=None):
+    """Raises UpstreamError unless the SOCKS port is Tor (the Tor Project's own check says IsTor)."""
+    body = https_get(upstream, 'check.torproject.org', 'check.torproject.org', '/api/ip', 'application/json', 4096, auth, 60)
+    try: j = json.loads(body)
+    except ValueError: raise UpstreamError('check.torproject.org: bad answer')
+    if j.get('IsTor') is not True: raise UpstreamError(f'traffic on {upstream[0]}:{upstream[1]} is not going through Tor')
+    return {'exit': str(j.get('IP', '?'))[:45]}
 
 
 class DohResolver:
@@ -177,13 +216,23 @@ class DohResolver:
 # ------------------------------------------------------------------ the filter
 class HostNet:
     """Listens on a unix socket for QEMU's chardev (QEMU connects as client), serves exactly one guest."""
-    def __init__(self, sock_path, log_path, logf=print, upstream=UPSTREAM, resolver=None, connector=None, health=None,
-                 byte_cap=BYTE_CAP, max_streams=MAX_STREAMS, health_every=HEALTH_EVERY):
+    def __init__(self, sock_path, log_path, logf=print, upstream=None, resolver=None, connector=None, health=None,
+                 byte_cap=BYTE_CAP, max_streams=MAX_STREAMS, health_every=HEALTH_EVERY, mode='warp', services=None):
+        if mode not in MODES: raise NetError(f'unknown network mode {mode!r}')
+        self.mode, self.tor = mode, mode == 'tor'
+        # local services of other sessions: '<session>.cachy' on port 80 -> that session's service socket (net/svc.py)
+        self.services = {k.lower(): Path(v) for k, v in (services or {}).items()}
+        for k in self.services:
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,23}\.cachy', k): raise NetError(f'bad service name {k!r}')
+        self.what = 'Tor' if self.tor else 'WARP'
         self.sock_path, self.log_path, self.logf = Path(sock_path), Path(log_path), logf
-        self.upstream = parse_upstream(upstream)
-        self.resolve = resolver or DohResolver(self.upstream)
-        self.connect = connector or (lambda ip, port: socks5_connect(self.upstream, ip, port))
-        self.health = health or (lambda: warp_trace(self.upstream))
+        self.upstream = parse_upstream(upstream or (TOR_UPSTREAM if self.tor else UPSTREAM))
+        # Tor: random SOCKS credentials per session -> circuits not shared with any other session or program
+        self.auth = ('cachy-' + secrets.token_hex(8), secrets.token_hex(16)) if self.tor else None
+        self.resolve = resolver or (None if self.tor else DohResolver(self.upstream))
+        to = TOR_CONNECT_TIMEOUT if self.tor else CONNECT_TIMEOUT
+        self.connect = connector or (lambda target, port: socks5_connect(self.upstream, target, port, to, self.auth))
+        self.health = health or ((lambda: tor_check(self.upstream, self.auth)) if self.tor else (lambda: warp_trace(self.upstream)))
         self.byte_cap, self.max_streams, self.health_every = byte_cap, max_streams, health_every
         self.lock = threading.Lock()
         self.streams, self.pending, self.last_sid = {}, set(), 0
@@ -197,9 +246,13 @@ class HostNet:
     def start(self):
         try: self.trace = self.health()
         except UpstreamError as e:
+            if self.tor:
+                raise NetError(f'network = "tor" needs the tor service with its SOCKS port on {self.upstream[0]}:{self.upstream[1]} '
+                               f'and refuses to start without it (no direct fallback): {e}')
             raise NetError(f'network = "internet" needs Cloudflare WARP in proxy mode on {self.upstream[0]}:{self.upstream[1]} '
                            f'and refuses to start without it (no direct fallback): {e}')
-        self.healthy, self.health_why = True, f'WARP verified (colo {self.trace.get("colo", "?")})'
+        self.healthy = True
+        self.health_why = f'Tor verified (exit {self.trace.get("exit", "?")})' if self.tor else f'WARP verified (colo {self.trace.get("colo", "?")})'
         self.logf('net:', self.health_why)
         self.srv = socket.socket(socket.AF_UNIX); self.srv.bind(str(self.sock_path)); self.srv.listen(1)
         os.chmod(self.sock_path, 0o600)
@@ -215,14 +268,14 @@ class HostNet:
 
     def _health_loop(self):
         while not self.stop_ev.wait(self.health_every):
-            try: self.health(); ok, why = True, 'WARP verified'
+            try: self.health(); ok, why = True, f'{self.what} verified'
             except Exception as e: ok, why = False, str(e)
             if ok != self.healthy:
-                self.logf('net:', why if ok else f'WARP check failed, refusing and resetting connections: {why}')
+                self.logf('net:', why if ok else f'{self.what} check failed, refusing and resetting connections: {why}')
                 self._log(dict(event='health', ok=ok, why=why[:300]))
             self.healthy, self.health_why = ok, why
             if not ok:
-                for st in list(self.streams.values()): st.abort('WARP not verified')
+                for st in list(self.streams.values()): st.abort(f'{self.what} not verified')
 
     def _accept(self):
         try: c, _ = self.srv.accept()
@@ -269,10 +322,20 @@ class HostNet:
         t0 = time.monotonic(); req = None
         try:
             host, port = parse_open(p); req = f'{host}:{port}'
-            if not self.healthy: raise UpstreamError(f'WARP not verified: {self.health_why}')
-            kind, v = check_target(host, port)
-            ip = v if kind == 'ip' else choose_ip(v, self.resolve(v))
+            if host.lower() in self.services:
+                if port != 80: raise Refused('services are reachable on port 80 only')
+                s = socket.socket(socket.AF_UNIX)
+                try: s.settimeout(10); s.connect(str(self.services[host.lower()])); s.settimeout(None)
+                except OSError as e: s.close(); raise UpstreamError(f'service {host} is not running ({e.strerror or e})')
+                ip = 'local-service'
+                raise _Direct(s, ip)
+            if not self.healthy: raise UpstreamError(f'{self.what} not verified: {self.health_why}')
+            kind, v = check_target(host, port, self.tor)
+            if kind == 'ip' or self.tor: ip = v                # Tor resolves names (and reaches .onion) itself
+            else: ip = choose_ip(v, self.resolve(v))
             s = self.connect(ip, port)
+        except _Direct as d:
+            s, ip = d.sock, d.ip
         except Refused as e:
             with self.lock: self.pending.discard(sid); self.stats['refused'] += 1
             self._fail(sid, str(e), req); return
@@ -286,7 +349,7 @@ class HostNet:
         with self.lock:
             self.pending.discard(sid)
             if not self.healthy or self.stop_ev.is_set():
-                s.close(); self._fail(sid, 'WARP not verified', req, 'failed'); return
+                s.close(); self._fail(sid, f'{self.what} not verified', req, 'failed'); return
             self.streams[sid] = st; self.stats['opened'] += 1
         try: self.mux.send(M.OK, sid, str(ip).encode())
         except OSError: st.close('channel closed', send_rst=False); return

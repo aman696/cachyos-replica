@@ -14,4 +14,5 @@ Short ADRs: context, decision, consequences. Superseded records stay, marked as 
 | [0008](0008-fanotify-lower-filesystem-mark.md) | Trace discovery with a fanotify filesystem mark on each read-only lower layer | Accepted (M6.1) |
 | [0009](0009-discovery-trust-model.md) | Discovery in disposable cachy 1.0 guests; all guest results untrusted; aliases never selected | Accepted (M6.2) |
 | [0010](0010-reconstruction-and-validation.md) | Reduced images validated without the tracer against golden outputs; ≤ 3 rounds; never fall back to the full image | Accepted (M6.3) |
+| [0012](0012-tor-network-mode.md) | `network = "tor"`: same filter, names resolved by Tor, v3 .onion only, own circuits per session | Accepted (deep search S1) |
 | [0011](0011-network-scope.md) | Opt-in internet only through a host filter and Cloudflare WARP; no NIC, no LAN, fail closed | Accepted (network scope) |

@@ -1,0 +1,8 @@
+name = "vormweb"
+description = "VormWeb: German onion search with curated labels (verified / warning = found by crawler, not yet checked / risky = cloned, scam or malware)"
+kind = "onion"
+network = "tor"
+search_url = "https://vormweb.de/search?q={q}"
+max_results = 15
+skip_labels = ["risky"]
+mark_labels = ["warning"]
