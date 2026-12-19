@@ -85,11 +85,12 @@ class GuestNet:
             host, port, prefix, is_connect = parse_head(head)
         except (ValueError, UnicodeDecodeError, OSError) as e:
             self._reply(c, 400, f'cachy proxy: {e}'); return
-        with self.lock: sid = self.next_sid; self.next_sid += 1
-        w = self.pending[sid] = [threading.Event(), None]
-        try: self.mux.send(M.OPEN, sid, f'{host} {port}'.encode('ascii'))
-        except (OSError, M.ProtocolError, UnicodeEncodeError) as e:
-            self.pending.pop(sid, None); self._reply(c, 502, f'cachy proxy: {e}'); return
+        with self.lock:
+            sid = self.next_sid; self.next_sid += 1
+            w = self.pending[sid] = [threading.Event(), None]
+            try: self.mux.send(M.OPEN, sid, f'{host} {port}'.encode('ascii'))
+            except (OSError, M.ProtocolError, UnicodeEncodeError) as e:
+                self.pending.pop(sid, None); self._reply(c, 502, f'cachy proxy: {e}'); return
         ok = w[0].wait(OPEN_TIMEOUT); self.pending.pop(sid, None)
         if not ok:
             try: self.mux.send(M.RST, sid)

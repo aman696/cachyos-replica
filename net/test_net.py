@@ -320,6 +320,19 @@ a1b = P.host_auth('secret1', 'sitea.onion')
 a2 = P.host_auth('secret1', 'siteb.onion')
 a3 = P.host_auth('secret2', 'sitea.onion')
 check('tor: per-host SOCKS auth isolates different hosts and sessions', a1 == a1b and a1 != a2 and a1 != a3, (a1, a2, a3))
+# Regression: 20 simultaneous OPENs must send stream ids strictly in order (no ProtocolError channel kill).
+from concurrent.futures import ThreadPoolExecutor
+hn_r, gp_r, _ = stack('race')
+def _hit_r(_):
+    try:
+        c, st, _ = connect(gp_r, '127.0.0.1:80'); c.close(); return st
+    except Exception as e:
+        return str(e)
+with ThreadPoolExecutor(max_workers=20) as ex:
+    sts = list(ex.map(_hit_r, range(20)))
+check('race: 20 parallel proxy requests keep channel alive (strictly ordered stream ids)',
+      all(s == 403 for s in sts) and not hn_r.mux.dead, (sts, hn_r.mux.dead))
+hn_r.close()
 
 print('NET UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)
