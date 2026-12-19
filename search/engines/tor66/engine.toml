@@ -1,8 +1,0 @@
-name = "tor66"
-description = "Tor66: onion search engine. Does not filter results itself; our stop-list, Aman's blocklist.txt and the gate apply. Address checked live 2026-12-19 (title + real results)."
-kind = "onion"
-network = "tor"
-search_url = "http://tor66sewebgixwhcqfnp5inzp5x5uohhdy3kvtnyfxc2e5mxiuh34iid.onion/search?q={q}"
-home_url = "http://tor66sewebgixwhcqfnp5inzp5x5uohhdy3kvtnyfxc2e5mxiuh34iid.onion/"
-max_results = 15
-filtered = false

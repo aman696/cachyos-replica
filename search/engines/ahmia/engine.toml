@@ -1,8 +1,0 @@
-name = "ahmia"
-description = "Ahmia: index of public v3 onion services, with child-abuse filtering; queried through its own onion address"
-kind = "onion"
-network = "tor"
-home_url = "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion/"
-search_url = "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion/search/?q={q}"
-max_results = 15
-filtered = true

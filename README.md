@@ -49,6 +49,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
 | `research/` | Original research study and evidence (root `SHA256SUMS`) |
 | `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage |
+| `search/` | Deep search engine: the private **deepscout** repo as a git submodule (`git submodule update --init`) |
 | `RESULTS.md` | Milestone log with measured results |
 
 Not in the repository (see `.gitignore`): `runs/` evidence (real agent conversations, serial logs, checkpoints), VM images and layers (on `/mnt/shared/AI/vm`), machine trust records (`trust/*.json`), caches.

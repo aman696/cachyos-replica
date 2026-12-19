@@ -1,6 +1,0 @@
-name = "searxng"
-description = "Self-hosted SearXNG in its own cachy VM (Google, Bing, DuckDuckGo, Brave, Wikipedia, ... merged); reached as http://searxng.cachy/"
-kind = "web"
-network = "service"
-search_url = "http://searxng.cachy/search?q={q}&format=json&safesearch=0"
-max_results = 15
