@@ -2,7 +2,8 @@
 
 Each engine is a folder search/engines/<name>/ with:
   engine.toml   name, description, kind ("web" | "onion"), network ("service" | "warp" | "tor"), search_url with {q},
-                optional home_url, max_results, skip_labels, mark_labels, enabled
+                optional home_url, max_results, skip_labels, mark_labels, enabled, filtered (does the engine itself filter abuse content),
+                session_cookies (keep this engine's own cookies for one run, e.g. session-bound result links)
   parse.py      def parse(page_text, cfg) -> list of {title, url, snippet[, label]}
                 optional def prepare(fetch, cfg) -> dict of extra query parameters (e.g. Ahmia's one-time form token)
 
@@ -13,7 +14,7 @@ import importlib.util, re, tomllib
 from pathlib import Path
 from urllib.parse import quote_plus, urlencode, urlsplit
 
-KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels', 'enabled'}
+KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels', 'enabled', 'filtered', 'session_cookies'}
 KINDS = {'web', 'onion'}
 NETWORKS = {'service', 'warp', 'tor'}
 LABELS = {'', 'verified', 'warning', 'unverified', 'risky'}
@@ -35,7 +36,9 @@ class Engine:
         if cfg.get('network') not in NETWORKS: raise EngineError(f'{folder.name}: network must be service, warp or tor')
         u = str(cfg.get('search_url', ''))
         if '{q}' not in u or urlsplit(u.replace('{q}', 'x')).scheme not in ('http', 'https'): raise EngineError(f'{folder.name}: search_url needs http(s) and {{q}}')
-        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True)
+        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True); cfg.setdefault('filtered', False); cfg.setdefault('session_cookies', False)
+        if not isinstance(cfg['session_cookies'], bool): raise EngineError(f'{folder.name}: session_cookies must be true or false')
+        if not isinstance(cfg['filtered'], bool): raise EngineError(f'{folder.name}: filtered must be true or false')
         for k in ('skip_labels', 'mark_labels'):
             if not set(cfg[k]) <= LABELS: raise EngineError(f'{folder.name}: {k} must use labels {sorted(LABELS - {""})}')
         if not isinstance(cfg['max_results'], int) or not 1 <= cfg['max_results'] <= 50: raise EngineError(f'{folder.name}: max_results 1..50')

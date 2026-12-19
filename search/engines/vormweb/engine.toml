@@ -6,3 +6,4 @@ search_url = "https://vormweb.de/search?q={q}"
 max_results = 15
 skip_labels = ["risky"]
 mark_labels = ["warning"]
+filtered = true

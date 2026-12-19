@@ -22,7 +22,7 @@ NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'p
              'label': str, 'net': str, 'round': int, 'verified': bool}
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scout import ABUSE            # noqa: E402  (our own host-side copy of the scout code, not the VM's)
+from scout import blocked          # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300}
 
 
@@ -46,7 +46,8 @@ def check_note(n):
     if not re.fullmatch(r'[0-9a-f]{64}', n['page_sha256']): return 'page_sha256: bad'
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
-    if ABUSE.search(' '.join((n['claim'], n['quote'], n['title'], n['url']))): return 'content stop-list'
+    cat = blocked(' '.join((n['claim'], n['quote'], n['title'], n['url'])))
+    if cat: return f'block-list ({cat})'
     for k in ('claim', 'quote', 'title', 'url'):
         p = text_problem(n[k])
         if p: return f'{k}: {p}'
@@ -77,7 +78,7 @@ def gate(raw, out=None):
     report = ''
     if isinstance(res['files'].get('report.md'), int):
         report = (raw / 'report.md').read_text('utf-8', 'replace')
-        p = text_problem(report) or ('content stop-list' if ABUSE.search(report) else None)
+        p = text_problem(report) or (f'block-list ({blocked(report)})' if blocked(report) else None)
         if p: res['refused'].append(dict(file='report.md', why=p)); report = ''
         else: report = re.sub(r'\[(n\d+)\]', lambda m: m.group(0) if m.group(1) in ids else '[removed]', report)
     run = {}

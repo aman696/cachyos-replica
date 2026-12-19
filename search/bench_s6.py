@@ -30,8 +30,8 @@ for i, q in enumerate(qs, 1):
         def _fwd(signum, frame, child=child):        # pass a stop on to the running research.py so it removes its VM
             child.send_signal(signal.SIGTERM); child.wait(); sys.exit(130)
         for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sg, _fwd)
-        out, err = child.communicate()
-        r = sp.CompletedProcess(child.args, child.returncode, out, err)
+        so, se = child.communicate()          # not `out`: that names the results folder
+        r = sp.CompletedProcess(child.args, child.returncode, so, se)
         gate_f = Path('/mnt/shared/AI/vm/cachy-research-jobs') / name / 'gate.json'
         g = json.loads(gate_f.read_text()) if gate_f.exists() else {}
         run = g.get('run', {})

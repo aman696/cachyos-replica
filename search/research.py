@@ -20,7 +20,7 @@ JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-resea
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
 PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
-SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py']
+SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt']
 EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl']
 
 _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = importlib.util.module_from_spec(_s); _s.loader.exec_module(G)

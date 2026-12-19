@@ -1,5 +1,7 @@
 # Deep search: improvement to-do
 
+The prioritised plan for the harness-independent engine is in [search-v2-plan.md](search-v2-plan.md).
+
 What we learned from M6.6 and the first S6 runs (2026-12-19), and what to improve across the whole searcher. This covers both scouts, the engines, page reading, checking, the gate, testing and ease of use. Nothing here is started.
 
 Legend: **[S]** short (under an hour), **[M]** medium, **[L]** large, **[A]** needs Aman's decision first.
@@ -46,7 +48,7 @@ Legend: **[S]** short (under an hour), **[M]** medium, **[L]** large, **[A]** ne
 
 ## 6. Privacy and safety
 - [x] Decided by Aman (2026-12-19): surface-web searches go through SearXNG on WARP on purpose (speed); Tor is for onion/dark-web searches and page downloads. Not a leak.
-- [ ] **[S]** WARP drop window: the filter re-checks WARP every 60 s. Check what WARP's proxy port does while disconnected; if it could pass traffic directly, check before each connection.
+- [x] WARP drop window, tested 2026-12-19: when WARP disconnects, its proxy port 40000 closes, so connections fail (curl exit 7) and nothing goes out directly. Fail-closed; no change needed. (Original item: the filter re-checks WARP every 60 s. Check what WARP's proxy port does while disconnected; if it could pass traffic directly, check before each connection.)
 - [x] Decided by Aman (2026-12-19): job files on `/mnt/shared` being readable from Windows is acceptable.
 - [ ] **[S]** A new Tor circuit per site, not only per session.
 - [ ] **[S]** Delete job transcripts and page lists after N days (they're stored in `/mnt/shared/AI/vm/cachy-research-jobs`).
