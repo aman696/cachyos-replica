@@ -284,3 +284,46 @@ Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchange
   - The builder now pins that field with `tune2fs -T`, and the test builds 1.1 s apart.
   - A rebuild of base-m6-7f5bf75acbbc differs from the recorded image only in that field and the superblock checksum.
   - Existing images and their trust records are unchanged. They are reused by key, never rebuilt.
+
+# NET: network scope (WARP), 2026-12-18/19 — PASS (ADR 0011)
+
+- `network = "none" | "internet"` in `bin/cachy-dev`; guests keep `-nic none`; host filter `net/netproxy.py` dials only
+  WARP's loopback SOCKS port; public IPs on 80/443; DoH through WARP. Live VM test `scripts/test-net-vm.sh` 14/14.
+- WARP exit seen from a VM: 104.28.232.97 (colo BOM).
+- WARP drop test (2026-12-19): when WARP disconnects, port 40000 closes and connections fail (curl exit 7); nothing
+  goes out directly. Fail-closed, no change needed.
+
+# S1: Tor mode, 2026-12-19 — PASS (ADR 0012)
+
+- `network = "tor"`: names resolved by Tor, v3 .onion only, random SOCKS credentials per session. Live test 15/15.
+- Tor exit seen from a scout VM: 185.220.101.110 (check.torproject.org IsTor true).
+
+# M6.6: deep-search test, 2026-12-19 — PASS (docs/benchmarks/m6.6/)
+
+- Short scout run, 1 web + 1 onion query, no builder: 20 verified notes from 4 sources (2 onion), 0 refused, 65 s.
+- First run found the planner forgetting queries (fixed: re-ask + keyword fallback) and the CA bundle missing in
+  network VMs (fixed).
+
+# S6: evaluation, 2026-12-19 — 40/40 runs (deepscout docs/benchmarks/s6-full-abl/)
+
+- Abliterated Qwen4-35B, script scout, 20 questions x plain/short, 2 onion engines.
+- plain: 20/20, 6.6 notes/run, median 45 s. short: 20/20, 9.6 notes/run, 72 onion notes, median 76 s. 0 notes refused
+  by the gate; 20 quotes rejected by the scout as not verbatim.
+- Answer-key coverage (draft keys): plain 49%, short 46% of key facts. About 25 output tokens per wall-second: roughly
+  a third of a run is Qwen, the rest is network.
+- Script vs agent scout (3 questions, short): script 9.3 notes/run, agent 7.0; agent kept no onion notes.
+
+# Audit 2026-12-19
+
+- Clean: network filter, git history (only the noreply identity, fake test secrets), sockets 0600/0700, release
+  unchanged since v1.0.0. Fixed: inert gate reports, VM cleanup on SIGTERM/SIGHUP, gate-side stop-list, https-first
+  over Tor. Aman's decisions: surface search via SearXNG on WARP is intended; job files on /mnt/shared are fine.
+
+# Search+: wider and faster search, 2026-12-19 (deepscout)
+
+- Onion engines: 5 (Ahmia, VormWeb, Tor66, OnionLand, Excavator), checked live from a Tor VM ("securedrop": 15/15/15/15/10
+  results). Rejected: Torch (clone/spam), Haystak (no results without JS), TorDex (directory), DDG/Brave onions (clear-web only).
+- Parallel engine search over Tor: 16.8 s -> 2.4 s ("securedrop"), 8.8 s -> 2.9 s (second query).
+- Extras inside the scout VM: wheels unpack in 0.6 s; reranker loads in 0.2 s and ranks 53 results in 0.84 s;
+  trafilatura used only when it keeps >= 30% of a page. bge-m3 (561 MB) not imported (64 MiB per-file cap kept).
+- Search tests: 134 checks. make test: 12 suites PASS.

@@ -1,6 +1,6 @@
 # M6: automatic selective environment replication. Architecture proposal
 
-Status: proposal for review, 2026-12-16. Nothing in this document is implemented yet.
+Status: proposal approved 2026-12-16. Update 2026-12-19: M6.1–M6.3 implemented (see their design docs and RESULTS.md); M6.4 and M6.5 not started.
 Builds on cachy 1.0.0 (frozen in `releases/cachy-1.0.0`).
 
 ## 1. Goal

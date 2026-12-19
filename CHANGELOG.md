@@ -38,7 +38,19 @@ Released versions are never edited after tagging; corrections go in a later entr
   wrong result. Workloads now export deterministic outputs checked on the host. CI runs the launcher tests under a
   4-CPU fixture on small runners.
 
+- Service channel (`net/svc.py`): a session can reach another session's service as `<name>.cachy:80` (used for the
+  SearXNG VM); sockets 0600 in 0700 folders.
+- Deep search S2–S5: SearXNG VM and engine plug-ins (Ahmia, VormWeb), script scout and agent scout (no execution
+  power), host gate (schema, caps, text checks, stop-list, inert reports), `cachy-research run/approve/build`.
+  M6.6 test: 20 verified notes from 4 sources (2 onion), 65 s. S6: 40/40 runs (plain 6.6, short 9.6 notes per run).
+- `bin/cachy-help`: cheat sheet of every VM, Qwen, network, search and test command.
+- Search+ (in deepscout): Tor66, OnionLand, Excavator engines; parallel engine search (16.8 s -> 2.4 s over Tor);
+  page prefetch; hash-checked page cleaner (trafilatura) and reranker (MiniLM-L-6); Ahmia freshness filter; gate
+  report check, source tags and cross-site confirmation; empty `blocklist.txt` for Aman; draft answer keys.
+- `docs/HANDOFF.md` for the next agent.
+
 ### Changed
+- The search engine moved to its own private repo **deepscout** (history kept) and is a git submodule at `search/`.
 - M6.3 acceptance: zlib minimal image ≤ boot core ∪ C closure (94 packages today) instead of ≤ 83.
 - Ambiguity is never resolved by picking the first candidate: a path with several owners, or a dependency with several
   providers, is accepted only through other evidence (`selected`) or an explicit `prefer`; otherwise it is refused and reported.
@@ -47,6 +59,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 - CI: cachy unit suites need ≥ 3 cores and are skipped with a reason on the 2-core runner.
 - `bin/cachy-1.0` symlink pointed at a missing path.
 - `bin/cachy` no longer hard-codes the checkout path.
+- Mozilla CA bundle missing in network VMs (it was copied only on another branch).
+- Audit 2026-12-19: gate makes reports inert (no remote images/links); a killed research run still stops and removes
+  its scout VM (SIGTERM/SIGHUP); the gate applies the stop-list itself; clear-web http over Tor is tried as https
+  first and https -> http redirects are refused.
 
 ## [1.0.0] — 2026-12-16
 

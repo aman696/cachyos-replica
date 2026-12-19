@@ -19,4 +19,4 @@ nice -n 10 python3 -I -B m6/discover.py run zlib          # one discovery VM -> 
 nice -n 10 python3 -I -B m6/bench_m62.py m6/runs/m6.2-X   # full benchmark (AC power, ~5 min, 4 VMs)
 ```
 
-Design: `docs/architecture/m6.1-inventory.md`, `docs/architecture/m6.2-discovery.md`; ADRs 0007–0009.
+Design: `docs/architecture/m6.1-inventory.md`, `docs/architecture/m6.2-discovery.md`, `docs/architecture/m6.3-reconstruction.md`; ADRs 0007–0010. Next (not started): M6.4 config policy + secret scanner, M6.5 layers.

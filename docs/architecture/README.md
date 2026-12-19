@@ -6,6 +6,9 @@
 | [m6-selective-replication.md](m6-selective-replication.md) | M6 proposal (approved 2026-12-16 with §11 defaults) |
 | [m6.1-inventory.md](m6.1-inventory.md) | M6.1 design, acceptance criteria and results |
 | [m6.2-discovery.md](m6.2-discovery.md) | M6.2 cachy-trace design, acceptance criteria and results |
+| [m6.3-reconstruction.md](m6.3-reconstruction.md) | M6.3 reduced images, validation and convergence |
+| [net-scope.md](net-scope.md) | Network modes (WARP, Tor), filter, service channel |
+| [../HANDOFF.md](../HANDOFF.md) | Current overall picture, incl. deep search (engine docs in `search/`) |
 
 ## cachy 1.0 at a glance
 

@@ -20,6 +20,11 @@
 | M4.3 | Gate parser crashed on a blank `/proc/net/tcp` line, so every test "failed closed" for the wrong reason | Skip short lines; each negative test must fail for its own reason |
 | M4.3 | Two relay tests passed only via the message-count limit | Added same-count variants |
 | M4.3 | 119K relay run tripped the commit-headroom guard (1.7 < 2 GiB) | Not retried (rule); deferred |
+| NET / S2 | Mozilla CA bundle missing in network VMs (copied only on another branch) | Moved back; Python TLS live check in the VM test |
+| M6.6 | Planner forgot to write queries | Re-ask once, then keyword fallback (logged) |
+| S5 | Curly apostrophes made true quotes fail the verbatim check | Typographic quotes, dashes and spaces normalised before matching |
+| S6 | Bench script overwrote its results folder variable with the child's stdout | Renamed; run restarted |
+| Search+ | trafilatura dropped the SecureDrop directory's list | Cleaned text used only if it keeps ≥ 30% of the page |
 | M5 | Imports doubled their path; `hostname` absent in guest; login banner polluted `exec`; rows/cols swapped | Fixed before 1.0.0; covered by the E2E test |
 
 ## Known limitations and unresolved risks

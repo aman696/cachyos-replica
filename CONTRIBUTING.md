@@ -9,6 +9,8 @@
 5. Update `CHANGELOG.md`, `RESULTS.md` and docs.
 6. Audit the diff (`git diff --cached`; no secrets, personal data, images or `runs/`).
 7. Merge to `main` only when the acceptance criteria pass. Tag releases only after the regression suite passes.
+8. Search changes go to the **deepscout** repo first (its own tests and CI); then bump the submodule here:
+   `git -C search fetch && git -C search checkout origin/main && git add search`.
 
 ## Commits
 

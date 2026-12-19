@@ -1,6 +1,6 @@
 # Plan: deep search for the local Qwen ("scout → dossier → builder")
 
-Status: **plan only, nothing built.** Needs Aman's approval and the decisions at the end.
+Status (2026-12-19): **built.** S1–S6 are done and merged (ADR 0012, RESULTS.md); the engine now lives in the deepscout repo (`search/`, see `search/HANDOFF.md`). Kept as the original plan.
 
 ## Goal
 Qwen researches a topic deeply, on the clear web via WARP and optionally on onion sites via Tor. Whatever it finds is handed to a separate agent with **no network** that does the actual work. The agent that touches the internet can't run code. The agent that runs code can't touch the internet.

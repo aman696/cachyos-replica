@@ -13,3 +13,16 @@ The complete user guide for cachy 1.0 is [`m5/USAGE.md`](../../m5/USAGE.md) (als
 | Remove | `bin/cachy destroy NAME` |
 
 Example manifests: `m5/examples/`.
+
+## 1.1.0-dev additions (`bin/cachy-dev`)
+
+| Task | Command / manifest key |
+|---|---|
+| Internet through WARP | `network = "internet"` (needs Cloudflare WARP in proxy mode on 127.0.0.1:40000) |
+| Onion research through Tor | `network = "tor"` (needs the local Tor service) |
+| Reach another session's service | `services = ["searxng"]` → `http://searxng.cachy/` inside the guest |
+| Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent] [--extras on\|off]`, then read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`, `cachy-research approve NAME`, `cachy-research build NAME` |
+| SearXNG VM | `cachy-research searxng start\|stop\|status` |
+| Every command at a glance | `cachy-help` |
+
+Qwen must be running for search (`qwen --no-web` or `qwen --abliterated --no-web`); stop it afterwards with `qwen --stop`.
