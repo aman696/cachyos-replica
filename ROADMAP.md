@@ -7,14 +7,14 @@
 | M3 / M3.1 / M3.2 | Offline dev guest from verified packages; correctness; upstream zlib | Done |
 | M4.1 / M4.2 / M4.3 | Pi in the guest; live Qwen via relay; hardening | Done (119K benchmark deferred) |
 | M5 | `cachy` launcher — **release 1.0.0** | Done |
-| M6.1 | Package inventory: ownership, graph, providers, eligibility, mtree verification, diff; boot-core split; fanotify/OverlayFS check | Done on `feature/m6.1-inventory` (1.1.0-dev) |
+| M6.1 | Package inventory: ownership, graph, providers, eligibility, mtree verification, diff; boot-core split; fanotify/OverlayFS check | Done (1.1.0-dev) |
 | M6.2 | `cachy-trace` discovery guest: tracer, missing-name detection, explained reports, benchmarks | Done |
 | M6.3 | Reconstruction: reduced bootable images, tracer-free validation against golden outputs, ≤ 3 rounds | Done (13/13 pass, 2/2 explicit fails; ADR 0010) |
 | M6.4 | Configuration policy and secret scanner | Planned |
 | M6.5 | Content-addressed layers, incremental generation, `layers =` in cachy | Planned — target release 1.1.0 |
 | M6.6 | Deep-search test: short scout run, 1 web + 1 onion query, no builder | Done: 20 verified notes from 4 sources (2 onion), 0 refused, 65 s (`docs/benchmarks/m6.6/`) |
-| S1–S5 | Deep search: `network = "tor"`, SearXNG VM + engine plug-ins, scout, gate, `cachy-research` | Done on `feature/deep-search` (ADR 0012) |
-| S6 | Evaluation, 20 questions, plain vs short | Partial: 6 of 40 runs (3 short); rest later |
+| S1–S5 | Deep search: `network = "tor"`, SearXNG VM + engine plug-ins, scout, gate, `cachy-research` | Done, merged (ADR 0012) |
+| S6 | Evaluation, 20 questions, plain vs short | Done 40/40: plain 6.6 / short 9.6 notes per run, 0 refused; answer-key coverage 49% / 46% (`search/docs/benchmarks/`) |
 | Search+ | Improve the searcher as a whole: sources, reading, fact checks, both scouts, speed, privacy, tests, ease of use | Moved to its own private repo **deepscout** (submodule at `search/`); to-do and v2 plan in `search/docs/` |
 | NET | `network = "none" \| "internet"`: no NIC; host filter → Cloudflare WARP; public 80/443 only; fail closed (ADR 0011) | Done: 99 host tests; live VM test 14/14 (`scripts/test-net-vm.sh`, 2026-12-19) |
 

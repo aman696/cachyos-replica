@@ -1,6 +1,7 @@
 # Notes for AI coding sessions
 
 Read this before changing anything. The owner (Aman) wants short, plain answers with numbers.
+Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (search engine: `search/HANDOFF.md`).
 
 ## Hard rules
 
@@ -9,7 +10,7 @@ Read this before changing anything. The owner (Aman) wants short, plain answers 
 - Never mount a guest filesystem on the host. Guest data leaves only through the framed export channel.
 - Never read or copy `~/.pi/agent/auth.json` or any credential store. Never type tokens, passwords or API keys.
 - Never auto-restore plugins, hooks, shell startup files or tokens into a guest.
-- Guests have no network card. Internet only with `network = "internet"` (opt-in, approved 2026-12-18), and only through `net/netproxy.py` and Cloudflare WARP: public addresses on ports 80/443, fail closed without verified WARP (ADR 0011). Never add a direct path, a NIC, LAN access or a non-loopback upstream. Deny `strata_mcp`, remote fetches and admin routes in the relay.
+- Guests have no network card. Internet only with `network = "internet"` (opt-in, approved 2026-12-18; Cloudflare WARP) or `network = "tor"` (onion research, ADR 0012), and only through `net/netproxy.py`: public addresses on ports 80/443, fail closed without verified WARP/Tor (ADR 0011). Never mix WARP and Tor in one session. Never add a direct path, a NIC, LAN access or a non-loopback upstream. Deny `strata_mcp`, remote fetches and admin routes in the relay.
 - Ask before any download or new external service. Ask before accessing a real repository.
 - GPU passthrough, cloud credentials and the 119K benchmark retry are deferred.
 - Keep `~/.local/share/baloo`; never suggest deleting it.
@@ -35,3 +36,4 @@ Read this before changing anything. The owner (Aman) wants short, plain answers 
 - Workflow, commit style and tests: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/architecture](docs/architecture/README.md).
 - `make test` must stay green and CI-safe (no KVM, images, network, real pacman db or credentials).
 - Keep M5 (`bin/cachy`) working throughout development.
+- The search engine is the private **deepscout** repo, a submodule at `search/`. `search/blocklist.txt` is Aman's to write: leave it empty.

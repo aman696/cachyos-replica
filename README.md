@@ -48,7 +48,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `m6/` | Selective environment replication (in development) |
 | `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
 | `research/` | Original research study and evidence (root `SHA256SUMS`) |
-| `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage |
+| `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage; **[HANDOFF.md](docs/HANDOFF.md)** for the next agent |
 | `search/` | Deep search engine: the private **deepscout** repo as a git submodule (`git submodule update --init`) |
 | `RESULTS.md` | Milestone log with measured results |
 
