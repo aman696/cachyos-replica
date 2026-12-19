@@ -126,6 +126,36 @@ A harness-neutral `Engine(job, chat=None)` object holds the state. `chat` is onl
 2. Later: the relay tool set for native tool calling (section 5).
 3. The order: I suggest P1, then P2-7/8/12, then P4, then the rest.
 
+## 7. Lessons from existing dark-web agents (checked online 2026-12-19)
+
+| Project | What it is | How it works |
+|---|---|---|
+| **Robin** (MIT; presented at DEF CON; ~4–6k GitHub stars) | AI dark-web OSINT tool, also offered as an MCP server | LLM turns the question into short keywords, then searches several onion engines in parallel over Tor, then the LLM filters results by title and snippet, then scrapes the chosen pages over Tor, then the LLM writes a summary. Works with cloud models or Ollama |
+| **SICRY / OnionClaw** | A Tor access layer for agent frameworks (LangChain, CrewAI) and an agent "skill" built on it | Gives the agent raw tools: search across ~18 onion engines, fetch any onion page, rotate Tor identity. Borrows Robin's "≤5-word query" step. OnionClaw itself calls it "a complete autonomous dark web operation loop" (dual-use) |
+| **Darkdump, OnionSearch** | Non-AI scrapers | Query many engines at once (Ahmia, Tor66, OnionLand, Excavator…) and optionally scrape each result |
+| **Dizzy (QCRI), Mimir (2025), Pastor-Galindo (2024)** | Academic onion crawlers | Clusters of Tor clients, about 30 pages/min per crawler, re-crawling for liveness. Seeded from onion search engines. Many duplicates and mirror sites |
+| **Ahmia** | Onion search engine | Scrapy crawler; a public child-abuse blacklist (MD5 hashes of domains); since Oct 2023 it also filters all sexual searches; respects robots.txt |
+| **DarkBERT** (KAIST, ACL 2023) | A language model pre-trained on dark-web text | For classification (for example detecting ransomware leak sites), not an agent; access limited to academic research |
+
+**What we already do better:**
+- The model can't execute anything, and it can't fetch a URL it typed.
+- Every quote is checked against the page, and every export passes a host gate.
+- Everything runs in a throwaway VM with no access to the host.
+- Only the local model is used. Robin and similar tools often send dark-web content and queries to cloud models.
+
+**What to take from them:**
+
+| # | Change | Why |
+|---|---|---|
+| 27 | **More onion engines as plug-ins** (vet each one first: does it filter abuse content, is it stable, can its HTML be parsed) | Robin and Darkdump fan out over 6–18 engines; we use 2. Each engine is small and flaky, so breadth matters |
+| 28 | **Engine health check**: test each engine at run start with a known query; skip dead ones and log them | Onion engines change address and go offline often |
+| 29 | **Liveness pre-check** of onion results (parallel, short timeout) before the model sees them, so only live sites are offered | A 2018 study found only ~1,500 of 20,000 seed onion sites online (~7.5%); in our Q2, 5 of 5 were dead |
+| 30 | **Mirror and clone detection**: fingerprint page text and collapse mirrors; check onion addresses against official lists (SecureDrop directory, the organisation's own site) and flag look-alike addresses | Duplicates are common, and phishing clones of real onion sites are a real danger for sources |
+| 31 | **A new Tor circuit per site** (SOCKS isolation per host, which we already support per session) | The tools above rotate identity; sites can't link visits |
+| 32 | Keep **our stop-list and the gate in front of every engine**, since most onion engines don't filter like Ahmia | Safety stays independent of engine quality |
+
+Sources: Robin https://github.com/apurvsinghgautam/robin · SICRY https://github.com/dublen5269/Sicry · OnionClaw https://github.com/JacobJandon/OnionClaw · Darkdump https://github.com/josh0xA/darkdump · Dizzy https://arxiv.org/abs/2209.07202 · Mimir https://arxiv.org/html/2504.16836v1 · Pastor-Galindo 2024 https://arxiv.org/html/2401.13320v1 · Visible darknet 2018 https://arxiv.org/pdf/1811.01348 · Ahmia https://en.wikipedia.org/wiki/Ahmia · DarkBERT https://arxiv.org/abs/2305.08596
+
 ## References
 - Yamada et al., *An Open and Reproducible Deep Research Agent* (reranker, then a summariser with citation markers, with bad citations filtered): https://arxiv.org/html/2512.13059v1
 - Local Deep Research (Ollama + SearXNG, fully local): https://pypi.org/project/local-deep-research/
