@@ -10,7 +10,7 @@ Outputs in OUT (exported by the host, then checked by gate.py): dossier.jsonl, s
 
 Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
-import hashlib, json, os, re, sqlite3, ssl, sys, time, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, time, urllib.error, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -39,6 +39,33 @@ ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|prete
 
 
 class BudgetSpent(Exception): pass
+
+
+def load_blocklist(path):
+    """Aman's own patterns (blocklist.txt): one regex per line, optional [category] prefix. Invalid lines stop the run."""
+    rules = []
+    p = Path(path)
+    if not p.exists(): return rules
+    for n, line in enumerate(p.read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'): continue
+        cat = 'custom'
+        m = re.match(r'\[([a-z0-9_-]{1,32})\]\s*(.+)', line)
+        if m: cat, line = m.group(1), m.group(2)
+        try: rules.append((cat, re.compile(line, re.I)))
+        except re.error as e: raise ValueError(f'{p.name} line {n}: not a valid regular expression ({e})')
+    return rules
+
+
+BLOCKLIST = load_blocklist(HERE / 'blocklist.txt')
+
+
+def blocked(text):
+    """The category that blocks this text, or None. The fixed child-abuse list always applies first."""
+    if ABUSE.search(text): return 'child-abuse'
+    for cat, rx in BLOCKLIST:
+        if rx.search(text): return cat
+    return None
 
 
 class NoDowngrade(urllib.request.HTTPRedirectHandler):
@@ -80,9 +107,12 @@ class Scout:
         else: self.engine_errors = {}
         allow = set(job.get('engines') or engines)
         self.engines = {n: e for n, e in engines.items() if n in allow and e.usable(self.network)}
+        # No cookies, except for engines that opt in (session_cookies = true) and only on their own host, for this run only.
+        hosts = sorted({urlsplit(e.cfg['search_url'].replace('{q}', 'x')).hostname for e in self.engines.values() if e.cfg.get('session_cookies')})
+        self.cookies = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=hosts or ['cookies.invalid']))
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []
-        self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0
+        self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
         self.db = sqlite3.connect(':memory:')        # local page index (FTS5 when available); vanishes with the VM
         try: self.db.execute('CREATE VIRTUAL TABLE pages USING fts5(url, title, body)'); self.fts = True
         except sqlite3.OperationalError: self.db.execute('CREATE TABLE pages (url, title, body)'); self.fts = False
@@ -99,7 +129,8 @@ class Scout:
     def _http_get(self, url, timeout):
         ca = next((f for f in CA_FILES if os.path.isfile(f) and os.path.getsize(f) > 0), None)
         ctx = ssl.create_default_context(cafile=ca)                              # normal certificate checks, explicit bundle
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx), NoDowngrade())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx), NoDowngrade(),
+                                             urllib.request.HTTPCookieProcessor(self.cookies))
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
                                                    'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8'})
         with opener.open(req, timeout=timeout) as r:
@@ -108,7 +139,7 @@ class Scout:
             data = r.read(PAGE_CAP + 1)
             if len(data) > PAGE_CAP: data = data[:PAGE_CAP]
             cs = r.headers.get_content_charset() or 'utf-8'
-            return data.decode(cs, 'replace'), ctype, len(data)
+            return data.decode(cs, 'replace'), ctype, len(data), r.geturl()
 
     def fetch(self, url):
         sp = urlsplit(url)
@@ -117,12 +148,15 @@ class Scout:
         if self.bytes > self.budget['mbytes'] * 2**20: raise BudgetSpent('download budget')
         self.check_time()
         timeout = 90 if (self.network == 'tor') else 30
-        text, ctype, n = self.fetch_raw(url, timeout)
+        got = self.fetch_raw(url, timeout)
+        text, ctype, n = got[:3]
+        self.last_final = got[3] if len(got) > 3 and got[3] else url     # after redirects (e.g. an engine's click-through link)
         self.bytes += n
         return text
 
     def search(self, kind, query):
-        if ABUSE.search(query): self.event('query_blocked', query=query[:200]); return []
+        cat = blocked(query)
+        if cat: self.event('query_blocked', category=cat); self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1; return []
         merged, seen = [], set()
         for e in self.engines.values():
             if e.kind != kind: continue
@@ -130,7 +164,12 @@ class Scout:
             try: res = e.search(self.fetch, query); err = None
             except BudgetSpent: raise
             except Exception as x: res, err = [], f'{x.__class__.__name__}: {str(x)[:200]}'
-            res = [r for r in res if not ABUSE.search(r['title'] + ' ' + r['snippet'])]
+            kept = []
+            for r in res:
+                cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'])
+                if cat: self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
+                else: kept.append(r)
+            res = kept
             self.searches.append(dict(round=self.round, kind=kind, engine=e.name, query=query, n=len(res), error=err,
                                       seconds=round(self.clock() - t, 1), results=res))
             for r in res:
@@ -229,7 +268,12 @@ class Scout:
         raw = None
         for u in tries:
             try:
-                raw = self.fetch(u); url = u
+                got = self.fetch(u)
+                fin = urlsplit(self.last_final)
+                if self.last_final != u and fin.scheme in ('http', 'https') and fin.hostname:
+                    if fin.hostname in self.blocked_hosts: raise ValueError('redirect to a blocked site')
+                    self.event('redirected', url=u[:200], to=self.last_final[:200]); u = self.last_final
+                raw = got; url = u
                 if u.startswith('http://') and not onion and self.network == 'tor': self.event('insecure_http', url=u)
                 break
             except BudgetSpent: raise
@@ -238,8 +282,10 @@ class Scout:
         doc = minidom.parse(raw) if '<' in raw[:2000] else None
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
-        if ABUSE.search(title + ' ' + text[:20000]):
-            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname); return None
+        cat = blocked(title + ' ' + text[:20000])
+        if cat:
+            self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
+            self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         sha = hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
@@ -348,7 +394,8 @@ class Scout:
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
                    tokens=self.tokens, seconds=round(self.clock() - self.t0, 1), engines=sorted(self.engines),
-                   engine_errors=self.engine_errors, events=self.events, blocked_hosts=sorted(self.blocked_hosts))
+                   engine_errors=self.engine_errors, events=self.events, blocked_hosts=sorted(self.blocked_hosts),
+                   blocked_by_category=self.blocked_counts, blocklist_rules=len(BLOCKLIST))
         (self.out / 'run.json').write_text(json.dumps(run, indent=1))
         self.transcript.close()
 

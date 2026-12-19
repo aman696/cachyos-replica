@@ -1,0 +1,9 @@
+name = "excavator"
+description = "Excavator: onion search engine (no JavaScript). Result links go through Excavator's own redirect (/out/...); the scout follows it and records the real address. Does not claim to filter results; our stop-list, Aman's blocklist.txt and the gate apply. Checked live 2026-12-19."
+kind = "onion"
+network = "tor"
+search_url = "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search?query={q}"
+home_url = "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/"
+max_results = 15
+filtered = false
+session_cookies = true

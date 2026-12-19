@@ -174,7 +174,7 @@ class AgentScout(S.Scout):
             onion = sp.hostname.endswith('.onion')
             if url in seen or (onion and self.network != 'tor') or SKIP_EXT.search(sp.path) or sp.hostname in self.blocked_hosts: continue
             label = ' '.join(a.text().split())[:100]
-            if len(label) < 3 or S.ABUSE.search(label): continue
+            if len(label) < 3 or S.blocked(label): continue
             seen.add(url)
             lid = f'L{len(self.links) + 1}'
             self.links[lid] = dict(url=url, title=label, snippet='', kind='onion' if onion else 'web', label='', engine='link', marked=False)
