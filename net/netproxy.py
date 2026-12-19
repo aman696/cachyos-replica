@@ -16,7 +16,7 @@ This filter:
     While unverified it refuses new connections and resets open ones (fail closed, never the real IP);
   - caps streams and total bytes per session and logs every connection (JSON lines, runtime dir only).
 """
-import http.client, importlib.util, ipaddress, json, os, re, secrets, socket, ssl, struct, threading, time
+import hashlib, http.client, importlib.util, ipaddress, json, os, re, secrets, socket, ssl, struct, threading, time
 from pathlib import Path
 
 _s = importlib.util.spec_from_file_location('netmux', Path(__file__).resolve().parent / 'netmux.py')
@@ -214,6 +214,12 @@ class DohResolver:
 
 
 # ------------------------------------------------------------------ the filter
+def host_auth(secret, target):
+    """Per-destination-host Tor SOCKS5 credentials so IsolateSOCKSAuth gives each site its own exit circuit."""
+    h = hashlib.sha256(f'{secret}:{str(target).lower()}'.encode('utf-8')).hexdigest()
+    return ('cachy-' + h[:12], h[12:44])
+
+
 class HostNet:
     """Listens on a unix socket for QEMU's chardev (QEMU connects as client), serves exactly one guest."""
     def __init__(self, sock_path, log_path, logf=print, upstream=None, resolver=None, connector=None, health=None,
@@ -227,11 +233,13 @@ class HostNet:
         self.what = 'Tor' if self.tor else 'WARP'
         self.sock_path, self.log_path, self.logf = Path(sock_path), Path(log_path), logf
         self.upstream = parse_upstream(upstream or (TOR_UPSTREAM if self.tor else UPSTREAM))
-        # Tor: random SOCKS credentials per session -> circuits not shared with any other session or program
-        self.auth = ('cachy-' + secrets.token_hex(8), secrets.token_hex(16)) if self.tor else None
+        # Tor: random per-session secret -> per-destination-host SOCKS credentials (IsolateSOCKSAuth isolates each site's circuit)
+        self._tor_secret = secrets.token_hex(16) if self.tor else None
+        self.auth = host_auth(self._tor_secret, '__health__') if self.tor else None
         self.resolve = resolver or (None if self.tor else DohResolver(self.upstream))
         to = TOR_CONNECT_TIMEOUT if self.tor else CONNECT_TIMEOUT
-        self.connect = connector or (lambda target, port: socks5_connect(self.upstream, target, port, to, self.auth))
+        self.connect = connector or (lambda target, port: socks5_connect(
+            self.upstream, target, port, to, host_auth(self._tor_secret, target) if self.tor else None))
         self.health = health or ((lambda: tor_check(self.upstream, self.auth)) if self.tor else (lambda: warp_trace(self.upstream)))
         self.byte_cap, self.max_streams, self.health_every = byte_cap, max_streams, health_every
         self.lock = threading.Lock()

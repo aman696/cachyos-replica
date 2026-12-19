@@ -21,7 +21,11 @@ def _tokens(v):
 def _model(v):
     if v != MODEL: raise ValueError(f'model not allowed: {str(v)[:60]}')
     return v
-TOOL_NAMES = ('read', 'bash', 'edit', 'write')       # the only tools a guest model may be offered or call
+TOOL_PROFILES = {
+    'pi': ('read', 'bash', 'edit', 'write'),
+    'scout': ('search', 'open', 'read', 'find', 'note', 'verify', 'track', 'status', 'finish'),
+}
+TOOL_NAMES = TOOL_PROFILES['pi']                     # default profile: Pi coding sessions
 MAX_TEXT = 1 * 2**20                                 # one text field
 SCHEMA_KEYS = {'type', 'properties', 'required', 'items', 'description', 'enum', 'default', 'additionalProperties', 'anyOf', 'oneOf',
                'allOf', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'const', 'title', 'format'}
@@ -42,13 +46,13 @@ def _content(v, where, allow_none=False):
 def _id(v, where):
     if not isinstance(v, str) or not re.fullmatch(r'[A-Za-z0-9_.:\-]{1,128}', v): raise ValueError(f'{where}: bad id')
     return v
-def _tool_name(v, where):
-    if v not in TOOL_NAMES: raise ValueError(f'{where}: tool not allowed: {str(v)[:40]}')
+def _tool_name(v, where, allowed=TOOL_NAMES):
+    if v not in allowed: raise ValueError(f'{where}: tool not allowed: {str(v)[:40]}')
     return v
 def _keys(m, allowed, where):
     extra = set(m) - allowed
     if extra: raise ValueError(f'{where}: unexpected key(s) {sorted(extra)[:5]}')
-def _messages(v):
+def _messages(v, allowed_tools=TOOL_NAMES):
     if not isinstance(v, list) or not v or len(v) > 4000: raise ValueError('messages must be a non-empty list of at most 4000')
     out, call_ids = [], set()
     for i, m in enumerate(v):
@@ -75,7 +79,7 @@ def _messages(v):
                     except ValueError: raise ValueError(f'{wj}.arguments: not JSON')
                     if not isinstance(a, dict): raise ValueError(f'{wj}.arguments: not an object')
                     cid = _id(tc.get('id'), wj + '.id'); call_ids.add(cid)
-                    c['tool_calls'].append({'id': cid, 'type': 'function', 'function': {'name': _tool_name(tc['function'].get('name'), wj + '.name'), 'arguments': args}})
+                    c['tool_calls'].append({'id': cid, 'type': 'function', 'function': {'name': _tool_name(tc['function'].get('name'), wj + '.name', allowed_tools), 'arguments': args}})
             if c['content'] is None and not c.get('tool_calls'): raise ValueError(f'{w}: empty assistant message')
         elif role == 'tool':
             _keys(m, {'role', 'content', 'tool_call_id', 'name'}, w)
@@ -110,14 +114,14 @@ def _schema(x, where, depth=0):
             for i, sub in enumerate(x[k]): _schema(sub, f'{where}.{k}[{i}]', depth + 1)
     if 'enum' in x and (not isinstance(x['enum'], list) or len(x['enum']) > 64): raise ValueError(f'{where}.enum: bad')
     return x
-def _tools(v):
-    if not isinstance(v, list) or len(v) > len(TOOL_NAMES): raise ValueError(f'tools must be a list of at most {len(TOOL_NAMES)}')
+def _tools(v, allowed_tools=TOOL_NAMES):
+    if not isinstance(v, list) or len(v) > len(allowed_tools): raise ValueError(f'tools must be a list of at most {len(allowed_tools)}')
     out, seen = [], set()
     for i, t in enumerate(v):
         w = f'tools[{i}]'
         if not isinstance(t, dict) or t.get('type') != 'function' or not isinstance(t.get('function'), dict): raise ValueError('tools: only function tools')
         _keys(t, {'type', 'function'}, w); f = t['function']; _keys(f, {'name', 'description', 'parameters', 'strict'}, w + '.function')
-        name = _tool_name(f.get('name'), w + '.name')
+        name = _tool_name(f.get('name'), w + '.name', allowed_tools)
         if name in seen: raise ValueError(f'{w}: duplicate tool {name}')
         seen.add(name)
         if len(json.dumps(f)) > 32768: raise ValueError(f'{w}: definition over 32 KiB')
@@ -127,10 +131,10 @@ def _tools(v):
         if 'strict' in f: fn['strict'] = _bool(f['strict'])
         out.append({'type': 'function', 'function': fn})
     return out
-def _tool_choice(v):
+def _tool_choice(v, allowed_tools=TOOL_NAMES):
     if v in ('auto', 'none', 'required'): return v
     if isinstance(v, dict) and set(v) == {'type', 'function'} and v['type'] == 'function' and isinstance(v['function'], dict) and set(v['function']) == {'name'}:
-        return {'type': 'function', 'function': {'name': _tool_name(v['function']['name'], 'tool_choice')}}
+        return {'type': 'function', 'function': {'name': _tool_name(v['function']['name'], 'tool_choice', allowed_tools)}}
     raise ValueError('bad tool_choice')
 def _bool(v):
     if not isinstance(v, bool): raise ValueError('not a bool')
@@ -142,7 +146,7 @@ def _ctk(v):
     if not isinstance(v, dict) or set(v) - {'enable_thinking'}: raise ValueError('only enable_thinking')
     return {k: _bool(x) for k, x in v.items()}
 def _effort(v):
-    if v not in ('low', 'medium', 'high', 'minimal'): raise ValueError('bad reasoning_effort')
+    if v not in ('off', 'low', 'medium', 'high', 'xhigh', 'minimal'): raise ValueError('bad reasoning_effort')
     return v
 def _stop(v):
     if isinstance(v, str) and len(v) <= 64: return v
@@ -154,9 +158,11 @@ FIELDS = {'model': _model, 'messages': _messages, 'tools': _tools, 'tool_choice'
           'presence_penalty': _num(-2, 2), 'frequency_penalty': _num(-2, 2), 'repetition_penalty': _num(0.5, 2),
           'stop': _stop, 'chat_template_kwargs': _ctk, 'reasoning_effort': _effort, 'parallel_tool_calls': _bool}
 
-def check_request(method, path, body):
+def check_request(method, path, body, tool_profile='pi'):
     """Returns (ok, cleaned_body_bytes_or_None, info). Rebuilds the body from the allowlist; never forwards raw guest JSON."""
-    info = {'method': method, 'path': path, 'dropped': [], 'denied': None}
+    if tool_profile not in TOOL_PROFILES: return False, None, {'method': method, 'path': path, 'dropped': [], 'denied': f'unknown tool_profile: {tool_profile}'}
+    allowed_tools = TOOL_PROFILES[tool_profile]
+    info = {'method': method, 'path': path, 'dropped': [], 'denied': None, 'tool_profile': tool_profile}
     if (method, path) not in ALLOWED_ROUTES: info['denied'] = f'route not allowed: {method} {path[:80]}'; return False, None, info
     if method == 'GET': return True, b'', info
     if len(body) > MAX_REQ: info['denied'] = f'body {len(body)} > {MAX_REQ}'; return False, None, info
@@ -168,7 +174,9 @@ def check_request(method, path, body):
     out = {}
     for k, v in req.items():
         if k not in FIELDS: info['dropped'].append(k); continue
-        try: out[k] = FIELDS[k](v)
+        try:
+            if k in ('messages', 'tools', 'tool_choice'): out[k] = FIELDS[k](v, allowed_tools)
+            else: out[k] = FIELDS[k](v)
         except ValueError as e: info['denied'] = f'{k}: {e}'; return False, None, info
     for need in ('model', 'messages'):
         if need not in out: info['denied'] = f'missing {need}'; return False, None, info
@@ -184,10 +192,11 @@ def check_request(method, path, body):
 class HostRelay(threading.Thread):
     """Accepts QEMU's virtio-serial socket and serves framed requests:  REQ <n>\\n<json {method,path,body}>
     Replies:  RSP <status> <content-type>\\n  then  CHUNK <n>\\n<bytes> ...  END\\n"""
-    def __init__(self, sock_path, backend_port, log):
+    def __init__(self, sock_path, backend_port, log, tool_profile='pi'):
         super().__init__(daemon=True)
+        if tool_profile not in TOOL_PROFILES: raise ValueError(f'unknown tool_profile: {tool_profile}')
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.srv.bind(str(sock_path)); self.srv.listen(1)
-        self.backend_port, self.log, self.stop_flag = backend_port, log, False
+        self.backend_port, self.log, self.stop_flag, self.tool_profile = backend_port, log, False, tool_profile
     def run(self):
         self.srv.settimeout(1.0)
         conn = None
@@ -227,7 +236,7 @@ class HostRelay(threading.Thread):
             env = json.loads(raw); method, path, body = env['method'], env['path'], env.get('body', '').encode()
         except Exception:
             self._reply(f, 400, 'application/json', b'{"error":"bad relay envelope"}'); return
-        ok, clean, info = check_request(method, path, body)
+        ok, clean, info = check_request(method, path, body, tool_profile=self.tool_profile)
         info['t'] = time.strftime('%H:%M:%S')
         if not ok:
             info['status'] = 403; self.log.append(info)

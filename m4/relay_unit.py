@@ -75,4 +75,17 @@ for name, b, want in nested:
 ok, clean, info = R.check_request('POST', '/v1/chat/completions', mut(lambda r: None))
 good = ok and json.loads(clean)['messages'] == golden['messages'] and json.loads(clean)['tools'] == golden['tools']
 ok_all &= good; print(('PASS ' if good else 'FAIL ') + 'golden request is forwarded unchanged after rebuilding')
+# --- reasoning_effort off/xhigh + scout tool_profile ---
+for eff in ('off', 'xhigh'):
+    ok, _, info = R.check_request('POST', '/v1/chat/completions', body(reasoning_effort=eff))
+    ok_all &= ok; print(('PASS ' if ok else 'FAIL ') + f'reasoning_effort={eff} allowed')
+scout_tools = [{'type': 'function', 'function': {'name': 'search', 'parameters': {'type': 'object', 'properties': {'q': {'type': 'string'}}}}},
+               {'type': 'function', 'function': {'name': 'note', 'parameters': {'type': 'object'}}}]
+ok_s, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=scout_tools), tool_profile='scout')
+ok_pi, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=scout_tools), tool_profile='pi')
+ok_sb, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=[{'type': 'function', 'function': {'name': 'bash', 'parameters': {'type': 'object'}}}]), tool_profile='scout')
+ok_badp, _, _ = R.check_request('POST', '/v1/chat/completions', body(), tool_profile='unknown')
+for label, good in [('scout profile allows search/note', ok_s), ('pi profile refuses scout search tool', not ok_pi),
+                    ('scout profile refuses bash exec tool', not ok_sb), ('unknown tool_profile refused', not ok_badp)]:
+    ok_all &= good; print(('PASS ' if good else 'FAIL ') + label)
 print('RELAY UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)
