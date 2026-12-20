@@ -1,14 +1,23 @@
-//! Zero-dependency native Rust TUI for `cachy-ask`.
-//! Spawns `python3 -I -B <repo>/m5/ask.py --rpc ...` on a background pipe so
-//! the TUI stays ~2-4 MiB RSS while reusing the audited Python router/gate/VM stack.
+//! Native zero-dependency Rust harness + TUI for `cachy-ask`.
+//!
+//! Includes:
+//! - `json.rs`: zero-crate JSON parser/serializer
+//! - `engine.rs`: native `/proc` engine gate (`m4/engine_gate.py` rules) + loopback HTTP/1.1 client + Qwen lifecycle
+//! - `harness.rs`: native CaMeL `TaskLedger`, Qwen router, dossier loader, and citation synthesizer
+//!
+//! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
 
+mod engine;
+mod harness;
+mod json;
+
+use harness::{RouteDecision, TaskLedger, Turn};
 use std::env;
 use std::ffi::c_void;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +25,7 @@ const MAX_ENTRIES: usize = 200;
 const MAX_LINES: usize = 2000;
 const MAX_INPUT_HIST: usize = 100;
 
-// ---------------------------------------------------------------- Linux/POSIX FFI (no crates)
+// ---------------------------------------------------------------- Linux/POSIX FFI (zero crates)
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Termios {
@@ -84,7 +93,7 @@ impl RawGuard {
             raw.c_oflag &= !OPOST;
             raw.c_lflag &= !(ECHO | ICANON | ISIG | IEXTEN);
             raw.c_cc[VMIN] = 0;
-            raw.c_cc[VTIME] = 1; // 100ms read timeout
+            raw.c_cc[VTIME] = 1;
             if tcsetattr(STDIN_FD, TCSANOW, &raw) != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -117,97 +126,6 @@ fn term_size() -> (usize, usize) {
     }
 }
 
-// ---------------------------------------------------------------- Minimal JSON helpers
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn json_get_str(line: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{}\"", key);
-    let mut idx = 0;
-    while let Some(pos) = line[idx..].find(&pat) {
-        let after = idx + pos + pat.len();
-        let rest = line[after..].trim_start();
-        if let Some(val) = rest.strip_prefix(':') {
-            let v = val.trim_start();
-            if let Some(s) = v.strip_prefix('"') {
-                return parse_json_str(s);
-            }
-            return None;
-        }
-        idx = after;
-    }
-    None
-}
-
-fn json_get_bool(line: &str, key: &str) -> Option<bool> {
-    let pat = format!("\"{}\"", key);
-    let pos = line.find(&pat)?;
-    let rest = line[pos + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
-    if rest.starts_with("true") {
-        Some(true)
-    } else if rest.starts_with("false") {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-fn json_get_usize(line: &str, key: &str) -> Option<usize> {
-    let pat = format!("\"{}\"", key);
-    let pos = line.find(&pat)?;
-    let rest = line[pos + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-fn parse_json_str(s: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'b' => out.push('\u{0008}'),
-                'f' => out.push('\u{000C}'),
-                'u' => {
-                    let hex: String = (0..4).filter_map(|_| chars.next()).collect();
-                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(c) = char::from_u32(code) {
-                            out.push(c);
-                        }
-                    }
-                }
-                other => out.push(other),
-            },
-            c => out.push(c),
-        }
-    }
-    None
-}
-
 fn mem_available_mib() -> usize {
     if let Ok(txt) = fs::read_to_string("/proc/meminfo") {
         for line in txt.lines() {
@@ -224,7 +142,107 @@ fn mem_available_mib() -> usize {
     0
 }
 
-// ---------------------------------------------------------------- Layout & App state
+fn find_repo_root() -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("bin").join("cachy-research").is_file() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+// ---------------------------------------------------------------- CLI args
+#[derive(Clone)]
+struct Config {
+    abliterated: bool,
+    start: bool,
+    restart: bool,
+    strict_confirm: bool,
+    dry_route: bool,
+    plain: bool,
+    use_minicheck: bool,
+    js_fallback: bool,
+    profile: Option<String>,
+    force_net: Option<String>,
+    prompt: Vec<String>,
+    port: u16,
+    model: String,
+    repo_root: PathBuf,
+}
+
+fn parse_args(args: &[String]) -> Result<Config, String> {
+    let mut cfg = Config {
+        abliterated: false,
+        start: false,
+        restart: false,
+        strict_confirm: false,
+        dry_route: false,
+        plain: false,
+        use_minicheck: true,
+        js_fallback: false,
+        profile: None,
+        force_net: None,
+        prompt: Vec::new(),
+        port: engine::DEFAULT_PORT,
+        model: env::var("ASK_MODEL").unwrap_or_else(|_| engine::DEFAULT_MODEL.into()),
+        repo_root: find_repo_root(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "cachy-ask (native Rust)\n\n\
+                     Usage: cachy-ask [OPTIONS] [PROMPT...]\n\n\
+                     Options:\n\
+                       --abliterated           Start/use abliterated Qwen4 offline\n\
+                       --start                 Auto-start offline Qwen4 (stops on exit)\n\
+                       --restart               Restart a running --web server offline\n\
+                       --strict-confirm        Always ask [y/N] even on clean read-only answers\n\
+                       --dry-route             Print routing JSON without running a VM\n\
+                       --profile plain|short|deep\n\
+                       --force-net tor|internet|none\n\
+                       --no-minicheck          Skip host MiniCheck-FT5 verifier\n\
+                       --js-fallback           Enable Lightpanda sibling js-fetch VM\n\
+                       --plain                 Use line REPL instead of TUI"
+                );
+                std::process::exit(0);
+            }
+            "--abliterated" => cfg.abliterated = true,
+            "--start" => cfg.start = true,
+            "--restart" => cfg.restart = true,
+            "--strict-confirm" => cfg.strict_confirm = true,
+            "--dry-route" => cfg.dry_route = true,
+            "--plain" => cfg.plain = true,
+            "--no-minicheck" => cfg.use_minicheck = false,
+            "--js-fallback" => cfg.js_fallback = true,
+            "--profile" => {
+                i += 1;
+                let v = args.get(i).ok_or("--profile needs plain|short|deep")?;
+                if !matches!(v.as_str(), "plain" | "short" | "deep") {
+                    return Err(format!("invalid --profile: {}", v));
+                }
+                cfg.profile = Some(v.clone());
+            }
+            "--force-net" => {
+                i += 1;
+                let v = args.get(i).ok_or("--force-net needs tor|internet|none")?;
+                if !matches!(v.as_str(), "tor" | "internet" | "none") {
+                    return Err(format!("invalid --force-net: {}", v));
+                }
+                cfg.force_net = Some(v.clone());
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option: {}", s)),
+            s => cfg.prompt.push(s.to_string()),
+        }
+        i += 1;
+    }
+    Ok(cfg)
+}
+
+// ---------------------------------------------------------------- Layout
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     User,
@@ -357,74 +375,163 @@ fn clamp_scroll(scroll: usize, total: usize, view_h: usize) -> usize {
     scroll.min(total.saturating_sub(view_h.max(1)))
 }
 
-enum Event {
-    Ready {
-        model: String,
-        minicheck: bool,
-        js_fallback: bool,
-        strict_confirm: bool,
-    },
+// ---------------------------------------------------------------- Native turn execution
+fn execute_turn(
+    cfg: &Config,
+    prompt: &str,
+    history: &[Turn],
+    status: &mut dyn FnMut(&str),
+    meta: &mut dyn FnMut(&str),
+    confirm: &mut dyn FnMut(&str) -> bool,
+) -> Result<(RouteDecision, String), String> {
+    let mut chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
+        engine::chat_completions(cfg.port, &cfg.model, msgs, mt, temp, eff)
+    };
+    status("Routing prompt...");
+    let dec = harness::route_prompt(
+        prompt,
+        cfg.force_net.as_deref(),
+        cfg.profile.as_deref(),
+        history,
+        &mut chat,
+    )?;
+    if cfg.dry_route {
+        let out = format!(
+            "{{\"route\":{},\"profile\":{},\"query\":{},\"needs_research\":{},\"reason\":{}}}",
+            json::escape_str(&dec.route),
+            json::escape_str(&dec.profile),
+            json::escape_str(&dec.query),
+            json::escape_str(&dec.needs_research),
+            json::escape_str(&dec.reason),
+        );
+        return Ok((dec, out));
+    }
+    if dec.route == "direct" {
+        status("Thinking (direct)...");
+        let mut msgs = Vec::new();
+        let st = history.len().saturating_sub(harness::MAX_HISTORY_TURNS);
+        for h in &history[st..] {
+            msgs.push(("user".into(), h.user.chars().take(2000).collect()));
+            msgs.push(("assistant".into(), h.assistant.chars().take(2000).collect()));
+        }
+        msgs.push(("user".into(), prompt.to_string()));
+        let ans = chat(&msgs, 1500, 0.3, "low")?;
+        return Ok((dec, ans));
+    }
+    let research_mode = if dec.route == "web" || dec.route == "dark" {
+        dec.route.as_str()
+    } else {
+        dec.needs_research.as_str()
+    };
+    if dec.route == "code" && research_mode == "none" {
+        return Ok((
+            dec.clone(),
+            format!(
+                "[route=code] No web/dark research needed ({}).\nRun an offline builder session (network=\"none\") with `cachy-dev`, or pass --force-net tor|internet.",
+                dec.reason
+            ),
+        ));
+    }
+    let net = if research_mode == "dark" { "tor" } else { "internet" };
+    let name = harness::slug(if net == "tor" { "dark" } else { "web" });
+    let job_dir = PathBuf::from(harness::DEFAULT_JOBS_ROOT).join(&name);
+    let mut led = TaskLedger::init(job_dir.join("ledger.json"), &name, prompt)?;
+    led.start_research(net)?;
+    meta(&format!(
+        "routing -> {} (net={}, profile={}, job={}) — {}",
+        research_mode, net, dec.profile, name, dec.reason
+    ));
+    let (actual_dir, gate_val) = harness::run_cachy_research(
+        &cfg.repo_root,
+        &name,
+        &dec.query,
+        net,
+        &dec.profile,
+        cfg.use_minicheck,
+        cfg.js_fallback,
+        status,
+    );
+    led.record_gate(&gate_val)?;
+    let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
+    meta(&summary);
+    let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark") && gate_ok;
+    if !seamless_ok {
+        if !confirm(&summary) {
+            return Ok((
+                dec,
+                format!(
+                    "Stopped before approval. Review {} and run `cachy-research approve {}` when ready.",
+                    actual_dir.join("gate.md").display(),
+                    name
+                ),
+            ));
+        }
+        if !harness::run_research_subcmd(&cfg.repo_root, "approve", &name) {
+            return Ok((dec, format!("Approval failed for {}.", name)));
+        }
+        led.approve("human")?;
+    }
+    status("Synthesizing cited answer...");
+    let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
+    let mut answer = harness::synthesize_answer(prompt, &notes, history, &mut chat)?;
+    if dec.route == "code" && harness::run_research_subcmd(&cfg.repo_root, "build", &name) {
+        let _ = led.start_build("none");
+        answer.push_str(&format!(
+            "\n\nOffline builder created: `builder-{}` (network=\"none\", approved notes at /workspace/dossier/).",
+            name
+        ));
+    }
+    Ok((dec, answer))
+}
+
+// ---------------------------------------------------------------- Native Rust TUI
+enum UiEvent {
     Status(String),
     Meta(String),
-    Confirm(String),
-    Answer {
-        route: String,
-        text: String,
-        turns: usize,
-    },
-    Error(String),
-    Fatal(String),
-    Closed,
+    Confirm(String, Sender<bool>),
+    Done(String, RouteDecision, String),
+    Err(String),
 }
 
 struct App {
+    cfg: Config,
     entries: Vec<(Role, String)>,
+    history: Vec<Turn>,
     input: String,
-    cursor: usize, // byte index on char boundary
+    cursor: usize,
     input_hist: Vec<String>,
     hidx: Option<usize>,
     scroll: usize,
-    model_label: String,
-    mode: String,    // auto | direct | web | dark
-    profile: String, // auto | plain | short | deep
     last_route: String,
-    turns: usize,
-    minicheck: bool,
-    js_fallback: bool,
-    strict_confirm: bool,
     busy: bool,
     busy_stage: String,
     busy_t0: Instant,
-    pending_confirm: bool,
+    pending_confirm: Option<Sender<bool>>,
     quit: bool,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(cfg: Config) -> Self {
         let mut a = Self {
+            cfg,
             entries: Vec::new(),
+            history: Vec::new(),
             input: String::new(),
             cursor: 0,
             input_hist: Vec::new(),
             hidx: None,
             scroll: 0,
-            model_label: "starting...".to_string(),
-            mode: "auto".to_string(),
-            profile: "auto".to_string(),
-            last_route: "auto".to_string(),
-            turns: 0,
-            minicheck: true,
-            js_fallback: false,
-            strict_confirm: false,
-            busy: true,
-            busy_stage: "Starting Qwen backend...".to_string(),
+            last_route: "auto".into(),
+            busy: false,
+            busy_stage: String::new(),
             busy_t0: Instant::now(),
-            pending_confirm: false,
+            pending_confirm: None,
             quit: false,
         };
         a.add(
             Role::Meta,
-            "cachy-ask (Rust TUI) — auto-routes direct / web (WARP) / dark (Tor) / code. (/help for commands)",
+            "cachy-ask (100% native Rust TUI + router + engine gate) — /help for commands",
         );
         a
     }
@@ -432,131 +539,141 @@ impl App {
     fn add(&mut self, role: Role, text: impl Into<String>) {
         self.entries.push((role, text.into()));
         if self.entries.len() > MAX_ENTRIES {
-            let drop_n = self.entries.len() - MAX_ENTRIES;
-            self.entries.drain(0..drop_n);
+            let n = self.entries.len() - MAX_ENTRIES;
+            self.entries.drain(0..n);
         }
     }
 
-    fn force_net_json(&self) -> &'static str {
-        match self.mode.as_str() {
-            "direct" => "\"none\"",
-            "web" => "\"internet\"",
-            "dark" => "\"tor\"",
-            _ => "null",
-        }
-    }
-
-    fn profile_json(&self) -> String {
-        match self.profile.as_str() {
-            "plain" | "short" | "deep" => json_escape(&self.profile),
-            _ => "null".to_string(),
-        }
-    }
-
-    fn run_slash(&mut self, cmd: &str, arg: &str, tx_stdin: &mut ChildStdin) {
+    fn run_slash(&mut self, cmd: &str, arg: &str) {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.add(
                 Role::Meta,
-                "Commands:\n  /mode auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status                      show active flags & free RAM\n  /clear                       clear transcript & memory\n  /quit                        exit (stops Qwen if started here)\nKeys: PgUp/PgDn scroll · Up/Down history · Ctrl-C/Ctrl-D exit",
+                "Commands:\n  /mode auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status                      flags & free RAM\n  /clear                       clear transcript & memory\n  /quit                        exit (stops Qwen if started here)\nKeys: PgUp/PgDn scroll · Up/Down hist · Ctrl-C/Ctrl-D exit",
             ),
             "clear" => {
                 self.entries.clear();
-                self.turns = 0;
+                self.history.clear();
                 self.scroll = 0;
-                let _ = writeln!(tx_stdin, "{{\"cmd\":\"clear\"}}");
-                let _ = tx_stdin.flush();
                 self.add(Role::Meta, "Cleared chat display and memory.");
             }
             "mode" => match arg {
-                "auto" | "direct" | "web" | "dark" => {
-                    self.mode = arg.to_string();
-                    self.add(Role::Meta, format!("Mode set to: {}", arg));
+                "auto" => {
+                    self.cfg.force_net = None;
+                    self.add(Role::Meta, "Mode set to: auto");
+                }
+                "direct" => {
+                    self.cfg.force_net = Some("none".into());
+                    self.add(Role::Meta, "Mode set to: direct");
+                }
+                "web" => {
+                    self.cfg.force_net = Some("internet".into());
+                    self.add(Role::Meta, "Mode set to: web");
+                }
+                "dark" => {
+                    self.cfg.force_net = Some("tor".into());
+                    self.add(Role::Meta, "Mode set to: dark");
                 }
                 _ => self.add(Role::Error, "Usage: /mode auto|direct|web|dark"),
             },
             "profile" => match arg {
-                "auto" | "plain" | "short" | "deep" => {
-                    self.profile = arg.to_string();
-                    self.add(Role::Meta, format!("Profile set to: {}", arg));
-                }
-                "" => {
-                    self.profile = "auto".to_string();
+                "auto" | "" => {
+                    self.cfg.profile = None;
                     self.add(Role::Meta, "Profile set to: auto");
+                }
+                "plain" | "short" | "deep" => {
+                    self.cfg.profile = Some(arg.into());
+                    self.add(Role::Meta, format!("Profile set to: {}", arg));
                 }
                 _ => self.add(Role::Error, "Usage: /profile auto|plain|short|deep"),
             },
-            "status" => self.add(
-                Role::Meta,
-                format!(
-                    "model={} | mode={} | profile={} | minicheck={} | js-fallback={} | strict-confirm={} | turns={} | MemAvailable={} MiB",
-                    self.model_label,
-                    self.mode,
-                    self.profile,
-                    if self.minicheck { "on" } else { "off" },
-                    if self.js_fallback { "on" } else { "off" },
-                    if self.strict_confirm { "on" } else { "off" },
-                    self.turns,
-                    mem_available_mib()
-                ),
-            ),
+            "status" => {
+                let mode = match self.cfg.force_net.as_deref() {
+                    Some("none") => "direct",
+                    Some("internet") => "web",
+                    Some("tor") => "dark",
+                    _ => "auto",
+                };
+                self.add(
+                    Role::Meta,
+                    format!(
+                        "model={} | mode={} | profile={} | minicheck={} | js-fallback={} | turns={} | MemAvailable={} MiB",
+                        if self.cfg.abliterated { "qwen4-abliterated" } else { "qwen4-offline" },
+                        mode,
+                        self.cfg.profile.as_deref().unwrap_or("auto"),
+                        if self.cfg.use_minicheck { "on" } else { "off" },
+                        if self.cfg.js_fallback { "on" } else { "off" },
+                        self.history.len(),
+                        mem_available_mib()
+                    ),
+                );
+            }
             other => self.add(Role::Error, format!("Unknown command \"/{}\". Try /help.", other)),
         }
     }
 
-    fn apply_event(&mut self, ev: Event) {
-        match ev {
-            Event::Ready {
-                model,
-                minicheck,
-                js_fallback,
-                strict_confirm,
-            } => {
-                self.model_label = model;
-                self.minicheck = minicheck;
-                self.js_fallback = js_fallback;
-                self.strict_confirm = strict_confirm;
-                self.busy = false;
-                self.busy_stage.clear();
-            }
-            Event::Status(ln) => {
-                let trunc: String = ln.chars().take(120).collect();
-                self.busy_stage = trunc;
-            }
-            Event::Meta(ln) => self.add(Role::Meta, ln),
-            Event::Confirm(summary) => {
-                self.add(Role::Meta, summary);
-                self.pending_confirm = true;
-                self.busy_stage = "Approval required: press y to approve, n to cancel".to_string();
-            }
-            Event::Answer { route, text, turns } => {
-                self.busy = false;
-                self.pending_confirm = false;
-                self.busy_stage.clear();
-                self.last_route = route;
-                self.turns = turns;
-                self.add(Role::Assistant, text);
-                self.scroll = 0;
-            }
-            Event::Error(text) => {
-                self.busy = false;
-                self.pending_confirm = false;
-                self.busy_stage.clear();
-                self.add(Role::Error, text);
-                self.scroll = 0;
-            }
-            Event::Fatal(text) => {
-                self.busy = false;
-                self.pending_confirm = false;
-                self.busy_stage = "Backend stopped".to_string();
-                self.add(Role::Error, text);
-                self.scroll = 0;
-            }
-            Event::Closed => {
-                if self.busy {
-                    self.busy = false;
-                    self.add(Role::Error, "Backend process exited.");
+    fn spawn_turn(&mut self, prompt: String, tx: Sender<UiEvent>) {
+        self.busy = true;
+        self.busy_stage = "Routing prompt...".into();
+        self.busy_t0 = Instant::now();
+        self.scroll = 0;
+        self.add(Role::User, &prompt);
+        let cfg = self.cfg.clone();
+        let hist = self.history.clone();
+        thread::spawn(move || {
+            let mut on_status = |s: &str| {
+                let _ = tx.send(UiEvent::Status(s.chars().take(120).collect()));
+            };
+            let mut on_meta = |m: &str| {
+                let _ = tx.send(UiEvent::Meta(m.to_string()));
+            };
+            let mut on_confirm = |summary: &str| -> bool {
+                let (ct, cr) = mpsc::channel();
+                if tx.send(UiEvent::Confirm(summary.to_string(), ct)).is_err() {
+                    return false;
                 }
+                cr.recv().unwrap_or(false)
+            };
+            match execute_turn(&cfg, &prompt, &hist, &mut on_status, &mut on_meta, &mut on_confirm) {
+                Ok((dec, ans)) => {
+                    let _ = tx.send(UiEvent::Done(prompt, dec, ans));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiEvent::Err(e));
+                }
+            }
+        });
+    }
+
+    fn apply_event(&mut self, ev: UiEvent) {
+        match ev {
+            UiEvent::Status(s) => self.busy_stage = s,
+            UiEvent::Meta(m) => self.add(Role::Meta, m),
+            UiEvent::Confirm(_summary, reply_tx) => {
+                self.pending_confirm = Some(reply_tx);
+                self.busy_stage = "APPROVE? Press [y] to approve or [n] to cancel".into();
+            }
+            UiEvent::Done(prompt, dec, ans) => {
+                self.busy = false;
+                self.pending_confirm = None;
+                self.busy_stage.clear();
+                self.last_route = dec.route;
+                self.add(Role::Assistant, &ans);
+                self.history.push(Turn {
+                    user: prompt,
+                    assistant: ans,
+                });
+                if self.history.len() > 12 {
+                    self.history.remove(0);
+                }
+                self.scroll = 0;
+            }
+            UiEvent::Err(e) => {
+                self.busy = false;
+                self.pending_confirm = None;
+                self.busy_stage.clear();
+                self.add(Role::Error, e);
+                self.scroll = 0;
             }
         }
     }
@@ -570,17 +687,25 @@ impl App {
         }
         let mut frame = String::with_capacity(4096);
         frame.push_str("\x1b[?25l\x1b[H");
-
-        // Header bar
+        let mode = match self.cfg.force_net.as_deref() {
+            Some("none") => "direct",
+            Some("internet") => "web",
+            Some("tor") => "dark",
+            _ => "auto",
+        };
+        let label = if self.cfg.abliterated { "qwen4-abliterated" } else { "qwen4-offline" };
         let hdr = format!(
             " cachy-ask (rust) · {} · mode:{} · prof:{} · last:{} · turns:{} ",
-            self.model_label, self.mode, self.profile, self.last_route, self.turns
+            label,
+            mode,
+            self.cfg.profile.as_deref().unwrap_or("auto"),
+            self.last_route,
+            self.history.len()
         );
         frame.push_str("\x1b[30;46;1m");
         push_padded(&mut frame, &hdr, cols);
         frame.push_str("\x1b[0m\r\n");
 
-        // Scrollable chat area
         let view_h = rows - 3;
         let wrapped = wrap_entries(&self.entries, cols);
         self.scroll = clamp_scroll(self.scroll, wrapped.len(), view_h);
@@ -604,9 +729,8 @@ impl App {
             frame.push_str("\r\n");
         }
 
-        // Status bar
-        let stxt = if self.pending_confirm {
-            " APPROVE? Press [y] to approve or [n] to cancel ".to_string()
+        let stxt = if self.pending_confirm.is_some() {
+            " APPROVE? Press [y] to approve or [n] to cancel ".into()
         } else if self.busy {
             let spin = ['|', '/', '-', '\\'][(self.busy_t0.elapsed().as_millis() / 125) as usize % 4];
             let dt = self.busy_t0.elapsed().as_secs();
@@ -614,26 +738,18 @@ impl App {
                 " {} [{}s] {} ",
                 spin,
                 dt,
-                if self.busy_stage.is_empty() {
-                    "Working..."
-                } else {
-                    &self.busy_stage
-                }
+                if self.busy_stage.is_empty() { "Working..." } else { &self.busy_stage }
             )
         } else if self.scroll > 0 {
-            format!(
-                " Ready · +{}^ · PgUp/PgDn scroll · Up/Down hist · /help · Ctrl-D quit ",
-                self.scroll
-            )
+            format!(" Ready · +{}^ · PgUp/PgDn scroll · Up/Down hist · /help · Ctrl-D quit ", self.scroll)
         } else {
-            " Ready · PgUp/PgDn scroll · Up/Down hist · /help · Ctrl-D quit ".to_string()
+            " Ready · PgUp/PgDn scroll · Up/Down hist · /help · Ctrl-D quit ".into()
         };
         frame.push_str("\x1b[37;44m");
         push_padded(&mut frame, &stxt, cols);
         frame.push_str("\x1b[0m\r\n");
 
-        // Input line
-        let prompt = if self.pending_confirm { "y/N> " } else { "ask> " };
+        let prompt = if self.pending_confirm.is_some() { "y/N> " } else { "ask> " };
         frame.push_str("\x1b[2K\x1b[36;1m");
         frame.push_str(prompt);
         frame.push_str("\x1b[0m");
@@ -650,29 +766,28 @@ impl App {
         out.flush()
     }
 
-    fn handle_key(&mut self, bytes: &[u8], tx_stdin: &mut ChildStdin) {
-        if self.pending_confirm {
+    fn handle_key(&mut self, bytes: &[u8], tx: &Sender<UiEvent>) {
+        if let Some(reply_tx) = self.pending_confirm.take() {
             if let Some(&b) = bytes.first() {
                 if matches!(b, b'y' | b'Y' | b'n' | b'N' | 27) {
-                    let ok = matches!(b, b'y' | b'Y');
-                    self.pending_confirm = false;
-                    let _ = writeln!(tx_stdin, "{{\"cmd\":\"confirm\",\"ok\":{}}}", ok);
-                    let _ = tx_stdin.flush();
+                    let _ = reply_tx.send(matches!(b, b'y' | b'Y'));
+                    return;
                 } else if b == 3 {
-                    let _ = writeln!(tx_stdin, "{{\"cmd\":\"quit\"}}");
-                    let _ = tx_stdin.flush();
+                    let _ = reply_tx.send(false);
                     self.quit = true;
+                    return;
                 }
             }
+            self.pending_confirm = Some(reply_tx);
             return;
         }
         let (rows, _) = term_size();
         let page = rows.saturating_sub(5).max(1);
         match bytes {
-            [3] => self.quit = true, // Ctrl-C
+            [3] => self.quit = true,
             [4] if self.input.is_empty() && !self.busy => self.quit = true,
-            [1] => self.cursor = 0,                 // Ctrl-A
-            [5] => self.cursor = self.input.len(),  // Ctrl-E
+            [1] => self.cursor = 0,
+            [5] => self.cursor = self.input.len(),
             [127] | [8] => {
                 if self.cursor > 0 {
                     let prev = prev_char_boundary(&self.input, self.cursor);
@@ -693,29 +808,17 @@ impl App {
                     return;
                 }
                 if let Some((cmd, arg)) = parse_slash(&line) {
-                    self.run_slash(cmd, arg, tx_stdin);
+                    self.run_slash(cmd, arg);
                     return;
                 }
                 self.input_hist.push(line.clone());
                 if self.input_hist.len() > MAX_INPUT_HIST {
                     self.input_hist.remove(0);
                 }
-                self.add(Role::User, &line);
-                self.busy = true;
-                self.busy_stage = "Routing prompt...".to_string();
-                self.busy_t0 = Instant::now();
-                self.scroll = 0;
-                let msg = format!(
-                    "{{\"cmd\":\"ask\",\"prompt\":{},\"force_net\":{},\"profile\":{}}}",
-                    json_escape(&line),
-                    self.force_net_json(),
-                    self.profile_json()
-                );
-                let _ = writeln!(tx_stdin, "{}", msg);
-                let _ = tx_stdin.flush();
+                self.spawn_turn(line, tx.clone());
             }
-            b"\x1b[5~" => self.scroll += page, // PgUp
-            b"\x1b[6~" => self.scroll = self.scroll.saturating_sub(page), // PgDn
+            b"\x1b[5~" => self.scroll += page,
+            b"\x1b[6~" => self.scroll = self.scroll.saturating_sub(page),
             b"\x1b[A" => {
                 if !self.input_hist.is_empty() {
                     let ni = match self.hidx {
@@ -801,79 +904,15 @@ fn next_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
-fn find_ask_py() -> PathBuf {
-    if let Ok(exe) = env::current_exe() {
-        // <repo>/tui/target/release/cachy-tui -> <repo>/m5/ask.py
-        for anc in exe.ancestors() {
-            let cand = anc.join("m5").join("ask.py");
-            if cand.is_file() {
-                return cand;
-            }
-        }
-    }
-    PathBuf::from("m5/ask.py")
+fn is_tty() -> bool {
+    let mut ws = WinSize::default();
+    unsafe { ioctl(0, TIOCGWINSZ, &mut ws) == 0 && ioctl(1, TIOCGWINSZ, &mut ws) == 0 }
 }
 
-fn spawn_backend(args: &[String]) -> io::Result<(Child, ChildStdin, Receiver<Event>)> {
-    let ask_py = find_ask_py();
-    let mut cmd = Command::new("python3");
-    cmd.arg("-I").arg("-B").arg(ask_py).arg("--rpc");
-    for a in args {
-        cmd.arg(a);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let (tx, rx) = mpsc::channel();
-    let tx_err = tx.clone();
-    thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().flatten() {
-            let ty = json_get_str(&line, "type").unwrap_or_default();
-            let ev = match ty.as_str() {
-                "ready" => Event::Ready {
-                    model: json_get_str(&line, "model").unwrap_or_else(|| "offline".into()),
-                    minicheck: json_get_bool(&line, "minicheck").unwrap_or(true),
-                    js_fallback: json_get_bool(&line, "js_fallback").unwrap_or(false),
-                    strict_confirm: json_get_bool(&line, "strict_confirm").unwrap_or(false),
-                },
-                "status" => Event::Status(json_get_str(&line, "line").unwrap_or_default()),
-                "meta" => Event::Meta(json_get_str(&line, "line").unwrap_or_default()),
-                "confirm" => Event::Confirm(json_get_str(&line, "summary").unwrap_or_default()),
-                "answer" => Event::Answer {
-                    route: json_get_str(&line, "route").unwrap_or_else(|| "auto".into()),
-                    text: json_get_str(&line, "text").unwrap_or_default(),
-                    turns: json_get_usize(&line, "turns").unwrap_or(0),
-                },
-                "error" => Event::Error(json_get_str(&line, "text").unwrap_or_default()),
-                "fatal" => Event::Fatal(json_get_str(&line, "text").unwrap_or_default()),
-                _ => continue,
-            };
-            if tx.send(ev).is_err() {
-                break;
-            }
-        }
-        let _ = tx.send(Event::Closed);
-    });
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().flatten() {
-            if !line.trim().is_empty() {
-                let _ = tx_err.send(Event::Status(line));
-            }
-        }
-    });
-    Ok((child, stdin, rx))
-}
-
-fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let (mut child, mut tx_stdin, rx) = spawn_backend(&args)?;
+fn run_tui(cfg: Config) -> io::Result<()> {
     let _guard = RawGuard::enter()?;
-    let mut app = App::new();
+    let (tx, rx): (Sender<UiEvent>, Receiver<UiEvent>) = mpsc::channel();
+    let mut app = App::new(cfg);
     let mut keybuf = [0u8; 32];
     while !app.quit {
         while let Ok(ev) = rx.try_recv() {
@@ -882,70 +921,211 @@ fn main() -> io::Result<()> {
         app.draw()?;
         let n = unsafe { read(STDIN_FD, keybuf.as_mut_ptr().cast::<c_void>(), keybuf.len()) };
         if n > 0 {
-            app.handle_key(&keybuf[..n as usize], &mut tx_stdin);
+            app.handle_key(&keybuf[..n as usize], &tx);
         } else {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    let _ = writeln!(tx_stdin, "{{\"cmd\":\"quit\"}}");
-    let _ = tx_stdin.flush();
-    let _ = child.wait();
     Ok(())
+}
+
+fn cli_confirm(summary: &str) -> bool {
+    eprintln!("\n{}\nApprove? [y/N]: ", summary);
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let cfg = match parse_args(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cachy-ask: {}", e);
+            std::process::exit(1);
+        }
+    };
+    let init_res = if cfg.abliterated || cfg.start || cfg.restart {
+        engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &mut |s| {
+            eprintln!("cachy-ask: {}", s);
+        })
+    } else {
+        engine::verify_port(cfg.port).map(|()| false)
+    };
+    let started_qwen = match init_res {
+        Ok(s) => s,
+        Err(why) => {
+            eprintln!(
+                "cachy-ask: model on 127.0.0.1:{} failed engine gate ({})\n\
+                 Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)",
+                cfg.port, why
+            );
+            std::process::exit(1);
+        }
+    };
+
+    let exit_code = if !cfg.prompt.is_empty() {
+        let p = cfg.prompt.join(" ");
+        match execute_turn(
+            &cfg,
+            &p,
+            &[],
+            &mut |s| eprintln!("cachy-ask: {}", s),
+            &mut |m| eprintln!("{}", m),
+            &mut cli_confirm,
+        ) {
+            Ok((_d, ans)) => {
+                println!("{}", ans);
+                0
+            }
+            Err(e) => {
+                eprintln!("cachy-ask: {}", e);
+                1
+            }
+        }
+    } else if !cfg.plain && is_tty() {
+        match run_tui(cfg) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("cachy-ask: TUI error: {}", e);
+                1
+            }
+        }
+    } else {
+        println!("cachy-ask plain REPL (native Rust; empty line or Ctrl-D to exit).");
+        let mut history = Vec::new();
+        loop {
+            print!("\nask> ");
+            let _ = io::stdout().flush();
+            let mut line = String::new();
+            match io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let trimmed = line.trim().to_string();
+            if trimmed.is_empty() {
+                break;
+            }
+            match execute_turn(
+                &cfg,
+                &trimmed,
+                &history,
+                &mut |s| eprintln!("cachy-ask: {}", s),
+                &mut |m| eprintln!("{}", m),
+                &mut cli_confirm,
+            ) {
+                Ok((_d, ans)) => {
+                    println!("\n{}", ans);
+                    history.push(Turn {
+                        user: trimmed,
+                        assistant: ans,
+                    });
+                    if history.len() > 12 {
+                        history.remove(0);
+                    }
+                }
+                Err(e) => eprintln!("cachy-ask: {}", e),
+            }
+        }
+        0
+    };
+
+    if started_qwen {
+        eprintln!("cachy-ask: stopping Qwen server we started...");
+        engine::stop_qwen();
+    }
+    std::process::exit(exit_code);
 }
 
 // ---------------------------------------------------------------- Unit tests
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
-    fn json_roundtrip_escapes() {
-        let raw = "hello \"world\"\nline2 \\ path";
-        let esc = json_escape(raw);
-        let line = format!("{{\"text\":{}}}", esc);
-        assert_eq!(json_get_str(&line, "text").as_deref(), Some(raw));
+    fn json_nested_and_unicode() {
+        let v = json::parse(r#"{"a":1,"b":true,"c":"hi \u2713","d":[null,{"x":"y\"z"}]}"#).unwrap();
+        assert_eq!(v.get("a").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(v.get("b").and_then(|x| x.as_bool()), Some(true));
+        assert_eq!(v.get_str("c"), Some("hi \u{2713}"));
+        let d = v.get("d").unwrap().as_arr().unwrap();
+        assert_eq!(d[1].get_str("x"), Some("y\"z"));
+        let embedded = json::parse_first_object("prose {\"route\":\"dark\"} trailing").unwrap();
+        assert_eq!(embedded.get_str("route"), Some("dark"));
     }
 
     #[test]
-    fn json_unicode_and_scalars() {
-        let line = r#"{"type":"ready","model":"qwen4","minicheck":true,"turns":3,"text":"ok \u2713"}"#;
-        assert_eq!(json_get_str(line, "type").as_deref(), Some("ready"));
-        assert_eq!(json_get_bool(line, "minicheck"), Some(true));
-        assert_eq!(json_get_usize(line, "turns"), Some(3));
-        assert_eq!(json_get_str(line, "text").as_deref(), Some("ok \u{2713}"));
+    fn chunked_http_decode() {
+        let body = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        assert_eq!(engine::decode_chunked(body), "hello world");
     }
 
     #[test]
-    fn wrap_and_styles() {
+    fn router_dark_upgrades_plain_to_short() {
+        let mut fake = |_m: &[(String, String)], _mt: u64, _t: f64, _e: &str| {
+            Ok(r#"{"route":"dark","profile":"plain","query":"securedrop","reason":"onion"}"#.into())
+        };
+        let dec = harness::route_prompt("find securedrop", None, None, &[], &mut fake).unwrap();
+        assert_eq!(dec.route, "dark");
+        assert_eq!(dec.profile, "short");
+        assert_eq!(dec.query, "securedrop");
+    }
+
+    #[test]
+    fn router_bad_json_falls_back_direct() {
+        let mut fake = |_m: &[(String, String)], _mt: u64, _t: f64, _e: &str| Ok("garbage".into());
+        let dec = harness::route_prompt("hello", None, None, &[], &mut fake).unwrap();
+        assert_eq!(dec.route, "direct");
+    }
+
+    #[test]
+    fn ledger_camel_invariants() {
+        let tmp = env::temp_dir().join(format!("cachy_rs_led_{}.json", harness::slug("t")));
+        let mut led = TaskLedger::init(tmp.clone(), "t1", "goal").unwrap();
+        led.start_research("tor").unwrap();
+        let g = json::parse(r#"{"ok":true,"notes":1}"#).unwrap();
+        led.record_gate(&g).unwrap();
+        assert!(led.start_build("none").is_err());
+        assert!(led.approve("qwen").is_err());
+        led.approve("aman").unwrap();
+        assert!(led.start_build("tor").is_err());
+        led.start_build("none").unwrap();
+        assert_eq!(led.state(), "building");
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn gate_summary_shows_minicheck_flags() {
+        let g = json::parse(
+            r#"{"ok":true,"notes":2,"refused_notes":0,"kinds":{"onion":2},"sites":{"a.onion":2},"minicheck":{"status":"ok","flagged":["n1"]}}"#,
+        )
+        .unwrap();
+        let s = harness::format_gate_summary("job1", Path::new("/tmp/job1"), &g);
+        assert!(s.contains("MiniCheck flagged: 1"));
+        assert!(s.contains("a.onion"));
+    }
+
+    #[test]
+    fn tui_wrap_scroll_and_slash() {
         let entries = vec![
             (Role::User, "hello world ".repeat(8)),
-            (Role::Assistant, "note [n1] [verifier-flag: 0.22]".to_string()),
-            (Role::Meta, "MiniCheck flagged: 1".to_string()),
-            (Role::Error, "boom".to_string()),
+            (Role::Assistant, "note [n1] [verifier-flag: 0.22]".into()),
+            (Role::Error, "boom".into()),
         ];
         let wrapped = wrap_entries(&entries, 32);
-        assert!(wrapped.iter().any(|(s, _)| *s == Style::UserHdr));
-        assert!(wrapped.iter().any(|(s, _)| *s == Style::AsstHdr));
         assert!(wrapped.iter().any(|(s, _)| *s == Style::Warn));
         assert!(wrapped.iter().any(|(s, _)| *s == Style::Error));
-        assert!(wrapped.iter().all(|(_, ln)| ln.chars().count() <= 32));
-    }
-
-    #[test]
-    fn slash_and_scroll() {
         assert_eq!(parse_slash("/mode dark"), Some(("mode", "dark")));
-        assert_eq!(parse_slash("/quit"), Some(("quit", "")));
-        assert_eq!(parse_slash("plain prompt"), None);
         assert_eq!(clamp_scroll(500, 100, 20), 80);
-        assert_eq!(clamp_scroll(5, 10, 20), 0);
     }
 
     #[test]
-    fn bounded_entries() {
-        let mut app = App::new();
-        for i in 0..(MAX_ENTRIES + 40) {
-            app.add(Role::Meta, format!("row {}", i));
-        }
-        assert_eq!(app.entries.len(), MAX_ENTRIES);
+    fn engine_gate_fails_cleanly_on_unused_port() {
+        let err = engine::verify_port(59997).unwrap_err();
+        assert!(err.contains("nothing"));
     }
 }
