@@ -361,25 +361,36 @@ class XferParser:
             return self.done.pop(rid) if rid in self.done else self.done[None]
 
 def write_exports(src_dir, files, out, force):
-    """Copy validated export files into the user's chosen directory without following symlinks."""
+    """Copy validated export files into the user's chosen directory via dir_fd traversal (no symlink TOCTOU)."""
     out = Path(out).absolute(); out.mkdir(parents=True, exist_ok=True)
     written, refused = [], []
-    for name in files:
-        parts = name.split('/'); cur = out; bad = False
-        for p in parts[:-1]:
-            cur = cur / p
-            if cur.is_symlink(): bad = True; break
-            try: cur.mkdir(exist_ok=True)
-            except (FileExistsError, NotADirectoryError, IsADirectoryError):
-                bad = True; break
-        dest = out / name
-        if bad or dest.is_symlink(): refused.append((name, 'destination path collision or symlink')); continue
-        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_TRUNC if force else os.O_EXCL)
-        try: fd = os.open(dest, flags, 0o644)
-        except FileExistsError: refused.append((name, 'exists (use --force)')); continue
-        except (IsADirectoryError, NotADirectoryError): refused.append((name, 'destination path collision')); continue
-        with os.fdopen(fd, 'wb') as w, open(Path(src_dir) / name, 'rb') as r: shutil.copyfileobj(r, w)
-        written.append(str(dest))
+    base_fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in files:
+            parts = name.split('/')
+            if any(pt in ('', '.', '..') for pt in parts):
+                refused.append((name, 'unsafe path segment')); continue
+            dfd = os.dup(base_fd); bad = False
+            try:
+                for p in parts[:-1]:
+                    try: os.mkdir(p, 0o755, dir_fd=dfd)
+                    except FileExistsError: pass
+                    try: ndfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+                    except OSError: bad = True; break
+                    os.close(dfd); dfd = ndfd
+                if bad:
+                    refused.append((name, 'destination path collision or symlink')); continue
+                leaf = parts[-1]
+                flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_TRUNC if force else os.O_EXCL)
+                try: fd = os.open(leaf, flags, 0o644, dir_fd=dfd)
+                except FileExistsError: refused.append((name, 'exists (use --force)')); continue
+                except (IsADirectoryError, NotADirectoryError, OSError): refused.append((name, 'destination path collision or symlink')); continue
+                with os.fdopen(fd, 'wb') as w, open(Path(src_dir) / name, 'rb') as r: shutil.copyfileobj(r, w)
+                written.append(str(out / name))
+            finally:
+                os.close(dfd)
+    finally:
+        os.close(base_fd)
     return written, refused
 
 # ---------------------------------------------------------------- supervisor (one detached process per running session)

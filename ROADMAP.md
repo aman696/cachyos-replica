@@ -18,7 +18,8 @@
 | Search+ | Improve the searcher as a whole: sources, reading, fact checks, both scouts, speed, privacy, tests, ease of use | Moved to its own private repo **deepscout** (submodule at `search/`); to-do and v2 plan in `search/docs/` |
 | NET | `network = "none" \| "internet"`: no NIC; host filter → Cloudflare WARP; public 80/443 only; fail closed (ADR 0011) | Done: 122 host checks; live VM test 14/14 (`scripts/test-net-vm.sh`); WARP drop fails closed (2026-12-19) |
 
-| Audit | Four audit rounds of both repos (2026-12-20): 11 findings fixed, lint added to CI | Done: host 13 suites / 772 checks, KVM 11/11 |
+| Audit | Four audit rounds of both repos + A-to-Z follow-up (2026-12-20): security/parity/perf fixes, lint + CI extended | Done: host 17 suites (incl. `rust-tui`, `jsfetch`, `harness`, `ask`), KVM 11/11 |
+| Unified Harness | `cachy-ask` native Rust TUI + router + `/proc` gate + `TaskLedger` + `m5/repair.py` Best-of-N + `MiniCheck-FT5` CPU verifier | Done (`tui/`, `m5/ask.py`, `m5/harness.py`, `m5/repair.py`, `search/verifier.py`) |
 
 ## Deferred (needs Aman)
 - 119K-token relay benchmark retry.

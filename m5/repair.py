@@ -6,8 +6,18 @@ Designed to run inside an offline builder VM or via an injected command runner o
 - Best-of-N patch selection ranked by (tests_passed, syntax_ok, -changed_lines).
 - Reflexion-style compact failure notes with repeated-error loop stop (never infinite retries).
 """
-import ast, difflib, json, subprocess as sp, tomllib
+import ast, difflib, json, os, subprocess as sp, tomllib
 from pathlib import Path
+
+
+def _atomic_write(p, text):
+    p = Path(p)
+    mode = p.stat().st_mode & 0o777 if p.exists() else 0o644
+    tmp = p.with_name(p.name + f'.tmp{os.getpid()}')
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text); f.flush(); os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, p)
 
 
 def read_window(path, start=1, lines=100):
@@ -67,7 +77,7 @@ def apply_edit(path, target, replacement, check_syntax=True):
         ok, err = syntax_check(p, content=after)
         if not ok:
             return {'ok': False, 'error': f'syntax check failed (rolled back): {err}', 'rolled_back': True}
-    p.write_text(after, 'utf-8')
+    _atomic_write(p, after)
     return {'ok': True, 'changed_lines': diff_lines(before, after), 'rolled_back': False}
 
 
@@ -89,7 +99,7 @@ def best_of_n_repair(path, candidates, test_fn, max_rounds=3):
                 label, target, replacement = cand
             else:
                 label, target, replacement = f'cand-{idx + 1}', cand[0], cand[1]
-            p.write_text(original, 'utf-8')
+            _atomic_write(p, original)
             ed = apply_edit(p, target, replacement, check_syntax=True)
             if not ed['ok']:
                 err = ed['error'][:200]
@@ -112,9 +122,9 @@ def best_of_n_repair(path, candidates, test_fn, max_rounds=3):
                     break
     finally:
         if winner is not None:
-            p.write_text(winner[1], 'utf-8')
+            _atomic_write(p, winner[1])
         else:
-            p.write_text(original, 'utf-8')
+            _atomic_write(p, original)
     return {
         'ok': winner is not None,
         'selected': winner[0] if winner is not None else None,

@@ -13,6 +13,7 @@ GENERATED_FILES = {
 }
 NEVER_EXACT = {
     'etc/sudoers', 'etc/crontab', 'etc/anacrontab', 'etc/ssh/sshd_config',
+    'etc/shadow-', 'etc/gshadow-', 'etc/passwd-', 'etc/group-',
 }
 NEVER_PREFIXES = (
     'etc/pacman.d/', 'etc/ufw/', 'etc/greetd/', 'etc/NetworkManager/',
@@ -139,9 +140,21 @@ def sanitize_file(path, content):
     if p == 'etc/makepkg.conf':
         keep_keys = ('CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'MAKEFLAGS', 'BUILDENV', 'OPTIONS')
         out = []
+        skip_cont = False
         for line in content.splitlines():
             s = line.strip()
+            if skip_cont:
+                if s.endswith('\\') or ('(' in line and ')' not in line):
+                    continue
+                skip_cont = False
+                continue
             if any(s.startswith(k + '=') for k in keep_keys):
+                # Reject shell metacharacters/command substitution and multiline arrays.
+                if any(tok in line for tok in (';', '$(', '`', '&&', '||', '|', '>', '<')):
+                    continue
+                if s.endswith('\\') or ('(' in s and ')' not in s):
+                    skip_cont = True
+                    continue
                 out.append(line)
         return '\n'.join(out) + ('\n' if out else '')
     return content
