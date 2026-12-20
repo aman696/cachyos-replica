@@ -63,3 +63,5 @@ a.out
 *.swp
 *~
 .DS_Store
+
+tui/target/

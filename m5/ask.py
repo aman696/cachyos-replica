@@ -327,6 +327,94 @@ def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
     return {'decision': dec, 'answer': answer, 'job': name, 'approved': True, 'gate': gate_res}
 
 
+def _run_rpc(a, seamless):
+    """Line-delimited JSON RPC backend for the native Rust TUI (stdin commands -> stdout events)."""
+    def emit(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + '\n')
+        sys.stdout.flush()
+
+    class _RpcStderr:
+        def __init__(self):
+            self._buf = ''
+        def write(self, s):
+            self._buf += str(s)
+            while '\n' in self._buf:
+                ln, self._buf = self._buf.split('\n', 1)
+                ln = ln.strip()
+                if ln:
+                    emit({'type': 'status', 'line': ln})
+                    if ln.startswith(('--- Gate', 'Notes kept:', 'Top sites:', 'Full review:', 'cachy-ask: routing')):
+                        emit({'type': 'meta', 'line': ln})
+            return len(s)
+        def flush(self):
+            pass
+
+    label = 'qwen4-abliterated' if a.abliterated else 'qwen4-offline'
+    emit({'type': 'ready', 'model': label, 'minicheck': not a.no_minicheck,
+          'js_fallback': bool(a.js_fallback), 'strict_confirm': bool(a.strict_confirm)})
+    history = []
+    old_err = sys.stderr
+
+    def confirm_cb(summary, _gate_res):
+        emit({'type': 'confirm', 'summary': summary})
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                return False
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if msg.get('cmd') == 'confirm':
+                return bool(msg.get('ok'))
+            if msg.get('cmd') == 'quit':
+                return False
+
+    while True:
+        raw = sys.stdin.readline()
+        if not raw:
+            break
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        cmd = msg.get('cmd')
+        if cmd == 'quit':
+            break
+        if cmd == 'clear':
+            history.clear()
+            emit({'type': 'meta', 'line': 'Cleared chat memory.'})
+            continue
+        if cmd != 'ask':
+            continue
+        prompt = str(msg.get('prompt') or '').strip()
+        if not prompt:
+            continue
+        sys.stderr = _RpcStderr()
+        try:
+            res = handle_prompt(
+                prompt,
+                confirm_fn=confirm_cb,
+                dry_route=a.dry_route,
+                force_net=msg.get('force_net', a.force_net),
+                profile_override=msg.get('profile', a.profile),
+                use_minicheck=not a.no_minicheck,
+                js_fallback=a.js_fallback,
+                history=history,
+                seamless_read=seamless,
+            )
+            ans = str(res.get('answer') or '')
+            route = (res.get('decision') or {}).get('route', 'auto')
+            history.append({'user': prompt, 'assistant': ans})
+            if len(history) > 12:
+                history = history[-12:]
+            emit({'type': 'answer', 'route': route, 'text': ans, 'turns': len(history)})
+        except Exception as e:
+            emit({'type': 'error', 'text': f'{type(e).__name__}: {e}'})
+        finally:
+            sys.stderr = old_err
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='cachy-ask', description='Unified seamless harness for Qwen4 + cachyos-replica + deepscout')
     p.add_argument('prompt', nargs='*', help='Question or task (omit for continuous interactive chat)')
@@ -339,8 +427,8 @@ def main(argv=None):
     p.add_argument('--force-net', choices=('tor', 'internet', 'none'), default=None, help='Force route (skip router)')
     p.add_argument('--no-minicheck', action='store_true', help='Skip host MiniCheck-FT5 verification')
     p.add_argument('--js-fallback', action='store_true', help='Enable Lightpanda sibling js-fetch fallback')
-    p.add_argument('--plain', action='store_true', help='Use plain line REPL instead of the curses TUI')
-    p.add_argument('--tui', action='store_true', help='Force curses TUI (default on interactive TTY with no prompt)')
+    p.add_argument('--plain', action='store_true', help='Use plain line REPL')
+    p.add_argument('--rpc', action='store_true', help='Run JSON-lines RPC backend for the native Rust TUI')
     a = p.parse_args(argv)
     started_qwen = False
     try:
@@ -349,29 +437,22 @@ def main(argv=None):
         else:
             ok_eng, why_eng = check_engine(8095)
             if not ok_eng:
-                print(f'cachy-ask: model on 127.0.0.1:8095 failed engine gate ({why_eng})\n'
-                      'Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)', file=sys.stderr)
+                msg = (f'cachy-ask: model on 127.0.0.1:8095 failed engine gate ({why_eng})\n'
+                       'Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)')
+                if a.rpc:
+                    print(json.dumps({'type': 'fatal', 'text': msg}), flush=True)
+                else:
+                    print(msg, file=sys.stderr)
                 return 1
         seamless = not a.strict_confirm
+        if a.rpc:
+            _run_rpc(a, seamless)
+            return 0
         if a.prompt:
             res = handle_prompt(' '.join(a.prompt), dry_route=a.dry_route, force_net=a.force_net,
                                 profile_override=a.profile, use_minicheck=not a.no_minicheck,
                                 js_fallback=a.js_fallback, seamless_read=seamless)
             print(res['answer'])
-            return 0
-        use_tui = (a.tui or (not a.plain and sys.stdin.isatty() and sys.stdout.isatty()))
-        if use_tui:
-            import ask_tui as TUI
-            label = 'qwen4-abliterated' if a.abliterated else 'qwen4-offline'
-            TUI.AskTUI(
-                handle_prompt,
-                model_label=label,
-                use_minicheck=not a.no_minicheck,
-                js_fallback=a.js_fallback,
-                profile_override=a.profile,
-                force_net=a.force_net,
-                strict_confirm=a.strict_confirm,
-            ).run()
             return 0
         history = []
         print('cachy-ask interactive harness (auto-routes direct / web / dark / code; empty line or Ctrl-D to exit).')

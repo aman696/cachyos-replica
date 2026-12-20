@@ -1,4 +1,22 @@
 #!/usr/bin/bash
-# Unified single-prompt harness: Qwen decides direct / web / dark (Tor) / code -> gate + MiniCheck -> [y/N] -> cited answer.
+# Unified single-prompt harness: native Rust TUI (interactive) or Python CLI (one-shot / --plain / --dry-route).
 here=$(dirname "$(readlink -f "$0")")
+tui="$here/../tui/target/release/cachy-tui"
+use_cli=0
+skip=0
+for arg in "$@"; do
+  if [ "$skip" = 1 ]; then
+    skip=0
+    continue
+  fi
+  case "$arg" in
+    --profile|--force-net) skip=1 ;;
+    --plain|--dry-route|-h|--help|--rpc) use_cli=1 ;;
+    -*) ;;
+    *) use_cli=1 ;;
+  esac
+done
+if [ "$use_cli" = 0 ] && [ -t 0 ] && [ -t 1 ] && [ -x "$tui" ]; then
+  exec "$tui" "$@"
+fi
 exec python3 -I -B "$here/../m5/ask.py" "$@"
