@@ -9,7 +9,7 @@ fail=0
 for t in ruff shellcheck; do command -v "$t" >/dev/null || { echo "lint: $t not found"; exit 2; }; done
 ruff check --select F,E9 --exclude m6/workloads m4 m5 m6 net scripts || fail=1
 mapfile -t sh < <(git ls-files 'm5/*.sh' 'm6/*.sh' 'net/*.sh' 'scripts/*.sh' 'bin/*' | grep -v '^m6/workloads/' |
-                  while read -r f; do head -c 64 "$f" | grep -qE '^#!.*(ba)?sh' && echo "$f"; done)
+                  while read -r f; do [[ $(head -c 64 "$f") =~ ^#!.*(ba)?sh ]] && echo "$f"; done)
 shellcheck -S warning "${sh[@]}" || fail=1
 [ "$fail" = 0 ] && echo "LINT: PASS (ruff + shellcheck on ${#sh[@]} shell file(s))" || echo "LINT: FAIL"
 exit "$fail"

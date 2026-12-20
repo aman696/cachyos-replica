@@ -6,7 +6,7 @@ The agent gets **root inside the guest** and nothing outside it: no personal fil
 
 **Deep search** (`cachy-research`): a scout VM with no execution power researches the web and onion sites, a host gate checks every note (word-for-word quotes), and a builder VM with no network gets only the approved notes. The engine is the private [deepscout](https://github.com/aman696/deepscout) repo, a submodule at `search/`.
 
-Status (2026-12-19): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy-dev`) adds network modes, services, deep search and M6.1–M6.3; M6.4 and M6.5 (target 1.1.0) are not started. Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
+Status (2026-12-20): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy-dev`) adds network modes, services, deep search and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 13 suites, 772 checks; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## What it does
 
@@ -15,10 +15,10 @@ Status (2026-12-19): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen
 | Guest | Host kernel booted directly by QEMU/KVM (q35, `-nic none`, `-nodefaults`, seccomp), static C init, read-only ext4 base built from pacman-verified files, tmpfs or disk overlay |
 | Data in | Explicit import only. Credential-like paths (`.ssh`, `.env`, `auth.json`, …) are refused |
 | Data out | Framed, hashed, size-capped export over virtio-serial. The host never mounts a guest filesystem |
-| Model | Optional relay: guest `127.0.0.1:8095` → virtio-serial → host relay with allowlist, schema checks and a fail-closed engine MCP gate |
+| Model | Optional relay: guest `127.0.0.1:8095` → virtio-serial → host relay with allowlist, schema checks and a fail-closed engine MCP gate (Strata `--offline`; opt-in loopback-only `llama-server` with `CACHY_ALLOW_LLAMA_SERVER=1`) |
 | Launcher | `cachy` CLI: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy |
-| Dev launcher | `cachy-dev` (1.1.0-dev): same commands plus `network = "none" \| "internet" \| "tor"` and `services = [...]` |
-| Search | `cachy-research run / approve / build`, `cachy-research searxng start\|stop\|status` |
+| Dev launcher | `cachy-dev` (1.1.0-dev): same commands plus `network = "none" \| "internet" \| "tor"`, `services = [...]`, `layers = [...]` and `gc-layers` |
+| Search | `cachy-research run / show / approve / build / prune`, `cachy-research searxng start\|stop\|status` |
 | Help | `cachy-help [vm\|qwen\|net\|search\|test\|files]`: cheat sheet of every command |
 
 ## Quick start
@@ -36,7 +36,8 @@ bin/cachy stop c-dev
 
 ```bash
 make test        # host-only unit tests (no KVM, no images, no credentials) — also run in CI
-make test-kvm    # local KVM regression suite (needs images on /mnt/shared and trust records)
+make test-kvm    # local KVM regression suite (needs images on /mnt/shared, trust records and AC power)
+make lint        # ruff (pyflakes) + shellcheck on the live code — also run in CI
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -50,7 +51,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `m3/` | Offline dev guest, base image builder, zlib build (`m3/zlib`) |
 | `m4/` | Pi in the guest, model relay, engine MCP gate, benchmarks |
 | `m5/` | `cachy` launcher (development copy of 1.0.0) |
-| `m6/` | Selective environment replication (M6.1–M6.3 done) |
+| `m6/` | Selective environment replication (M6.1–M6.5 done) |
 | `net/` | Network filter (WARP / Tor), guest proxy, service channel |
 | `bin/`, `scripts/` | Launchers (`cachy`, `cachy-dev`, `cachy-research`, `cachy-help`); test runners |
 | `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
@@ -69,7 +70,7 @@ Threat model and reporting: [SECURITY.md](SECURITY.md). Notes for AI coding sess
 
 Hosted privately on GitHub: `https://github.com/aman696/cachyos-replica` (visibility **private**, confirmed 2026-12-16 with `gh repo view`). Do not make it public or add a license without the owner's decision.
 
-CI: GitHub Actions `host-tests` runs `make test` on every push (no secrets, KVM or images). On the 2-core runner the cachy unit suites run under a 4-CPU fixture. The search tests are skipped there (CI cannot read the private deepscout submodule without a token); deepscout runs them in its own CI. Locally `make test` runs all 12 suites.
+CI: GitHub Actions `host-tests` runs `make test` and `make lint` on every push (no secrets, KVM or images). On the 2-core runner the cachy unit suites run under a 4-CPU fixture. The search tests are skipped there (CI cannot read the private deepscout submodule without a token); deepscout runs them in its own CI. Locally `make test` runs all 13 suites.
 
 ## License
 

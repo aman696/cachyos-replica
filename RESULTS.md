@@ -327,3 +327,14 @@ Usage: m5/USAGE.md. The 119K relay retry is deferred; all safety limits unchange
 - Extras inside the scout VM: wheels unpack in 0.6 s; reranker loads in 0.2 s and ranks 53 results in 0.84 s;
   trafilatura used only when it keeps >= 30% of a page. bge-m3 (561 MB) not imported (64 MiB per-file cap kept).
 - Search tests: 134 checks. make test: 12 suites PASS.
+
+# Audit 2026-12-20 — four rounds, both repos
+
+- 11 findings, all fixed with tests: gate.md injection from run.json, quote re-check skippable by omitting snapshots,
+  llama-server gate missing tool/agent/MCP/static-file flags, relay thread killed by a non-string path, stale-PID kill
+  in `stop --force`, export name collisions, layer GC deleting a shared image, CI failure on the 2-core runner, and
+  smaller ones (job-name checks, `--model` quoting, unchecked `cd`).
+- New: `cachy-dev gc-layers` (dry run by default, fails closed), `make lint` (ruff + shellcheck) in both CIs.
+- Host tests: 13 suites, 772 checks PASS (deepscout: 171 search + 32 upgrade checks). KVM regression on AC: 11/11
+  groups PASS after the merge (`m5-e2e`, `m2.1`, `probe`, `m3.1`, `m3.2-zlib`, `m4.3-mock`, relay/gate units, gate abort).
+- No secrets in either repo or its history; all commits use the noreply identity.

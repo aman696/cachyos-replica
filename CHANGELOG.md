@@ -15,6 +15,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 - Guest `init.c` + `m5/cachy.py` `layer-1..layer-8` SHA-256 verification and read-only overlayfs stacking; `GatedRelay._serve(rid=None)` fix for multiplexed relay.
 - Opt-in loopback-only `--no-webui` `llama-server` gate (`CACHY_ALLOW_LLAMA_SERVER=1`) in `m4/engine_gate.py` & `EXTRA_MODELS` in `m4/relay.py` for local `MiroThinker-v1.5-30B` benchmarking (default stays strict Strata `--offline`).
 - Live verification (2026-12-20): `lp-1.0.10` sibling `js-fetch` VM isolation/render/DoS PASS; `live-hyb-20` (19 notes, 4 onion), `live-agt-21` (12 notes, 1 onion, 18/18 valid JSON), `live-deep-20` (196 notes, 66 onion, 43 sites, 0 refused, 623 KB `snapshots.jsonl`, 32 mirrors skipped, 3 Wayback rescues), `builder-live-hyb-20` (`approve → build → no-network Pi`, 4.94 s boot).
+- `cachy-dev gc-layers [--budget 30G] [--yes]`: deletes least-recently-used layer images that no session uses. It reads every `session.json` in the cachy and cachy-research homes (half-created sessions included) and refuses to run if one cannot be read. Dry run unless `--yes`.
+- `make lint` / `scripts/lint.sh` (ruff pyflakes + shellcheck warnings) and a CI lint step; deepscout got the same (`./lint.sh`).
 - Git repository, `.gitignore`, project documentation (`README`, `ROADMAP`, `CONTRIBUTING`, `SECURITY`, `AGENTS`, `docs/`).
 - `m3/make-fixture.sh`: rebuilds the nested fixture repository reproducibly (hash pinned in `m3/PIN`).
 - `make test` (host-only) and `make test-kvm` (local KVM regression); CI workflow for host-only tests.
@@ -71,6 +73,15 @@ Released versions are never edited after tagging; corrections go in a later entr
 - Audit 2026-12-19: gate makes reports inert (no remote images/links); a killed research run still stops and removes
   its scout VM (SIGTERM/SIGHUP); the gate applies the stop-list itself; clear-web http over Tor is tried as https
   first and https -> http redirects are refused.
+- Audit 2026-12-20 (four rounds, all verified by tests):
+  - deepscout gate: run.json fields could put live links/images into gate.md and escape codes into `cachy-research show`; now escaped, control/C1/bidi characters stripped, bare URLs and `www.` broken up. The gate now requires `dossier.jsonl`, `run.json` and `snapshots.jsonl` (a VM could skip the quote re-check by leaving snapshots out). Right-to-left marks (U+200E/U+200F) stay allowed in notes.
+  - llama-server gate: also refuses `--tools`, `--agent`, `--mcp-servers-*`, `--webui-mcp-proxy`, `--media-path`, `--path` and the matching `LLAMA_ARG_*` variables; requires `--no-webui` and `--no-webui-mcp-proxy`.
+  - Relay: a non-string method/path from the guest no longer kills the relay thread.
+  - `cachy stop --force` kills only a QEMU whose `-append` has exactly `cachy.name=NAME` (no stale-PID kills).
+  - Export: name collisions (`a` and `a/b`) are refused instead of crashing.
+  - Layer GC: refs with the same packages share one image; GC deleted it while another ref still used it. Fixed; `referenced_refs=None` is refused.
+  - Guest agent: `RUN` replies an error instead of running in `/` when `/workspace` is missing.
+  - CI: `m6/tests/test_m64_m65.py` failed on the 2-core runner; `research.py` checks job names and quotes `--model`.
 
 ## [1.0.0] — 2026-12-16
 
