@@ -75,10 +75,11 @@ def atomic_write(p, data):
     os.replace(tmp, p)
 
 # ---------------------------------------------------------------- manifest
-MANIFEST_KEYS = {'name', 'base', 'disks', 'layers', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'serve', 'services', 'import', 'env', 'setup'}
+MANIFEST_KEYS = {'name', 'base', 'disks', 'layers', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'tool_profile', 'network', 'serve', 'services', 'import', 'env', 'setup'}
 LAYERS_TRUST = Path(os.environ.get('CACHY_LAYERS_TRUST', Path.home() / 'cachyos-replica' / 'trust' / 'layers.json'))
 LAYER_REF_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,23}@[0-9a-f]{16,64}')
 NETWORK_MODES = ('none', 'internet', 'tor')
+TOOL_PROFILE_MODES = ('pi', 'scout')
 MOZILLA_TRUST = Path('/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit')   # ca-certificates-mozilla
 
 def trusted():
@@ -126,7 +127,9 @@ def load_manifest(path, name_override=None):
     if not 64 * 2**20 <= ob <= 4 * 2**30: raise CachyError('manifest: os_overlay must be 64M..4G')
     out['model'] = m.get('model', False)
     if not isinstance(out['model'], bool): raise CachyError('manifest: model must be true or false')
-    if out['model'] and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
+    out['tool_profile'] = m.get('tool_profile', 'pi')
+    if out['tool_profile'] not in TOOL_PROFILE_MODES: raise CachyError('manifest: tool_profile must be "pi" or "scout"')
+    if out['model'] and out['tool_profile'] == 'pi' and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
     out['network'] = m.get('network', 'none')
     if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none", "internet" (Cloudflare WARP) or "tor"')
     out['serve'] = m.get('serve', 0)       # one guest port the host (and listed sessions) may reach, e.g. SearXNG 8888
@@ -472,7 +475,7 @@ class Supervisor:
         initrd, n_import = build_initramfs(self.sess, self.cfg, self.nonce, self.helper, self.run)
         relay = None
         if self.cfg['model'] and not self.helper:
-            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log); relay.start()
+            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log, tool_profile=self.cfg.get('tool_profile', 'pi')); relay.start()
         self.net = None
         if self.cfg.get('network', 'none') in ('internet', 'tor') and not self.helper:
             N = _load('netproxy', TOP / 'net' / 'netproxy.py')
@@ -634,8 +637,8 @@ def make_gated_relay():
     class GatedRelay(R.HostRelay):
         """Every forwarded request first re-checks the engine on the backend port: a Strata server with --offline and no MCP,
         or this repo's scripted mock server. Anything else gets 503 and nothing is forwarded."""
-        def __init__(self, sock, port, log, logf):
-            super().__init__(sock, port, log); self.logf = logf
+        def __init__(self, sock, port, log, logf, tool_profile='pi'):
+            super().__init__(sock, port, log, tool_profile=tool_profile); self.logf = logf
         def gate(self):
             pid = G.listener_pid(self.backend_port)
             if pid is not None:

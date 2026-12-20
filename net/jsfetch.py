@@ -86,16 +86,18 @@ def strip_hidden_html(raw_html):
     return ' '.join(s.split())
 
 
-def build_manifest(run_id, n, base, network):
+def build_manifest(run_id, n, base, network, disks=None):
     """Build hardened sibling js-fetch VM manifest (no model, no services, no nested KVM)."""
     if network not in ('tor', 'internet'):
         raise JSFetchError(f'invalid network mode: {network!r}')
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,12}', str(run_id)):
         raise JSFetchError('bad run_id')
     name = f'jsfetch-{run_id}-{int(n)}'[:24]
+    disk_line = f'disks = {json.dumps(list(disks))}\n' if disks else ''
     return (
         f'name = "{name}"\n'
         f'base = "{base}"\n'
+        f'{disk_line}'
         f'model = false\n'
         f'services = []\n'
         f'cpus = 1\n'
@@ -161,13 +163,14 @@ class JSFetchOrchestrator:
     """Enforces RAM guard, render cap, single concurrency, manifest hardening, and validation."""
 
     def __init__(self, run_id, network='tor', profile='short', base='base-jsfetch-mock',
-                 runner=None, mem_fn=mem_available_bytes):
+                 disks=None, runner=None, mem_fn=mem_available_bytes):
         if network not in ('tor', 'internet'):
             raise JSFetchError(f'invalid network mode: {network!r}')
         self.run_id = run_id
         self.network = network
         self.profile = profile
         self.base = base
+        self.disks = list(disks) if disks else None
         self.cap = PROFILE_CAPS.get(profile, 0)
         self.used = 0
         self.runner = runner
@@ -186,7 +189,7 @@ class JSFetchOrchestrator:
             if self.runner is None:
                 raise JSFetchError('js-fetch VM runner not configured (Phase 2 Lightpanda image required)')
             self.used += 1
-            manifest = build_manifest(self.run_id, self.used, self.base, self.network)
+            manifest = build_manifest(self.run_id, self.used, self.base, self.network, disks=self.disks)
             req = {'url': safe_url, 'timeout_s': 25, 'max_bytes': MAX_BYTES, 'wait_ms': 8000}
             if mock_html is not None:
                 req['_mock_html'] = mock_html
