@@ -342,12 +342,15 @@ def write_exports(src_dir, files, out, force):
         for p in parts[:-1]:
             cur = cur / p
             if cur.is_symlink(): bad = True; break
-            cur.mkdir(exist_ok=True)
+            try: cur.mkdir(exist_ok=True)
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                bad = True; break
         dest = out / name
-        if bad or dest.is_symlink(): refused.append((name, 'destination path has a symlink')); continue
+        if bad or dest.is_symlink(): refused.append((name, 'destination path collision or symlink')); continue
         flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_TRUNC if force else os.O_EXCL)
         try: fd = os.open(dest, flags, 0o644)
         except FileExistsError: refused.append((name, 'exists (use --force)')); continue
+        except (IsADirectoryError, NotADirectoryError): refused.append((name, 'destination path collision')); continue
         with os.fdopen(fd, 'wb') as w, open(Path(src_dir) / name, 'rb') as r: shutil.copyfileobj(r, w)
         written.append(str(dest))
     return written, refused
@@ -730,11 +733,15 @@ def cmd_stop(a):
         s = sess.state(); pid = s.get('qemu_pid')
         if pid:
             try:
-                cmd = Path(f'/proc/{pid}/cmdline').read_bytes().decode('utf-8', 'replace')
-                if 'qemu-system-x86_64' in cmd and f'cachy.name={a.name}' in cmd:
+                argv = Path(f'/proc/{pid}/cmdline').read_bytes().decode('utf-8', 'replace').split('\0')
+                if any(Path(x).name == 'qemu-system-x86_64' for x in argv if x) and f'cachy.name={a.name}' in argv:
                     os.killpg(pid, signal.SIGKILL)
+                else:
+                    print(f'{a.name}: stale or mismatched PID {pid}; refusing to kill unrelated process', file=sys.stderr)
+                    return
             except (OSError, ProcessLookupError):
-                pass
+                print(f'{a.name}: PID {pid} no longer exists', file=sys.stderr)
+                return
         wait_state(sess, ('stopped',), 30); print(f'{a.name} killed (history since the last checkpoint/stop is lost)'); return
     r = sess.request('stop', timeout=120)
     wait_state(sess, ('stopped',), 30)

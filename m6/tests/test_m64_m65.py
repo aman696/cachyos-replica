@@ -104,10 +104,10 @@ with tempfile.TemporaryDirectory() as td:
     C = _load('cachy', CACHY_PATH)
     base_name = next(k for k in C.trusted() if k.startswith('base-'))
     mf = td / 'm.toml'
-    mf.write_text(f'name = "layertest"\nbase = "{base_name}"\nlayers = ["{core_ref}"]\n')
+    mf.write_text(f'name = "layertest"\nbase = "{base_name}"\ncpus = 1\nlayers = ["{core_ref}"]\n')
     parsed = C.load_manifest(mf)
     bad_ref = False
-    mf.write_text(f'name = "layertest"\nbase = "{base_name}"\nlayers = ["bogus@{"0"*16}"]\n')
+    mf.write_text(f'name = "layertest"\nbase = "{base_name}"\ncpus = 1\nlayers = ["bogus@{"0"*16}"]\n')
     try:
         C.load_manifest(mf)
     except C.CachyError:

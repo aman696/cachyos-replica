@@ -71,6 +71,7 @@ llama_cases = [
     ('llama --path /', LLAMA + ['--path', '/'], {}, [('0100007F', 8095)], False),
     ('llama --host 0.0.0.0', [x if x != '127.0.0.1' else '0.0.0.0' for x in LLAMA], {}, [('00000000', 8095)], False),
     ('llama LLAMA_ARG_TOOLS env', list(LLAMA), {'LLAMA_ARG_TOOLS': 'all'}, [('0100007F', 8095)], False),
+    ('llama LLAMA_ARG_STATIC_PATH env', list(LLAMA), {'LLAMA_ARG_STATIC_PATH': '/etc'}, [('0100007F', 8095)], False),
 ]
 for name, argv, env, socks, want in llama_cases:
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:

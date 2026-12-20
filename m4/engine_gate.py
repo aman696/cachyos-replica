@@ -11,7 +11,7 @@ FORBIDDEN_LLAMA_ARGS = (
     '--webui', '--ui', '--webui-mcp-proxy', '--ui-mcp-proxy', '--ui-mcp-proxy-allow-private-urls',
     '--media-path', '--path', '--api-key-file', '--allow-remote', '--web',
 )
-FORBIDDEN_LLAMA_ENV = re.compile(r'^(LLAMA_ARG_(TOOLS|AGENT|MCP|UI_MCP_PROXY|UI_AGENT|ALLOW_UNAUTHENTICATED_TOOLS|MEDIA_PATH)|.*MCP.*)', re.I)
+FORBIDDEN_LLAMA_ENV = re.compile(r'^(LLAMA_ARG_(TOOLS|AGENT|MCP|UI_MCP_PROXY|UI_AGENT|ALLOW_UNAUTHENTICATED_TOOLS|MEDIA_PATH|STATIC_PATH)|.*MCP.*)', re.I)
 LOOPBACK = {'0100007F', '00000000000000000000000001000000'}   # 127.0.0.1, ::1 as in /proc/net/tcp{,6}
 
 def _children(proc):
