@@ -299,7 +299,7 @@ def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
     # Seamless read-only mode: if gate passed and this is pure chat synthesis (no code/VM execution), answer right away.
     # Always require explicit human confirmation if gate reported PROBLEMS, or before spawning any builder VM.
     auto_ok = bool(seamless_read and route in ('web', 'dark') and gate_res.get('ok'))
-    if auto_ok and confirm_fn is None:
+    if auto_ok:
         notes = load_dossier_notes(Path(actual_dir) / 'clean', gate_res)
         answer = synthesize_answer(prompt, notes, chat_fn=chat_fn, history=history)
         return {'decision': dec, 'answer': answer, 'job': name, 'approved': False, 'gate': gate_res, 'seamless': True}
@@ -339,6 +339,8 @@ def main(argv=None):
     p.add_argument('--force-net', choices=('tor', 'internet', 'none'), default=None, help='Force route (skip router)')
     p.add_argument('--no-minicheck', action='store_true', help='Skip host MiniCheck-FT5 verification')
     p.add_argument('--js-fallback', action='store_true', help='Enable Lightpanda sibling js-fetch fallback')
+    p.add_argument('--plain', action='store_true', help='Use plain line REPL instead of the curses TUI')
+    p.add_argument('--tui', action='store_true', help='Force curses TUI (default on interactive TTY with no prompt)')
     a = p.parse_args(argv)
     started_qwen = False
     try:
@@ -356,6 +358,20 @@ def main(argv=None):
                                 profile_override=a.profile, use_minicheck=not a.no_minicheck,
                                 js_fallback=a.js_fallback, seamless_read=seamless)
             print(res['answer'])
+            return 0
+        use_tui = (a.tui or (not a.plain and sys.stdin.isatty() and sys.stdout.isatty()))
+        if use_tui:
+            import ask_tui as TUI
+            label = 'qwen4-abliterated' if a.abliterated else 'qwen4-offline'
+            TUI.AskTUI(
+                handle_prompt,
+                model_label=label,
+                use_minicheck=not a.no_minicheck,
+                js_fallback=a.js_fallback,
+                profile_override=a.profile,
+                force_net=a.force_net,
+                strict_confirm=a.strict_confirm,
+            ).run()
             return 0
         history = []
         print('cachy-ask interactive harness (auto-routes direct / web / dark / code; empty line or Ctrl-D to exit).')

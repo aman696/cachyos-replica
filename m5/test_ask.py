@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory() as td:
         research_fn=lambda *a, **k: (0, job_dir, gate_res),
         approve_fn=lambda n: approved_calls.append(n) or True,
         confirm_fn=lambda summary, g: False,
+        seamless_read=False,
         jobs_root=td,
     )
     check('ask: declines stop before approval and never synthesize',
@@ -84,6 +85,7 @@ with tempfile.TemporaryDirectory() as td:
         research_fn=lambda *a, **k: (0, job_dir, gate_res),
         approve_fn=lambda n: approved_calls.append(n) or True,
         confirm_fn=lambda summary, g: 'MiniCheck flagged: 1' in summary,
+        seamless_read=False,
         jobs_root=td,
     )
     led = json.loads((td / r5['job'] / 'ledger.json').read_text())
