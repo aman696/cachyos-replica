@@ -119,4 +119,7 @@ check('history stored; unsafe names skipped', sorted(p.name for p in (hd / 'hist
 try: C.store_history(hd, {'s2.jsonl': b'not json\n'}); stored = True
 except ValueError: stored = False
 check('history that is not JSON lines is refused and the old copy kept', not stored and (hd / 'history' / 's1.jsonl').exists())
+check('qemu_matches_session matches exact -append token', C.qemu_matches_session(['/usr/bin/qemu-system-x86_64', '-append', 'console=ttyS0 cachy.name=web cachy.overlay=1g'], 'web'))
+check('qemu_matches_session rejects prefix web vs web-2', not C.qemu_matches_session(['/usr/bin/qemu-system-x86_64', '-append', 'console=ttyS0 cachy.name=web-2 cachy.overlay=1g'], 'web'))
+check('qemu_matches_session rejects non-qemu process', not C.qemu_matches_session(['/usr/bin/python3', '-append', 'cachy.name=web'], 'web'))
 print('CACHY UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)

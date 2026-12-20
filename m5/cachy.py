@@ -726,6 +726,16 @@ def cmd_start(a):
     else: print(f'{a.name} is already running')
     if a.attach: return shell(sess)
 
+def qemu_matches_session(argv, name):
+    """Return True iff argv is a qemu-system-x86_64 process whose -append contains the exact token cachy.name=<name>."""
+    if not any(Path(x).name == 'qemu-system-x86_64' for x in argv if x):
+        return False
+    want = f'cachy.name={name}'
+    for i, tok in enumerate(argv):
+        if tok == '-append' and i + 1 < len(argv):
+            return want in argv[i + 1].split()
+    return False
+
 def cmd_stop(a):
     sess = Session(a.name)
     if not sess.running(): print(f'{a.name} is not running'); return
@@ -734,7 +744,7 @@ def cmd_stop(a):
         if pid:
             try:
                 argv = Path(f'/proc/{pid}/cmdline').read_bytes().decode('utf-8', 'replace').split('\0')
-                if any(Path(x).name == 'qemu-system-x86_64' for x in argv if x) and f'cachy.name={a.name}' in argv:
+                if qemu_matches_session(argv, a.name):
                     os.killpg(pid, signal.SIGKILL)
                 else:
                     print(f'{a.name}: stale or mismatched PID {pid}; refusing to kill unrelated process', file=sys.stderr)
