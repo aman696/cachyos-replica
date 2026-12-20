@@ -88,4 +88,57 @@ ok_badp, _, _ = R.check_request('POST', '/v1/chat/completions', body(), tool_pro
 for label, good in [('scout profile allows search/note', ok_s), ('pi profile refuses scout search tool', not ok_pi),
                     ('scout profile refuses bash exec tool', not ok_sb), ('unknown tool_profile refused', not ok_badp)]:
     ok_all &= good; print(('PASS ' if good else 'FAIL ') + label)
+# --- multiplexed relay (HostRelay <-> relay_guest.Port) ---
+import http.server, os, socket, tempfile, threading, time
+rg_spec = importlib.util.spec_from_file_location('relay_guest', Path(__file__).resolve().parent / 'relay_guest.py')
+RG = importlib.util.module_from_spec(rg_spec); rg_spec.loader.exec_module(RG)
+order = []
+class MuxMock(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *a): pass
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        tag = d['messages'][0]['content']
+        if tag == 'slow': time.sleep(0.25)
+        order.append(tag)
+        out = json.dumps({'choices': [{'message': {'content': f'reply:{tag}'}}]}).encode()
+        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
+msrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), MuxMock)
+threading.Thread(target=msrv.serve_forever, daemon=True).start()
+with tempfile.TemporaryDirectory() as td:
+    sp = Path(td) / 'relay2.sock'
+    rlog = []
+    hr = R.HostRelay(sp, msrv.server_address[1], rlog); hr.start()
+    cs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); cs.connect(str(sp))
+    p = RG.Port.__new__(RG.Port)
+    p.fd = cs.fileno(); p.buf = b''; p.wlock = threading.Lock(); p.qlock = threading.Lock()
+    p.pending = {}; p.next_id = 0; p.dead = False
+    threading.Thread(target=p._reader, daemon=True).start()
+    res = {}
+    def call(tag):
+        env = json.dumps({'method': 'POST', 'path': '/v1/chat/completions', 'body': json.dumps({'model': M, 'messages': [{'role': 'user', 'content': tag}]})}).encode()
+        rid, q = p.request(env)
+        chunks = []
+        while True:
+            ev = q.get(timeout=5)
+            if ev[0] == 'CHUNK': chunks.append(ev[1])
+            elif ev[0] in ('END', 'ERR'): break
+        p.done(rid); res[tag] = json.loads(b''.join(chunks))['choices'][0]['message']['content']
+    t1 = threading.Thread(target=call, args=('slow',)); t1.start(); time.sleep(0.05)
+    t2 = threading.Thread(target=call, args=('fast',)); t2.start()
+    t1.join(5); t2.join(5)
+    good = (res == {'slow': 'reply:slow', 'fast': 'reply:fast'} and order == ['fast', 'slow'])
+    ok_all &= good; print(('PASS ' if good else 'FAIL ') + f'mux: fast overtakes slow ({order})')
+    # legacy single-request frame compatibility
+    cs2_sp = Path(td) / 'relay3.sock'
+    hr2 = R.HostRelay(cs2_sp, msrv.server_address[1], []); hr2.start()
+    ls = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); ls.connect(str(cs2_sp))
+    env = json.dumps({'method': 'POST', 'path': '/v1/chat/completions', 'body': json.dumps({'model': M, 'messages': [{'role': 'user', 'content': 'legacy'}]})}).encode()
+    ls.sendall(f'REQ {len(env)}\n'.encode() + env)
+    lf = ls.makefile('rb'); status_line = lf.readline(); chk = lf.readline(); payload = lf.read(int(chk.split()[1])); end_l = lf.readline()
+    good_leg = status_line.startswith(b'RSP 200 ') and end_l == b'END\n' and b'reply:legacy' in payload
+    ok_all &= good_leg; print(('PASS ' if good_leg else 'FAIL ') + 'mux: legacy REQ <len> framing stays compatible')
+    ls.close(); hr2.stop_flag = True; hr2.close()
+    cs.close(); hr.stop_flag = True; hr.close()
+msrv.shutdown()
 print('RELAY UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)

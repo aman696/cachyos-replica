@@ -190,13 +190,18 @@ def check_request(method, path, body, tool_profile='pi'):
     return True, json.dumps(out).encode(), info
 
 class HostRelay(threading.Thread):
-    """Accepts QEMU's virtio-serial socket and serves framed requests:  REQ <n>\\n<json {method,path,body}>
-    Replies:  RSP <status> <content-type>\\n  then  CHUNK <n>\\n<bytes> ...  END\\n"""
+    """Accepts QEMU's virtio-serial socket and serves framed requests:
+    Legacy (serial):       REQ <n>\\n<json>           -> RSP <status> <ctype>\\n [CHUNK <n>\\n<bytes>]* END\\n
+    Multiplexed (parallel): REQ <id> <n>\\n<json>     -> RSP <id> <status> <ctype>\\n [CHUNK <id> <n>\\n<bytes>]* END <id>\\n"""
+    MAX_CONCURRENT = 4
     def __init__(self, sock_path, backend_port, log, tool_profile='pi'):
         super().__init__(daemon=True)
         if tool_profile not in TOOL_PROFILES: raise ValueError(f'unknown tool_profile: {tool_profile}')
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.srv.bind(str(sock_path)); self.srv.listen(1)
         self.backend_port, self.log, self.stop_flag, self.tool_profile = backend_port, log, False, tool_profile
+        self._wlock = threading.Lock()
+        self._active_lock = threading.Lock()
+        self._active = set()
     def run(self):
         self.srv.settimeout(1.0)
         conn = None
@@ -206,18 +211,40 @@ class HostRelay(threading.Thread):
             except OSError: return
         if conn is None: return
         f = conn.makefile('rwb', buffering=0)
+        workers = []
         try:
             while not self.stop_flag:
                 line = f.readline(64)
                 if not line: break
+                mm = re.fullmatch(rb'REQ (\d{1,12}) (\d{1,8})\n', line)
+                if mm:
+                    rid, n = int(mm.group(1)), int(mm.group(2))
+                    if rid == 0 or n > MAX_REQ + 65536: self.log.append({'denied': 'bad mux frame'}); break
+                    raw = self._read_exact(f, n)
+                    with self._active_lock:
+                        dup_or_full = rid in self._active or len(self._active) >= self.MAX_CONCURRENT
+                        if not dup_or_full: self._active.add(rid)
+                    if dup_or_full:
+                        self.log.append({'denied': 'mux busy or duplicate id', 'rid': rid})
+                        self._reply(f, 429, 'application/json', b'{"error":{"message":"relay: too many concurrent requests"}}', rid=rid)
+                        continue
+                    t = threading.Thread(target=self._serve_mux, args=(f, rid, raw), daemon=True)
+                    t.start(); workers.append(t)
+                    workers = [w for w in workers if w.is_alive()]
+                    continue
                 m = re.fullmatch(rb'REQ (\d{1,8})\n', line)
                 if not m or int(m.group(1)) > MAX_REQ + 65536: self.log.append({'denied': 'bad frame'}); break
                 raw = self._read_exact(f, int(m.group(1)))
                 self._serve(f, raw)
         except (OSError, ValueError): pass
         finally:
+            for w in workers: w.join(timeout=2.0)
             try: conn.close()
             except OSError: pass
+    def _serve_mux(self, f, rid, raw):
+        try: self._serve(f, raw, rid=rid)
+        finally:
+            with self._active_lock: self._active.discard(rid)
     @staticmethod
     def _read_exact(f, n):
         buf = b''
@@ -226,29 +253,39 @@ class HostRelay(threading.Thread):
             if not c: raise ValueError('short read')
             buf += c
         return buf
-    def _reply(self, f, status, ctype, data):
-        f.write(f'RSP {status} {ctype}\n'.encode())
-        if data: f.write(f'CHUNK {len(data)}\n'.encode() + data)
-        f.write(b'END\n')
-    def _serve(self, f, raw):
+    def _send(self, f, data):
+        with self._wlock:
+            f.write(data)
+    def _reply(self, f, status, ctype, data, rid=None):
+        pfx = f'{rid} ' if rid is not None else ''
+        buf = f'RSP {pfx}{status} {ctype}\n'.encode()
+        if data: buf += f'CHUNK {pfx}{len(data)}\n'.encode() + data
+        buf += f'END {rid}\n'.encode() if rid is not None else b'END\n'
+        self._send(f, buf)
+    def _serve(self, f, raw, rid=None):
         t0 = time.monotonic()
+        pfx = f'{rid} ' if rid is not None else ''
+        end_line = f'END {rid}\n'.encode() if rid is not None else b'END\n'
         try:
             env = json.loads(raw); method, path, body = env['method'], env['path'], env.get('body', '').encode()
         except Exception:
-            self._reply(f, 400, 'application/json', b'{"error":"bad relay envelope"}'); return
+            self._reply(f, 400, 'application/json', b'{"error":"bad relay envelope"}', rid=rid); return
         ok, clean, info = check_request(method, path, body, tool_profile=self.tool_profile)
         info['t'] = time.strftime('%H:%M:%S')
+        if rid is not None: info['rid'] = rid
         if not ok:
             info['status'] = 403; self.log.append(info)
-            self._reply(f, 403, 'application/json', json.dumps({'error': {'message': 'relay: ' + info['denied']}}).encode()); return
+            self._reply(f, 403, 'application/json', json.dumps({'error': {'message': 'relay: ' + info['denied']}}).encode(), rid=rid); return
         conn = http.client.HTTPConnection('127.0.0.1', self.backend_port, timeout=MAX_SECONDS)
+        sent_header = False
         try:
             conn.request(method, path, body=clean if method == 'POST' else None,
                          headers={'Content-Type': 'application/json', 'Authorization': 'Bearer relay'} if method == 'POST' else {})
             resp = conn.getresponse()
             ctype = (resp.getheader('Content-Type') or 'application/octet-stream').split(';')[0].strip()
             if not re.fullmatch(r'[a-z]+/[a-z0-9.+-]+', ctype): ctype = 'application/octet-stream'
-            f.write(f'RSP {resp.status} {ctype}\n'.encode())
+            self._send(f, f'RSP {pfx}{resp.status} {ctype}\n'.encode())
+            sent_header = True
             total, first = 0, None
             while True:
                 if time.monotonic() - t0 > MAX_SECONDS: info['cut'] = 'time limit'; break
@@ -257,12 +294,14 @@ class HostRelay(threading.Thread):
                 if first is None: first = time.monotonic() - t0
                 total += len(c)
                 if total > MAX_RESP: info['cut'] = 'size limit'; break
-                f.write(f'CHUNK {len(c)}\n'.encode() + c)
-            f.write(b'END\n')
+                self._send(f, f'CHUNK {pfx}{len(c)}\n'.encode() + c)
+            self._send(f, end_line)
             info.update(status=resp.status, resp_bytes=total, first_byte_s=round(first, 3) if first else None)
         except Exception as e:
             info.update(status=502, error=type(e).__name__)
-            try: self._reply(f, 502, 'application/json', b'{"error":{"message":"relay: backend error"}}')
+            try:
+                if sent_header: self._send(f, end_line)
+                else: self._reply(f, 502, 'application/json', b'{"error":{"message":"relay: backend error"}}', rid=rid)
             except OSError: pass
         finally:
             conn.close(); info['seconds'] = round(time.monotonic() - t0, 3); self.log.append(info)

@@ -7,6 +7,11 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- Multiplexed relay (`m4/relay.py`, `m4/relay_guest.py`): request-ID framing (`REQ <id> <len>`) removes whole-request `PORT.lock` head-of-line blocking (`MAX_CONCURRENT=4`), keeping legacy `REQ <len>` compatibility. Tested in `m4/relay_unit.py`.
+- M6.4 configuration policy and secret scanner (`m6/policy.py`): 5-class `/etc` classification, declarative zero-host-string generators, `pacman.conf`/`makepkg.conf` sanitizers, and reject-not-redact secret scanner.
+- M6.5 content-addressed layers (`m6/layers.py`) and `layers =` manifest validation in `m5/cachy.py`: deterministic `layer_key()`, cross-layer file conflict check, reuse-vs-build planner, upgrade invalidation, and pinned-safe LRU garbage collection. Tested in `m6/tests/test_m64_m65.py`.
+- `js-fetch` Phase 1 host orchestrator (`net/jsfetch.py`, `net/test_jsfetch.py`): hardened sibling VM manifest builder (`model = false`, `services = []`), RAM/concurrency/render-cap guards, hidden-node prompt-injection stripping, and SHA-256 export validation (no downloads).
+- ADR 0013 (`docs/decisions/0013-scouts-and-gate.md`): scouts (`script`/`agent`/`hybrid`), harness-neutral `deepscout/engine/`, fail-closed clear-web Tor HTTPS, and host gate contract.
 - Git repository, `.gitignore`, project documentation (`README`, `ROADMAP`, `CONTRIBUTING`, `SECURITY`, `AGENTS`, `docs/`).
 - `m3/make-fixture.sh`: rebuilds the nested fixture repository reproducibly (hash pinned in `m3/PIN`).
 - `make test` (host-only) and `make test-kvm` (local KVM regression); CI workflow for host-only tests.

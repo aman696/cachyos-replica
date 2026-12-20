@@ -75,7 +75,9 @@ def atomic_write(p, data):
     os.replace(tmp, p)
 
 # ---------------------------------------------------------------- manifest
-MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'serve', 'services', 'import', 'env', 'setup'}
+MANIFEST_KEYS = {'name', 'base', 'disks', 'layers', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'network', 'serve', 'services', 'import', 'env', 'setup'}
+LAYERS_TRUST = Path(os.environ.get('CACHY_LAYERS_TRUST', Path.home() / 'cachyos-replica' / 'trust' / 'layers.json'))
+LAYER_REF_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,23}@[0-9a-f]{16,64}')
 NETWORK_MODES = ('none', 'internet', 'tor')
 MOZILLA_TRUST = Path('/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit')   # ca-certificates-mozilla
 
@@ -103,6 +105,14 @@ def load_manifest(path, name_override=None):
     out['disks'] = m.get('disks', [])
     if not isinstance(out['disks'], list) or len(out['disks']) > 4 or any(d not in t or d.startswith('base-') or len(d) > 17 for d in out['disks']):
         raise CachyError('manifest: disks must be a list of up to 4 trusted non-base images')
+    out['layers'] = m.get('layers', [])
+    if not isinstance(out['layers'], list) or len(out['layers']) > 8 or any(not isinstance(x, str) or not LAYER_REF_RE.fullmatch(x) for x in out['layers']):
+        raise CachyError('manifest: layers must be a list of up to 8 "<name>@<hex>" references')
+    if out['layers']:
+        lt = json.loads(LAYERS_TRUST.read_text()) if LAYERS_TRUST.is_file() else {}
+        missing = [x for x in out['layers'] if x not in lt]
+        if missing:
+            raise CachyError(f'manifest: untrusted layer(s): {missing}')
     ncpu = os.cpu_count() or 1
     out['cpus'] = m.get('cpus', 2)
     if not isinstance(out['cpus'], int) or isinstance(out['cpus'], bool) or not 1 <= out['cpus'] <= max(1, ncpu - 1):
