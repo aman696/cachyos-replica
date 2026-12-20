@@ -90,7 +90,7 @@ def socks(c):
     try:
         g = c.recv(3)
         if g == b'\x05\x01\x02':                                  # username/password (Tor isolation)
-            c.sendall(b'\x05\x02'); v = c.recv(2); u = c.recv(v[1]); pl = c.recv(1)[0]; pw = c.recv(pl)
+            c.sendall(b'\x05\x02'); v = c.recv(2); u = c.recv(v[1]); pl = c.recv(1)[0]; _pw = c.recv(pl)
             socks_auth.append(u.decode()); c.sendall(b'\x01\x00')
         else:
             assert g == b'\x05\x01\x00'; c.sendall(b'\x05\x00')

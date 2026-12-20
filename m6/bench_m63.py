@@ -7,7 +7,7 @@ Phases (every VM fresh, offline, 2 CPU / 2 GiB, frozen cachy 1.0):
   3  boots: cold (image evicted from the page cache) and warm start of every validated image and of the full image
 Safety: stops if not on AC, MemAvailable < 1.5 GiB or commit headroom < 2 GiB (checked before every VM).
 """
-import importlib.util, json, statistics, sys, time
+import importlib.util, json, sys, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 s = importlib.util.spec_from_file_location('reconstruct', HERE / 'reconstruct.py'); R = importlib.util.module_from_spec(s)

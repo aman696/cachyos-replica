@@ -91,7 +91,7 @@ while IFS=' ' read -r -u 4 id verb a1 a2 rest; do
     PING) reply "$id OK PONG" ;;
     RUN)  # a1 = base64 command, a2 = timeout seconds; runs in the background so control stays responsive
       ( cmd=$(printf %s "$a1" | base64 -d); t=${a2:-600}; [[ $t =~ ^[0-9]+$ ]] || t=600
-        echo 0 > /proc/self/oom_score_adj; out=$(mktemp); cd /workspace; timeout -k 5 "$t" bash -lc "$cmd" > "$out" 2>&1 < /dev/null; rc=$?
+        echo 0 > /proc/self/oom_score_adj; out=$(mktemp); cd /workspace || { reply "$id ERR no /workspace"; exit; }; timeout -k 5 "$t" bash -lc "$cmd" > "$out" 2>&1 < /dev/null; rc=$?
         reply "$id OK $rc $(tail -c 65536 "$out" | base64 -w0)"; rm -f "$out" ) & ;;
     EXPORT) python3 /cachy/xfer.py "$XFER" "$CACHY_SESSION" "$id" ws /workspace "$a1" && reply "$id OK sent" || reply "$id ERR export failed" ;;
     HISTORY) sync; python3 /cachy/xfer.py "$XFER" "$CACHY_SESSION" "$id" history /var/lib/cachy/history '*' && reply "$id OK sent" || reply "$id ERR history failed" ;;

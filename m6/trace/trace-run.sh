@@ -17,7 +17,7 @@ if [[ $mode != plain ]] && ! mountpoint -q $low; then
 fi
 run=$(mktemp -d /workspace/run/r.XXXXXX)
 cp -a "$proj"/. "$run"/
-cd "$run"
+cd "$run" || exit 1
 export BASH_ENV=$here/hooks.sh CACHY_MISSING_LOG=$out/missing-cmds.log
 : > "$out/missing-cmds.log"
 # Peak memory of this run (workload + tracer): a cgroup v2 group for the driver shell and its children.

@@ -111,29 +111,35 @@ class LayerStore:
         return [x['ref'] for x in planned]
 
     def gc(self, referenced_refs, budget_bytes=DEFAULT_BUDGET_BYTES, dry_run=False):
-        """LRU garbage collection: keep total size <= budget_bytes, NEVER deleting referenced layers."""
+        """LRU garbage collection: keep total size <= budget_bytes, NEVER deleting referenced layers.
+        Layer images are content-addressed, so several refs (names) can share one image file: an image is deleted
+        only when none of its refs is referenced, and its size counts once. referenced_refs must be given (an empty
+        list means nothing is in use); None is refused so a caller cannot forget to say what is in use."""
+        if referenced_refs is None:
+            raise ValueError('gc: referenced_refs is required (pass [] if no session uses any layer)')
         trust = self.load_trust()
-        pinned = set(referenced_refs or ())
-        entries = []
-        total = 0
+        pinned = set(referenced_refs)
+        by_key = {}
         for ref, rec in trust.items():
-            img = self.store_dir / f'{rec["key"]}.img'
-            sz = img.stat().st_size if img.is_file() else int(rec.get('image_bytes') or 0)
-            total += sz
-            entries.append((float(rec.get('last_used') or 0.0), ref, img, sz))
-        entries.sort(key=lambda x: x[0])   # oldest first
+            by_key.setdefault(rec['key'], []).append(ref)
+        def size(key):
+            img = self.store_dir / f'{key}.img'
+            return img.stat().st_size if img.is_file() else max(int(trust[r].get('image_bytes') or 0) for r in by_key[key])
+        total = sum(size(k) for k in by_key)
+        candidates = sorted((max(float(trust[r].get('last_used') or 0.0) for r in refs), key)
+                            for key, refs in by_key.items() if not pinned & set(refs))   # oldest first
         removed = []
-        for _, ref, img, sz in entries:
+        for _, key in candidates:
             if total <= budget_bytes:
                 break
-            if ref in pinned:
-                continue
-            removed.append(ref)
-            total -= sz
+            total -= size(key)
+            removed += sorted(by_key[key])
             if not dry_run:
+                img = self.store_dir / f'{key}.img'
                 if img.is_file():
                     img.unlink()
-                trust.pop(ref, None)
+                for r in by_key[key]:
+                    trust.pop(r, None)
         if removed and not dry_run:
             self.save_trust(trust)
         return {'removed': removed, 'remaining_bytes': total}

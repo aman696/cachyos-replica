@@ -1,5 +1,5 @@
 """Host-only unit tests for js-fetch Phase 1 orchestrator (no downloads, no VMs)."""
-import hashlib, importlib.util, json, sys
+import importlib.util, json, sys
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('jsfetch', Path(__file__).resolve().parent / 'jsfetch.py')

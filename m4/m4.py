@@ -1,6 +1,6 @@
 """M4.1: Pi inside offline guests, inference only through the host relay (mock backend here).
 Usage: python3 -I -B -u m4.py OUTDIR"""
-import hashlib, importlib.util, json, os, re, shutil, subprocess as sp, sys, tempfile, time
+import hashlib, importlib.util, json, os, re, shutil, subprocess as sp, sys, tempfile
 from pathlib import Path
 here = Path(__file__).resolve().parent
 top = here.parent
