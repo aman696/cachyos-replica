@@ -12,6 +12,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 - M6.5 content-addressed layers (`m6/layers.py`) and `layers =` manifest validation in `m5/cachy.py`: deterministic `layer_key()`, cross-layer file conflict check, reuse-vs-build planner, upgrade invalidation, and pinned-safe LRU garbage collection. Tested in `m6/tests/test_m64_m65.py`.
 - `js-fetch` Phase 1 host orchestrator (`net/jsfetch.py`, `net/test_jsfetch.py`): hardened sibling VM manifest builder (`model = false`, `services = []`), RAM/concurrency/render-cap guards, hidden-node prompt-injection stripping, and SHA-256 export validation (no downloads).
 - ADR 0013 (`docs/decisions/0013-scouts-and-gate.md`): scouts (`script`/`agent`/`hybrid`), harness-neutral `deepscout/engine/`, fail-closed clear-web Tor HTTPS, and host gate contract.
+- Guest `init.c` + `m5/cachy.py` `layer-1..layer-8` SHA-256 verification and read-only overlayfs stacking; `GatedRelay._serve(rid=None)` fix for multiplexed relay.
+- Opt-in loopback-only `--no-webui` `llama-server` gate (`CACHY_ALLOW_LLAMA_SERVER=1`) in `m4/engine_gate.py` & `EXTRA_MODELS` in `m4/relay.py` for local `MiroThinker-v1.5-30B` benchmarking (default stays strict Strata `--offline`).
+- Live verification (2026-12-20): `lp-1.0.10` sibling `js-fetch` VM isolation/render/DoS PASS; `live-hyb-20` (19 notes, 4 onion), `live-agt-21` (12 notes, 1 onion, 18/18 valid JSON), `live-deep-20` (196 notes, 66 onion, 43 sites, 0 refused, 623 KB `snapshots.jsonl`, 32 mirrors skipped, 3 Wayback rescues), `builder-live-hyb-20` (`approve → build → no-network Pi`, 4.94 s boot).
 - Git repository, `.gitignore`, project documentation (`README`, `ROADMAP`, `CONTRIBUTING`, `SECURITY`, `AGENTS`, `docs/`).
 - `m3/make-fixture.sh`: rebuilds the nested fixture repository reproducibly (hash pinned in `m3/PIN`).
 - `make test` (host-only) and `make test-kvm` (local KVM regression); CI workflow for host-only tests.
