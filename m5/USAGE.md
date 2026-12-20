@@ -63,7 +63,7 @@ Limits apply in two places:
 | `cachy shell NAME` | Interactive terminal. **Ctrl-]** detaches; the session keeps running |
 | `cachy resume NAME` | Start if stopped, then open the terminal |
 | `cachy exec NAME -- CMD` | Run a command in `/workspace` and print its output and exit code |
-| `cachy stop NAME [--force]` | Clean stop: saves the conversation history and unmounts the workspace. `--force` kills it instead (history since the last stop or checkpoint is lost) |
+| `cachy stop NAME [--force]` | Clean stop: saves the conversation history and unmounts the workspace. `--force` kills it instead (history since the last stop or checkpoint is lost); it refuses if the saved PID is no longer this session's QEMU |
 | `cachy checkpoint NAME [-m LABEL]` | Save the workspace and history. Works while running (pauses writes for ~1–2 s) |
 | `cachy rollback NAME ID [--history]` | Restore a checkpoint; the session must be stopped. The current state is saved as a new checkpoint first. History is kept unless you pass `--history` |
 | `cachy import NAME PATH... [--to DIR]` | Stage host files or folders you choose; applied at the next start |
@@ -72,6 +72,7 @@ Limits apply in two places:
 | `cachy status NAME [--measure 60] [--json]` | State, storage, idle CPU and RAM |
 | `cachy history NAME [--transcript]` | The host copy of the conversation history |
 | `cachy destroy NAME [--yes] [--force]` | Delete the session. Asks you to type the name unless you pass `--yes` |
+| `cachy-dev gc-layers [--budget 30G] [--yes]` | 1.1.0-dev only. Delete least-recently-used layer images no session uses until the store fits the budget. Dry run unless `--yes`; refuses if any session folder cannot be read |
 
 ## What persists where
 

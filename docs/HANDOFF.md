@@ -1,6 +1,7 @@
 # Handoff for the next agent
 
-Written 2026-12-19 by Claude (Claude Code session) for whoever continues this work. Read this, then
+Written 2026-12-19 by Claude (Claude Code session) for whoever continues this work; status, CI, commands and next
+steps updated 2026-12-20 after the audit. Read this, then
 [AGENTS.md](../AGENTS.md) (hard rules), then [ROADMAP.md](../ROADMAP.md). The search engine has its own handoff:
 [search/HANDOFF.md](../search/HANDOFF.md). `Claude-CachyOS-Handoff.md` in the repo root is the **original** brief from
 2026-12-16 (history, not current state).
@@ -55,8 +56,11 @@ HP OMEN 16 (AMD, RTX 4060 Laptop 8 GB VRAM, ~30 GiB RAM), CachyOS, kernel 7.x. L
 (UD-IQ3_XXS, Strata engine, ~90 tok/s), API on `127.0.0.1:8095`. Two variants, same model id
 `qwen4-35b-a3b-ud-iq3_xxs`: start with `qwen --no-web` or `qwen --abliterated --no-web` (Aman prefers abliterated for
 search runs), stop with `qwen --stop`. The relay refuses engines with MCP, hence `--no-web`.
-A Qwen3.8-9B exists (`/mnt/shared/AI/models/qwen3.8-9b-llamacpp`) but there is no Linux llama.cpp; Aman dropped the
-"9B swarm" idea on 2026-12-19.
+A Qwen3.8-9B exists (`/mnt/shared/AI/models/qwen3.8-9b-llamacpp`); Aman dropped the "9B swarm" idea on 2026-12-19.
+Since 2026-12-20 there is a Linux `llama-server` (b13526, CUDA) at `/mnt/shared/AI/tools/llama-b13526/` and
+MiroThinker-v1.5-30B at `/mnt/shared/AI/models/mirothinker-v1.5-30b/` (launcher `/mnt/shared/AI/models/run-mirothinker.sh`).
+The relay accepts it only with `CACHY_ALLOW_LLAMA_SERVER=1` (loopback, `--no-webui`, `--no-webui-mcp-proxy`, no
+tools/agent/MCP/media/static-file flags); the default stays Strata `--offline`.
 
 | Where | What |
 |---|---|
@@ -75,8 +79,9 @@ A Qwen3.8-9B exists (`/mnt/shared/AI/models/qwen3.8-9b-llamacpp`) but there is n
   `git subtree split`. Used here as a **git submodule at `search/`**, pinned to a commit. To update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search && git commit`.
 - CI: `make test` on GitHub for cachy; the cachy CI **cannot read the private submodule** (no token, on purpose), so
-  `scripts/test-host.sh` prints `SKIP search-unit` there. deepscout has its own CI (same 134 search checks).
-  Locally `make test` runs everything (12 suites).
+  `scripts/test-host.sh` prints `SKIP search-unit` there. deepscout has its own CI (171 search + 32 upgrade checks,
+  plus `./lint.sh`). Locally `make test` runs everything (13 suites, 772 checks). Both CIs also run lint
+  (ruff pyflakes + shellcheck; locally `make lint`, tools installed with `uv tool install`, no sudo).
 - Clone fresh with `git clone … && git submodule update --init`.
 
 ## 6. Architecture in one page
@@ -95,23 +100,25 @@ host (Linux)                                         guest (KVM, direct kernel b
 
 - Fail-closed: no verified WARP → no internet. WARP drop tested 2026-12-19: port 40000 closes, curl exit 7.
 - Exit IPs seen: Tor 185.220.101.110 (IsTor true); WARP 104.28.232.97 (colo BOM).
-- ADRs in `docs/decisions/` (0001 direct boot … 0011 network scope, 0012 Tor mode). Architecture notes in
+- ADRs in `docs/decisions/` (0001 direct boot … 0011 network scope, 0012 Tor mode, 0013 scouts and gate). Architecture notes in
   `docs/architecture/`.
 
-## 7. Status (2026-12-19)
+## 7. Status (2026-12-20)
 
 | Area | State |
 |---|---|
 | M2–M5 | Done; **cachy 1.0.0 frozen** (`releases/cachy-1.0.0`, `bin/cachy`) |
 | M6.1–M6.3 | Done (inventory, discovery tracer, reduced images: 13/13 pass) |
-| M6.4 config policy + secret scanner | **Not started** — Aman: later |
-| M6.5 content-addressed layers → release 1.1.0 | **Not started** — Aman: later |
+| M6.4 config policy + secret scanner | Done (`m6/policy.py`) |
+| M6.5 content-addressed layers → release 1.1.0 | Done (`m6/layers.py`, `layers =`, `cachy-dev gc-layers`); guest `layer-N` mount not yet tried in a live VM |
+| Audit 2026-12-20 | Four rounds, 11 findings fixed; KVM regression 11/11 on AC |
 | NET (WARP) + Tor mode | Done, live-tested |
 | Deep search S1–S6 | Done; S6 40/40 runs (plain 6.6 notes/run, short 9.6, 72 onion notes, 0 refused) |
-| Search+ | Ongoing in deepscout (see its HANDOFF and `search/docs/search-todo.md`: 18 done, 37 open) |
+| Search+ | Mostly done in deepscout: hybrid driver, live deep/agent/hybrid runs, builder step live, Search+ rerun (plain 49%, short 61% answer-key coverage). Remaining list: `search/docs/PENDING.md` |
 
-Assessment given to Aman (2026-12-19): about 90% ready for his personal use, ~60% for research use, ~40% for other people
-(missing: M6.4/M6.5, docs, the builder step tested live, his block-list).
+Assessment given to Aman (2026-12-19): about 90% ready for his personal use, ~60% for research use, ~40% for other people.
+Since then M6.4/M6.5, the docs and the live builder step are done; still missing: his block-list and answer-key review,
+and cloud agents (only Pi with local Qwen runs in the guests).
 
 ## 8. How to run things
 
@@ -124,10 +131,13 @@ cachy-dev import NAME DIR --to /workspace/import      # staged; copied into the 
 cachy-dev export NAME out/file … --out DIR
 cachy-research searxng start|stop|status
 cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off]
-cachy-research approve NAME ; cachy-research build NAME
+cachy-research show NAME ; cachy-research approve NAME ; cachy-research build NAME ; cachy-research prune --days 30
+cachy-dev gc-layers [--budget 30G] [--yes]                                          # free layer space (dry run by default)
 python3 search/bench_s6.py OUT --limit=N --profiles=plain,short --driver=script    # evaluation (resumable)
 python3 search/eval/score.py OUT                                                    # answer-key coverage
 make test                                                                           # all host suites
+make lint                                                                           # ruff + shellcheck
+make test-kvm                                                                       # VM regression (AC power only)
 ```
 
 Test VMs for ad-hoc probes: `CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest`, base `base-20261216-node`, small
@@ -150,6 +160,9 @@ manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check 
 | 12-19 | 9B swarm dropped | he only wanted faster search; parallel engines gave that (16.8 s → 2.4 s) |
 | 12-19 | Search extras: trafilatura + MiniLM-L-6 reranker; bge-m3 downloaded but **not imported** | import cap is 64 MiB/file, 128 MiB/run and safety limits are not raised; bge-m3 needs its own disk image |
 | 12-19 | Older `regex` (2026.12.10) and `tokenizers` (0.23.3) pinned | newest regex was released the same day (supply-chain caution); tokenizers 1.0 changed its API |
+| 12-20 | `llama-server` allowed only as an opt-in (`CACHY_ALLOW_LLAMA_SERVER=1`) with a strict flag check | MiroThinker benchmarking; the default engine stays Strata `--offline` |
+| 12-20 | Gate requires page snapshots and treats run.json as untrusted | the scout VM could skip the quote re-check or inject links into gate.md |
+| 12-20 | Lint = pyflakes + shellcheck warnings only, milestone records not linted | catch bugs without style churn; old milestone scripts are evidence and stay as run |
 
 ## 10. Gotchas learned the hard way
 
@@ -173,17 +186,20 @@ manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check 
 
 ## 11. What to do next
 
-In order of value (Aman picks; ask first for anything heavy or outward-facing):
+In order of value (Aman picks; ask first for anything heavy or outward-facing). Full list with sizes:
+`search/docs/PENDING.md`.
 
-1. **Re-run the 40-question evaluation** with the new engines, prefetch, cleaner and reranker; compare with the
-   baseline (49% plain / 46% short of answer-key facts). Heavy run (~45 min, 35B on AC). Ask first.
-2. Ask Aman to **review the draft answer keys** (`search/eval/answer_keys.json`) and to write his **block-list**.
-3. Search to-do items (see `search/docs/search-todo.md`): engine health check, archive fallback, query variety and
-   local languages, page dates, contradiction flags, host-side quote re-check, hybrid scout mode.
-4. **Run the builder step live once** (approve → build → Pi in a no-network VM); only unit-tested so far.
-5. Docs: ADR for the scouts and the gate, USAGE and CHANGELOG entries.
-6. **M6.4** (config policy + secret scanner) and **M6.5** (layers, release 1.1.0) when Aman says go.
+1. Ask Aman to write his **block-list** (`search/blocklist.txt`) and review the **draft answer keys**
+   (`search/eval/answer_keys.json`). Nobody else may fill these in.
+2. Try **layer stacking in a live VM** (`layers = [...]`, guest `layer-N` mounts); only unit-tested so far. Layer
+   `last_used` is set at creation and never updated on boot, so `gc-layers` is oldest-created-first, not true LRU.
+3. Optional benchmarks (heavy, AC power, ask first): Strata IQ4-MTP vs UD-IQ3_XXS A/B, Strata `--slots 2`, a live
+   non-English search run, MiroThinker in `script`/`hybrid` mode (in `agent` mode it emits two JSON objects per turn).
+4. Release **1.1.0** (freeze `releases/cachy-1.1.0`, tag) once Aman is happy with the above.
 
-Needs Aman: block-list content; answer-key review; the multilingual reranker disk image; native tool calling for the
-agent scout (a second relay tool set); fetching Tor-blocking pages over WARP (would break the no-mixing rule); any
-public release or license.
+Done since the 2026-12-19 version of this list: Search+ re-run and scoring, builder step live, ADR 0013, CHANGELOG/USAGE
+entries, M6.4, M6.5, the 2026-12-20 audit.
+
+Needs Aman: block-list content; answer-key review; native tool calling for the agent scout (a second relay tool set);
+fetching Tor-blocking pages over WARP (would break the no-mixing rule); cloud agents (credentials); any public release
+or license.

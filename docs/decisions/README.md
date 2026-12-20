@@ -16,3 +16,4 @@ Short ADRs: context, decision, consequences. Superseded records stay, marked as 
 | [0010](0010-reconstruction-and-validation.md) | Reduced images validated without the tracer against golden outputs; ≤ 3 rounds; never fall back to the full image | Accepted (M6.3) |
 | [0011](0011-network-scope.md) | Opt-in internet only through a host filter and Cloudflare WARP; no NIC, no LAN, fail closed | Accepted (network scope) |
 | [0012](0012-tor-network-mode.md) | `network = "tor"`: same filter, names resolved by Tor, v3 .onion only, own circuits per session | Accepted (deep search S1) |
+| [0013](0013-scouts-and-gate.md) | Research scouts (script / agent / hybrid), harness-neutral engine, fail-closed clear-web Tor HTTPS, host gate contract | Accepted (deep search) |
