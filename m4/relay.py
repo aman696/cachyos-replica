@@ -3,6 +3,7 @@ OpenAI-compatible server. The relay is the only path from a guest to any model; 
 import http.client, http.server, json, os, re, socket, threading, time, uuid
 
 MODEL = 'qwen4-35b-a3b-ud-iq3_xxs'
+EXTRA_MODELS = {'mirothinker-v1.5-30b'}
 ALLOWED_ROUTES = {('POST', '/v1/chat/completions'), ('GET', '/v1/models')}
 MAX_REQ = 2 * 2**20            # request body
 MAX_RESP = 16 * 2**20          # streamed response
@@ -19,7 +20,8 @@ def _tokens(v):
     if isinstance(v, bool) or not isinstance(v, int) or v < 1: raise ValueError('not a positive int')
     return min(v, MAX_TOKENS_CAP)
 def _model(v):
-    if v != MODEL: raise ValueError(f'model not allowed: {str(v)[:60]}')
+    allowed = {MODEL} | (EXTRA_MODELS if os.environ.get('CACHY_ALLOW_LLAMA_SERVER') == '1' else set())
+    if v not in allowed: raise ValueError(f'model not allowed: {str(v)[:60]}')
     return v
 TOOL_PROFILES = {
     'pi': ('read', 'bash', 'edit', 'write'),

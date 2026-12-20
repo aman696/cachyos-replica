@@ -98,11 +98,42 @@ def listener_pid(port, proc_root='/proc'):
         if m and m.group(1) in inodes: owners.add(int(fd.parent.parent.name))
     return min(owners) if owners else None
 
+def verify_llama_server(pid, proc_root='/proc', port=8095):
+    """Opt-in verification for local llama-server (CACHY_ALLOW_LLAMA_SERVER=1): loopback-only, --no-webui, no MCP."""
+    proc = Path(proc_root)
+    d = {'llama_pid': pid, 'problems': []}
+    try:
+        c = [a.decode('utf-8', 'replace') for a in _cmd(proc, pid) if a]
+        if not c or Path(c[0]).name != 'llama-server':
+            d['problems'].append('process is not llama-server')
+        if '--no-webui' not in c:
+            d['problems'].append('llama-server lacks --no-webui')
+        if '--host' not in c or c[c.index('--host') + 1] != '127.0.0.1':
+            d['problems'].append('llama-server not bound to --host 127.0.0.1')
+        bad = [a for a in c if a.split('=')[0] in FORBIDDEN_ARGS]
+        if bad:
+            d['problems'].append(f'llama-server has forbidden args {bad}')
+        socks = _listening(proc, [pid])
+        if not any(port_ == port for _, _, port_ in socks):
+            d['problems'].append(f'no llama-server socket listening on port {port}')
+        wide = [x for x in socks if x[1] not in LOOPBACK]
+        if wide:
+            d['problems'].append(f'llama-server listens beyond loopback: {wide}')
+    except Exception as e:
+        d['problems'].append(f'verification error: {type(e).__name__}: {e}')
+    return not d['problems'], d
+
 def verify_port(port=8095, proc_root='/proc'):
-    """Find whoever serves the port; it must be a Strata server.py started by a launcher, passing verify()."""
+    """Find whoever serves the port; it must be a Strata server.py started by a launcher, passing verify()
+    (or, only when CACHY_ALLOW_LLAMA_SERVER=1, a loopback-only --no-webui llama-server)."""
     proc = Path(proc_root)
     pid = listener_pid(port, proc_root)
     if pid is None: return False, {'problems': [f'nothing (owned by this user) listens on port {port}']}
+    if os.environ.get('CACHY_ALLOW_LLAMA_SERVER') == '1':
+        try: c0 = [a.decode('utf-8', 'replace') for a in _cmd(proc, pid) if a]
+        except OSError: c0 = []
+        if c0 and Path(c0[0]).name == 'llama-server':
+            return verify_llama_server(pid, proc_root, port)
     cur = pid
     for _ in range(4):                               # the listener may be an engine child of server.py
         try: c = [a.decode('utf-8', 'replace') for a in _cmd(proc, cur) if a]
