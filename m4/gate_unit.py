@@ -52,4 +52,30 @@ try: ok, d = G.verify(p.pid)
 finally: p.kill(); p.wait()
 good_ = not ok; ok_all &= good_
 print(('PASS ' if good_ else 'FAIL ') + f'{"real process that is not an engine":<38} -> {"accepted" if ok else "ABORT: " + "; ".join(d["problems"])[:90]}')
+# --- llama-server opt-in verifier tests (audit 2026-12-20) ---
+LLAMA = ['/opt/llama/llama-server', '-m', 'm.gguf', '--host', '127.0.0.1', '--port', '8095', '--no-webui', '--no-webui-mcp-proxy']
+llama_cases = [
+    ('llama good (loopback, no-ui, no-mcp)', list(LLAMA), {'PATH': '/usr/bin'}, [('0100007F', 8095)], True),
+    ('llama missing --no-webui', [x for x in LLAMA if x != '--no-webui'], {}, [('0100007F', 8095)], False),
+    ('llama missing --no-webui-mcp-proxy', [x for x in LLAMA if x != '--no-webui-mcp-proxy'], {}, [('0100007F', 8095)], False),
+    ('llama --tools all', LLAMA + ['--tools', 'all'], {}, [('0100007F', 8095)], False),
+    ('llama --tools-runtime ssh:x', LLAMA + ['--tools-runtime', 'ssh:x'], {}, [('0100007F', 8095)], False),
+    ('llama --allow-unauthenticated-tools', LLAMA + ['--allow-unauthenticated-tools'], {}, [('0100007F', 8095)], False),
+    ('llama -ag', LLAMA + ['-ag'], {}, [('0100007F', 8095)], False),
+    ('llama --agent', LLAMA + ['--agent'], {}, [('0100007F', 8095)], False),
+    ('llama --mcp-servers-config x', LLAMA + ['--mcp-servers-config', '/x.json'], {}, [('0100007F', 8095)], False),
+    ('llama --mcp-servers-json {}', LLAMA + ['--mcp-servers-json', '{}'], {}, [('0100007F', 8095)], False),
+    ('llama --webui-mcp-proxy', LLAMA + ['--webui-mcp-proxy'], {}, [('0100007F', 8095)], False),
+    ('llama --ui-mcp-proxy-allow-private-urls', LLAMA + ['--ui-mcp-proxy-allow-private-urls'], {}, [('0100007F', 8095)], False),
+    ('llama --media-path /etc', LLAMA + ['--media-path', '/etc'], {}, [('0100007F', 8095)], False),
+    ('llama --path /', LLAMA + ['--path', '/'], {}, [('0100007F', 8095)], False),
+    ('llama --host 0.0.0.0', [x if x != '127.0.0.1' else '0.0.0.0' for x in LLAMA], {}, [('00000000', 8095)], False),
+    ('llama LLAMA_ARG_TOOLS env', list(LLAMA), {'LLAMA_ARG_TOOLS': 'all'}, [('0100007F', 8095)], False),
+]
+for name, argv, env, socks, want in llama_cases:
+    with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+        root = tree(t, {200: (1, argv, env, socks)})
+        ok, d = G.verify_llama_server(200, root)
+    g_ = ok == want; ok_all &= g_
+    print(('PASS ' if g_ else 'FAIL ') + f'{name:<40} -> {"accepted" if ok else "ABORT: " + "; ".join(d["problems"])[:80]}')
 print('GATE UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)

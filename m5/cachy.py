@@ -727,7 +727,14 @@ def cmd_stop(a):
     sess = Session(a.name)
     if not sess.running(): print(f'{a.name} is not running'); return
     if a.force:
-        s = sess.state(); os.killpg(s['qemu_pid'], signal.SIGKILL) if s.get('qemu_pid') else None
+        s = sess.state(); pid = s.get('qemu_pid')
+        if pid:
+            try:
+                cmd = Path(f'/proc/{pid}/cmdline').read_bytes().decode('utf-8', 'replace')
+                if 'qemu-system-x86_64' in cmd and f'cachy.name={a.name}' in cmd:
+                    os.killpg(pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
         wait_state(sess, ('stopped',), 30); print(f'{a.name} killed (history since the last checkpoint/stop is lost)'); return
     r = sess.request('stop', timeout=120)
     wait_state(sess, ('stopped',), 30)

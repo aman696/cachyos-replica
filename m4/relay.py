@@ -163,6 +163,8 @@ FIELDS = {'model': _model, 'messages': _messages, 'tools': _tools, 'tool_choice'
 def check_request(method, path, body, tool_profile='pi'):
     """Returns (ok, cleaned_body_bytes_or_None, info). Rebuilds the body from the allowlist; never forwards raw guest JSON."""
     if tool_profile not in TOOL_PROFILES: return False, None, {'method': method, 'path': path, 'dropped': [], 'denied': f'unknown tool_profile: {tool_profile}'}
+    if not isinstance(method, str) or not isinstance(path, str):
+        return False, None, {'method': type(method).__name__, 'path': type(path).__name__, 'dropped': [], 'denied': 'method and path must be strings'}
     allowed_tools = TOOL_PROFILES[tool_profile]
     info = {'method': method, 'path': path, 'dropped': [], 'denied': None, 'tool_profile': tool_profile}
     if (method, path) not in ALLOWED_ROUTES: info['denied'] = f'route not allowed: {method} {path[:80]}'; return False, None, info
@@ -245,6 +247,10 @@ class HostRelay(threading.Thread):
             except OSError: pass
     def _serve_mux(self, f, rid, raw):
         try: self._serve(f, raw, rid=rid)
+        except Exception as e:
+            self.log.append({'status': 500, 'rid': rid, 'error': type(e).__name__})
+            try: self._reply(f, 500, 'application/json', b'{"error":{"message":"relay: internal error"}}', rid=rid)
+            except OSError: pass
         finally:
             with self._active_lock: self._active.discard(rid)
     @staticmethod
@@ -269,7 +275,12 @@ class HostRelay(threading.Thread):
         pfx = f'{rid} ' if rid is not None else ''
         end_line = f'END {rid}\n'.encode() if rid is not None else b'END\n'
         try:
-            env = json.loads(raw); method, path, body = env['method'], env['path'], env.get('body', '').encode()
+            env = json.loads(raw)
+            if not isinstance(env, dict): raise ValueError('envelope not object')
+            method, path, body_s = env['method'], env['path'], env.get('body', '')
+            if not isinstance(method, str) or not isinstance(path, str) or not isinstance(body_s, str):
+                raise ValueError('bad envelope field types')
+            body = body_s.encode('utf-8', 'replace')
         except Exception:
             self._reply(f, 400, 'application/json', b'{"error":"bad relay envelope"}', rid=rid); return
         ok, clean, info = check_request(method, path, body, tool_profile=self.tool_profile)

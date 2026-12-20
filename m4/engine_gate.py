@@ -4,6 +4,14 @@ import os, re
 from pathlib import Path
 
 FORBIDDEN_ARGS = ('--mcp-config', '--mcp', '--web', '--tools-config', '--allow-remote')
+FORBIDDEN_LLAMA_ARGS = (
+    '--mcp', '--mcp-config', '--mcp-servers-config', '--mcp-servers-json',
+    '--tools', '--tools-config', '--tools-runtime', '--allow-unauthenticated-tools',
+    '-ag', '--agent', '--ui-agent',
+    '--webui', '--ui', '--webui-mcp-proxy', '--ui-mcp-proxy', '--ui-mcp-proxy-allow-private-urls',
+    '--media-path', '--path', '--api-key-file', '--allow-remote', '--web',
+)
+FORBIDDEN_LLAMA_ENV = re.compile(r'^(LLAMA_ARG_(TOOLS|AGENT|MCP|UI_MCP_PROXY|UI_AGENT|ALLOW_UNAUTHENTICATED_TOOLS|MEDIA_PATH)|.*MCP.*)', re.I)
 LOOPBACK = {'0100007F', '00000000000000000000000001000000'}   # 127.0.0.1, ::1 as in /proc/net/tcp{,6}
 
 def _children(proc):
@@ -99,20 +107,29 @@ def listener_pid(port, proc_root='/proc'):
     return min(owners) if owners else None
 
 def verify_llama_server(pid, proc_root='/proc', port=8095):
-    """Opt-in verification for local llama-server (CACHY_ALLOW_LLAMA_SERVER=1): loopback-only, --no-webui, no MCP."""
+    """Opt-in verification for local llama-server (CACHY_ALLOW_LLAMA_SERVER=1): loopback-only, UI & MCP proxy off, no tools/agent/media/path."""
     proc = Path(proc_root)
     d = {'llama_pid': pid, 'problems': []}
     try:
         c = [a.decode('utf-8', 'replace') for a in _cmd(proc, pid) if a]
         if not c or Path(c[0]).name != 'llama-server':
             d['problems'].append('process is not llama-server')
-        if '--no-webui' not in c:
-            d['problems'].append('llama-server lacks --no-webui')
-        if '--host' not in c or c[c.index('--host') + 1] != '127.0.0.1':
+        if '--no-webui' not in c and '--no-ui' not in c:
+            d['problems'].append('llama-server lacks --no-webui / --no-ui')
+        if '--no-webui-mcp-proxy' not in c and '--no-ui-mcp-proxy' not in c:
+            d['problems'].append('llama-server lacks --no-webui-mcp-proxy / --no-ui-mcp-proxy')
+        if '--host' not in c or c.index('--host') + 1 >= len(c) or c[c.index('--host') + 1] != '127.0.0.1':
             d['problems'].append('llama-server not bound to --host 127.0.0.1')
-        bad = [a for a in c if a.split('=')[0] in FORBIDDEN_ARGS]
+        bad = [a for a in c if a.split('=')[0] in FORBIDDEN_LLAMA_ARGS or a.split('=')[0].startswith('--mcp')]
         if bad:
             d['problems'].append(f'llama-server has forbidden args {bad}')
+        try:
+            env = (proc / str(pid) / 'environ').read_bytes().split(b'\0')
+            bad_env = [e.split(b'=')[0].decode('utf-8', 'replace') for e in env if e and FORBIDDEN_LLAMA_ENV.match(e.split(b'=')[0].decode('utf-8', 'replace'))]
+            if bad_env:
+                d['problems'].append(f'llama-server environment has forbidden variables {bad_env}')
+        except OSError:
+            d['problems'].append('cannot read llama-server environment')
         socks = _listening(proc, [pid])
         if not any(port_ == port for _, _, port_ in socks):
             d['problems'].append(f'no llama-server socket listening on port {port}')
