@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""cachy-ask: unified single-prompt harness front-end for Qwen4 + cachyos-replica + deepscout.
+
+You type a question or task; Qwen (via the verified offline engine on 127.0.0.1:8095) decides:
+  - direct: answer immediately (no VM overhead)
+  - web:    run quarantined scout VM over Cloudflare WARP -> gate.py + MiniCheck-FT5 -> [y/N] -> cited answer
+  - dark:   run quarantined scout VM over Tor (.onion + web) -> gate.py + MiniCheck-FT5 -> [y/N] -> cited answer
+  - code:   optionally research first, then create/open an offline builder VM (network = "none")
+
+Security invariants (CaMeL):
+  - Never executes commands from untrusted web/onion text.
+  - Fails fast if 127.0.0.1:8095 fails m4/engine_gate.py verification.
+  - Never auto-approves untrusted dossiers: always shows gate summary and asks [y/N] before synthesizing/building.
+"""
+import argparse, hashlib, importlib.util, json, os, subprocess as sp, sys, time, urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOP = HERE.parent
+MODEL = os.environ.get('ASK_MODEL', 'qwen4-35b-a3b-ud-iq3_xxs')
+ENDPOINT = os.environ.get('ASK_ENDPOINT', 'http://127.0.0.1:8095/v1/chat/completions')
+JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-research-jobs'))
+RESEARCH_BIN = TOP / 'bin' / 'cachy-research'
+VALID_ROUTES = ('direct', 'web', 'dark', 'code')
+VALID_PROFILES = ('plain', 'short', 'deep')
+
+sys.path.insert(0, str(HERE))
+import harness as H   # noqa: E402
+
+ROUTER_SYSTEM = """You are the routing controller for a local AI harness.
+Decide how to handle the user's message. Reply with ONE JSON object and nothing else:
+{"route": "direct"|"web"|"dark"|"code", "profile": "plain"|"short"|"deep", "query": "<short search query if web/dark>", "needs_research": "none"|"web"|"dark", "reason": "<one short sentence>"}
+
+Rules:
+- "direct": general knowledge, math, explanation, brainstorming, rewriting, local concepts needing no live search.
+- "web": needs fresh/recent info, current releases, docs, news, or surface-web verification.
+- "dark": mentions .onion, Tor, dark web/darknet, not on surface web, whistleblower/SecureDrop directories, censored/blocked resources, or leak-site research.
+- "code": writing, debugging, or refactoring code/scripts/configs (set needs_research to "web" or "dark" only if external docs/info are needed first).
+- profile: "plain" (simple web lookup), "short" (normal lookup), "deep" (thorough multi-source research).
+Never answer the user's question here; only output the routing JSON."""
+
+SYNTH_SYSTEM = """You are a careful local assistant. Answer the user's question using ONLY the verified notes provided below.
+Cite supporting notes inline as [n1], [n2], etc.
+If a note is marked [verifier-flag], treat it cautiously and mention the caveat.
+If the notes do not answer part of the question, say so plainly instead of guessing. Do not invent URLs or facts."""
+
+
+def _load_engine_gate():
+    gp = TOP / 'm4' / 'engine_gate.py'
+    spec = importlib.util.spec_from_file_location('engine_gate', gp)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_engine(port=8095):
+    mod = _load_engine_gate()
+    ok, detail = mod.verify_port(port)
+    if ok:
+        return True, ''
+    return False, '; '.join(detail.get('problems', [])) or 'engine failed verification'
+
+
+def _chat(messages, max_tokens=1024, temperature=0.2, reasoning_effort='off', endpoint=ENDPOINT, model=MODEL):
+    payload = {
+        'model': model,
+        'messages': messages,
+        'max_tokens': max_tokens,
+        'temperature': temperature,
+        'reasoning_effort': reasoning_effort,
+        'chat_template_kwargs': {'enable_thinking': reasoning_effort != 'off'},
+    }
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(endpoint, data=json.dumps(payload).encode('utf-8'),
+                                 headers={'Content-Type': 'application/json'})
+    with opener.open(req, timeout=300) as r:
+        j = json.loads(r.read())
+    return (j['choices'][0]['message'].get('content') or '').strip()
+
+
+def _first_json(text):
+    dec = json.JSONDecoder()
+    i = str(text or '').find('{')
+    while i != -1:
+        try:
+            obj = dec.raw_decode(text, i)[0]
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        i = text.find('{', i + 1)
+    return None
+
+
+def _slug(prefix='ask'):
+    h = hashlib.sha256(f'{time.time_ns()}'.encode()).hexdigest()[:6]
+    return f'{prefix}-{h}'[:16]
+
+
+def route_prompt(prompt, chat_fn=_chat, force_net=None, profile_override=None):
+    """Ask Qwen to classify intent into direct / web / dark / code. Safe deterministic fallbacks."""
+    if force_net == 'tor':
+        return {'route': 'dark', 'profile': profile_override or 'short', 'query': prompt[:200],
+                'needs_research': 'none', 'reason': 'forced --force-net tor'}
+    if force_net == 'internet':
+        return {'route': 'web', 'profile': profile_override or 'short', 'query': prompt[:200],
+                'needs_research': 'none', 'reason': 'forced --force-net internet'}
+    if force_net == 'none':
+        return {'route': 'direct', 'profile': 'plain', 'query': '',
+                'needs_research': 'none', 'reason': 'forced --force-net none'}
+    raw = chat_fn([
+        {'role': 'system', 'content': ROUTER_SYSTEM},
+        {'role': 'user', 'content': prompt},
+    ], max_tokens=220, temperature=0.0, reasoning_effort='off')
+    obj = _first_json(raw) or {}
+    route = str(obj.get('route') or 'direct').strip().lower()
+    if route not in VALID_ROUTES:
+        route = 'direct'
+    profile = profile_override or str(obj.get('profile') or 'short').strip().lower()
+    if profile not in VALID_PROFILES:
+        profile = 'short'
+    if route == 'web' and profile == 'plain':
+        pass
+    elif route == 'dark' and profile == 'plain':
+        profile = 'short'    # plain profile has 0 onion queries
+    nr = str(obj.get('needs_research') or 'none').strip().lower()
+    if nr not in ('none', 'web', 'dark'):
+        nr = 'none'
+    query = ' '.join(str(obj.get('query') or '').split())[:200]
+    if route in ('web', 'dark') and not query:
+        query = ' '.join(prompt.split())[:200]
+    return {
+        'route': route,
+        'profile': profile,
+        'query': query,
+        'needs_research': nr,
+        'reason': ' '.join(str(obj.get('reason') or '').split())[:160],
+    }
+
+
+def load_dossier_notes(clean_dir, gate_res):
+    p = Path(clean_dir) / 'dossier.jsonl'
+    if not p.is_file():
+        return []
+    mc = gate_res.get('minicheck') or {}
+    flagged = set(mc.get('flagged') or [])
+    scores = mc.get('scores') or {}
+    notes = []
+    for line in p.read_text('utf-8', 'replace').splitlines():
+        if not line.strip():
+            continue
+        n = json.loads(line)
+        nid = f'n{n["id"]}'
+        n['_flagged'] = nid in flagged
+        n['_mc_score'] = scores.get(nid)
+        notes.append(n)
+    return notes
+
+
+def format_gate_summary(name, job_dir, gate_res):
+    mc = gate_res.get('minicheck') or {}
+    mc_line = ''
+    if mc:
+        if mc.get('status') == 'ok':
+            mc_line = f' | MiniCheck flagged: {len(mc.get("flagged", []))}'
+        else:
+            mc_line = f' | MiniCheck: {mc.get("status")}'
+    sites = ', '.join(list((gate_res.get('sites') or {}).keys())[:6]) or '(none)'
+    return '\n'.join([
+        f'--- Gate summary for {name}: {"OK" if gate_res.get("ok") else "PROBLEMS"} ---',
+        f'Notes kept: {gate_res.get("notes", 0)} (kinds {gate_res.get("kinds", {})}) | Refused: {gate_res.get("refused_notes", 0)}{mc_line}',
+        f'Top sites: {sites}',
+        f'Full review: {Path(job_dir) / "gate.md"}',
+    ])
+
+
+def synthesize_answer(prompt, notes, chat_fn=_chat):
+    if not notes:
+        return 'No verified notes passed the gate for this query.'
+    lines = []
+    for n in notes[:40]:
+        flag = f' [verifier-flag: {n["_mc_score"]:.2f}]' if n.get('_flagged') and n.get('_mc_score') is not None else ''
+        lines.append(f'[n{n["id"]}]{flag} ({n.get("kind", "?")}) {n.get("claim", "")}\n  Quote: "{n.get("quote", "")[:350]}"\n  Source: {n.get("url", "")}')
+    ctx = '\n'.join(lines)
+    return chat_fn([
+        {'role': 'system', 'content': SYNTH_SYSTEM},
+        {'role': 'user', 'content': f'User question:\n{prompt}\n\nVerified notes:\n{ctx}\n\nWrite a concise, well-cited answer.'},
+    ], max_tokens=1400, temperature=0.2, reasoning_effort='off')
+
+
+def _default_run_research(name, question, net, profile, use_minicheck=True, js_fallback=False, driver='hybrid'):
+    cmd = [str(RESEARCH_BIN), 'run', name, question, '--net', net, '--profile', profile, '--driver', driver]
+    if use_minicheck:
+        cmd.append('--minicheck')
+    if js_fallback:
+        cmd += ['--js-fallback', 'on']
+    r = sp.run(cmd, check=False)
+    job_dir = JOBS / name
+    gp = job_dir / 'gate.json'
+    if not gp.is_file():
+        return r.returncode, job_dir, {'ok': False, 'notes': 0, 'refused_notes': 0, 'sites': {}}
+    return r.returncode, job_dir, json.loads(gp.read_text('utf-8'))
+
+
+def _default_approve(name):
+    return sp.run([str(RESEARCH_BIN), 'approve', name], check=False).returncode == 0
+
+
+def _default_build(name):
+    return sp.run([str(RESEARCH_BIN), 'build', name], check=False).returncode == 0
+
+
+def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
+                  approve_fn=_default_approve, build_fn=_default_build,
+                  confirm_fn=None, dry_route=False, force_net=None,
+                  profile_override=None, use_minicheck=True, js_fallback=False, jobs_root=JOBS):
+    dec = route_prompt(prompt, chat_fn=chat_fn, force_net=force_net, profile_override=profile_override)
+    if dry_route:
+        return {'decision': dec, 'answer': json.dumps(dec, indent=2), 'job': None, 'approved': False}
+    route = dec['route']
+    if route == 'direct':
+        ans = chat_fn([{'role': 'user', 'content': prompt}], max_tokens=1500, temperature=0.3, reasoning_effort='low')
+        return {'decision': dec, 'answer': ans, 'job': None, 'approved': None}
+    research_mode = route if route in ('web', 'dark') else dec['needs_research']
+    if route == 'code' and research_mode == 'none':
+        ans = (f'[route=code] No web/dark research needed ({dec["reason"]}).\n'
+               'Run an offline builder session (network="none") with `cachy-dev` for file edits/tests, '
+               'or re-run with `--force-net tor|internet` to research docs first.')
+        return {'decision': dec, 'answer': ans, 'job': None, 'approved': None}
+    net = 'tor' if research_mode == 'dark' else 'internet'
+    name = _slug('dark' if net == 'tor' else 'web')
+    job_dir = Path(jobs_root) / name
+    led = H.TaskLedger(job_dir / 'ledger.json')
+    led.init(name, prompt, subquestions=[dec['query']])
+    led.start_research(net)
+    print(f'cachy-ask: routing to {research_mode} search (net={net}, profile={dec["profile"]}, job={name}) — {dec["reason"]}', file=sys.stderr)
+    _rc, actual_dir, gate_res = research_fn(name, dec['query'], net, dec['profile'],
+                                            use_minicheck=use_minicheck, js_fallback=js_fallback)
+    led.record_gate(gate_res)
+    summary = format_gate_summary(name, actual_dir, gate_res)
+    print('\n' + summary, file=sys.stderr)
+    if confirm_fn is None:
+        try:
+            ans_yn = input('Approve these verified notes to answer your prompt? [y/N]: ').strip().lower()
+        except EOFError:
+            ans_yn = 'n'
+        approved = ans_yn in ('y', 'yes')
+    else:
+        approved = bool(confirm_fn(summary, gate_res))
+    if not approved:
+        return {'decision': dec, 'answer': f'Stopped before approval. Review {Path(actual_dir) / "gate.md"} and run `cachy-research approve {name}` when ready.',
+                'job': name, 'approved': False, 'gate': gate_res}
+    if not approve_fn(name):
+        return {'decision': dec, 'answer': f'Approval failed for {name}.', 'job': name, 'approved': False, 'gate': gate_res}
+    led.approve('human', Path(actual_dir) / 'clean')
+    notes = load_dossier_notes(Path(actual_dir) / 'clean', gate_res)
+    answer = synthesize_answer(prompt, notes, chat_fn=chat_fn)
+    if route == 'code':
+        if build_fn(name):
+            led.start_build('none')
+            answer += f'\n\nOffline builder created: `builder-{name}` (network="none", approved notes at /workspace/dossier/).'
+    return {'decision': dec, 'answer': answer, 'job': name, 'approved': True, 'gate': gate_res}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='cachy-ask', description='Unified prompt router for Qwen4 + cachyos-replica + deepscout')
+    p.add_argument('prompt', nargs='*', help='Question or task (omit for interactive mode)')
+    p.add_argument('--dry-route', action='store_true', help='Print routing decision JSON without running a VM')
+    p.add_argument('--profile', choices=VALID_PROFILES, default=None, help='Override search profile')
+    p.add_argument('--force-net', choices=('tor', 'internet', 'none'), default=None, help='Force route (skip router)')
+    p.add_argument('--no-minicheck', action='store_true', help='Skip host MiniCheck-FT5 verification')
+    p.add_argument('--js-fallback', action='store_true', help='Enable Lightpanda sibling js-fetch fallback')
+    a = p.parse_args(argv)
+    ok_eng, why_eng = check_engine(8095)
+    if not ok_eng:
+        print(f'cachy-ask: model on 127.0.0.1:8095 failed engine gate ({why_eng})\n'
+              'Start offline first: qwen --stop && qwen --abliterated --no-web', file=sys.stderr)
+        return 1
+    if a.prompt:
+        res = handle_prompt(' '.join(a.prompt), dry_route=a.dry_route, force_net=a.force_net,
+                            profile_override=a.profile, use_minicheck=not a.no_minicheck, js_fallback=a.js_fallback)
+        print(res['answer'])
+        return 0
+    print('cachy-ask interactive mode (empty line or Ctrl-D to exit).')
+    while True:
+        try:
+            line = input('\nask> ').strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not line:
+            break
+        res = handle_prompt(line, dry_route=a.dry_route, force_net=a.force_net,
+                            profile_override=a.profile, use_minicheck=not a.no_minicheck, js_fallback=a.js_fallback)
+        print('\n' + res['answer'])
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

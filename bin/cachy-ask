@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+# Unified single-prompt harness: Qwen decides direct / web / dark (Tor) / code -> gate + MiniCheck -> [y/N] -> cited answer.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I -B "$here/../m5/ask.py" "$@"
