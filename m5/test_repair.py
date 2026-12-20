@@ -1,9 +1,8 @@
-"""Unit tests for m5/repair.py (Best-of-N coding ACI) and m5/harness.py (CaMeL orchestrator)."""
-import hashlib, sys, tempfile
+"""Unit tests for m5/repair.py (Best-of-N coding ACI)."""
+import sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import harness as H   # noqa: E402
 import repair as RP   # noqa: E402
 
 ok_all = True
@@ -48,34 +47,5 @@ with tempfile.TemporaryDirectory() as td:
     check('repair: repeated identical test failure stops early',
           not st['ok'] and len(st['attempts']) == 2 and f2.read_text() == 'x = 1\n', st)
 
-    # 5. harness.py: CaMeL state machine invariants
-    clean = td / 'clean'; clean.mkdir()
-    dos = clean / 'dossier.jsonl'; dos.write_text('{"id":1}\n')
-    sha = hashlib.sha256(dos.read_bytes()).hexdigest()
-    led = H.TaskLedger(td / 'ledger.json')
-    led.init('job1', 'Research SecureDrop', subquestions=['Who runs it?'])
-    led.start_research('tor')
-    led.record_gate({'ok': True, 'notes': 1, 'refused_notes': 0, 'clean_sha256': {'dossier.jsonl': sha}})
-
-    def expect_err(label, fn):
-        try:
-            fn()
-            check(label, False, 'did not raise HarnessError')
-        except H.HarnessError:
-            check(label, True)
-
-    expect_err('harness: rejects build before human approval', lambda: led.start_build('none'))
-    expect_err('harness: rejects auto/model self-approval', lambda: led.approve('qwen', clean))
-    dos.write_text('tampered\n')
-    expect_err('harness: rejects approval if clean dossier tampered', lambda: led.approve('aman', clean))
-    dos.write_text('{"id":1}\n')
-    led.approve('aman', clean)
-    expect_err('harness: rejects networked builder VM (CaMeL invariant)', lambda: led.start_build('tor'))
-    led.start_build('none')
-    led.finish(True, 'all tests pass')
-    check('harness: full lifecycle completes in verified state',
-          led.data['state'] == 'verified' and led.data['builder_network'] == 'none' and 'state=verified' in led.render_status(),
-          led.data)
-
-print('HARNESS & REPAIR UNIT:', 'PASS' if ok_all else 'FAIL')
+print('REPAIR UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

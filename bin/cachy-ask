@@ -5,4 +5,6 @@ bin="$here/../tui/target/release/cachy-tui"
 if [ -x "$bin" ]; then
   exec "$bin" "$@"
 fi
-exec python3 -I -B "$here/../m5/ask.py" "$@"
+echo "cachy-ask: native Rust binary not built at $bin" >&2
+echo "Run: cargo build --release --manifest-path $here/../tui/Cargo.toml" >&2
+exit 1

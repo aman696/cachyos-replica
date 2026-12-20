@@ -178,6 +178,7 @@ struct Config {
     plain: bool,
     use_minicheck: bool,
     js_fallback: bool,
+    check_engine: bool,
     profile: Option<String>,
     force_net: Option<String>,
     prompt: Vec<String>,
@@ -196,6 +197,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         plain: false,
         use_minicheck: true,
         js_fallback: false,
+        check_engine: false,
         profile: None,
         force_net: None,
         prompt: Vec::new(),
@@ -220,6 +222,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                        --force-net tor|internet|none\n\
                        --no-minicheck          Skip host MiniCheck-FT5 verifier\n\
                        --js-fallback           Enable Lightpanda sibling js-fetch VM\n\
+                       --check-engine [PORT]   Verify offline engine gate and exit (0/1)\n\
                        --plain                 Use line REPL instead of TUI"
                 );
                 std::process::exit(0);
@@ -232,6 +235,22 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--plain" => cfg.plain = true,
             "--no-minicheck" => cfg.use_minicheck = false,
             "--js-fallback" => cfg.js_fallback = true,
+            "--check-engine" => {
+                cfg.check_engine = true;
+                if let Some(next) = args.get(i + 1) {
+                    if let Ok(p) = next.parse::<u16>() {
+                        cfg.port = p;
+                        i += 1;
+                    }
+                }
+            }
+            s if s.starts_with("--check-engine=") => {
+                cfg.check_engine = true;
+                let v = &s["--check-engine=".len()..];
+                cfg.port = v
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid --check-engine port: {}", v))?;
+            }
             "--profile" => {
                 i += 1;
                 let v = args.get(i).ok_or("--profile needs plain|short|deep")?;
@@ -403,6 +422,28 @@ fn clamp_scroll(scroll: usize, total: usize, view_h: usize) -> usize {
     scroll.min(total.saturating_sub(view_h.max(1)))
 }
 
+fn answer_inline(
+    prompt: &str,
+    history: &[Turn],
+    is_code: bool,
+    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut msgs = Vec::new();
+    let st = history.len().saturating_sub(harness::MAX_HISTORY_TURNS);
+    for h in &history[st..] {
+        msgs.push(("user".into(), h.user.chars().take(2000).collect()));
+        msgs.push(("assistant".into(), h.assistant.chars().take(2000).collect()));
+    }
+    msgs.push(("user".into(), prompt.to_string()));
+    if is_code {
+        let mut ans = chat(&msgs, 2000, 0.2, "low")?;
+        ans.push_str("\n\n_Note: answered inline (no files edited). Use `cachy-dev` to run/edit inside an offline VM._");
+        Ok(ans)
+    } else {
+        chat(&msgs, 1500, 0.3, "low")
+    }
+}
+
 // ---------------------------------------------------------------- Native turn execution
 fn execute_turn(
     cfg: &Config,
@@ -436,14 +477,7 @@ fn execute_turn(
     }
     if dec.route == "direct" {
         status("Thinking (direct)...");
-        let mut msgs = Vec::new();
-        let st = history.len().saturating_sub(harness::MAX_HISTORY_TURNS);
-        for h in &history[st..] {
-            msgs.push(("user".into(), h.user.chars().take(2000).collect()));
-            msgs.push(("assistant".into(), h.assistant.chars().take(2000).collect()));
-        }
-        msgs.push(("user".into(), prompt.to_string()));
-        let ans = chat(&msgs, 1500, 0.3, "low")?;
+        let ans = answer_inline(prompt, history, false, &mut chat)?;
         return Ok((dec, ans));
     }
     let research_mode = if dec.route == "web" || dec.route == "dark" {
@@ -452,13 +486,10 @@ fn execute_turn(
         dec.needs_research.as_str()
     };
     if dec.route == "code" && research_mode == "none" {
-        return Ok((
-            dec.clone(),
-            format!(
-                "[route=code] No web/dark research needed ({}).\nRun an offline builder session (network=\"none\") with `cachy-dev`, or pass --force-net tor|internet.",
-                dec.reason
-            ),
-        ));
+        status("Thinking (code, inline)...");
+        meta(&format!("routing -> code (inline, no research) — {}", dec.reason));
+        let ans = answer_inline(prompt, history, true, &mut chat)?;
+        return Ok((dec, ans));
     }
     let net = if research_mode == "dark" { "tor" } else { "internet" };
     let name = harness::slug(if net == "tor" { "dark" } else { "web" });
@@ -1040,6 +1071,18 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if cfg.check_engine {
+        match engine::verify_port(cfg.port) {
+            Ok(()) => {
+                println!("OK 127.0.0.1:{}", cfg.port);
+                std::process::exit(0);
+            }
+            Err(why) => {
+                eprintln!("FAIL 127.0.0.1:{}: {}", cfg.port, why);
+                std::process::exit(1);
+            }
+        }
+    }
     let init_res = if cfg.abliterated || cfg.start || cfg.restart {
         engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &mut |s| {
             eprintln!("cachy-ask: {}", s);
@@ -1263,5 +1306,46 @@ mod tests {
     fn engine_gate_fails_cleanly_on_unused_port() {
         let err = engine::verify_port(59997).unwrap_err();
         assert!(err.contains("nothing"));
+    }
+
+    #[test]
+    fn router_injects_utc_date_and_force_net() {
+        let mut seen_sys = String::new();
+        let mut fake = |m: &[(String, String)], _mt: u64, _t: f64, _e: &str| {
+            seen_sys = m[0].1.clone();
+            Ok(r#"{"route":"web","profile":"plain","query":"linux kernel","needs_research":"web","reason":"fresh"}"#.into())
+        };
+        let dec = harness::route_prompt("latest kernel", None, None, &[], &mut fake).unwrap();
+        let forced = harness::route_prompt("q", Some("tor"), Some("deep"), &[], &mut fake).unwrap();
+        assert_eq!(dec.route, "web");
+        assert!(seen_sys.contains("Today (UTC): "));
+        assert_eq!(forced.route, "dark");
+        assert_eq!(forced.profile, "deep");
+    }
+
+    #[test]
+    fn inline_code_appends_cachy_dev_note_and_dossier_flags() {
+        let mut fake = |m: &[(String, String)], mt: u64, _t: f64, _e: &str| {
+            assert_eq!(mt, 2000);
+            assert_eq!(m.last().unwrap().1, "write add");
+            Ok("def add(a, b): return a + b".into())
+        };
+        let ans = answer_inline("write add", &[], true, &mut fake).unwrap();
+        assert!(ans.contains("def add"));
+        assert!(ans.contains("cachy-dev"));
+
+        let tmp = env::temp_dir().join(format!("cachy_rs_dos_{}", harness::slug("d")));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("dossier.jsonl"),
+            "{\"id\":1,\"kind\":\"onion\",\"claim\":\"c1\",\"quote\":\"q1\",\"url\":\"http://a.onion\"}\n",
+        )
+        .unwrap();
+        let g = json::parse(r#"{"minicheck":{"flagged":["n1"],"scores":{"n1":0.12}}}"#).unwrap();
+        let notes = harness::load_dossier_notes(&tmp, &g);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].flagged);
+        assert_eq!(notes[0].mc_score, Some(0.12));
+        let _ = fs::remove_dir_all(tmp);
     }
 }

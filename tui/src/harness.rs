@@ -1,6 +1,5 @@
 //! Native Rust CaMeL TaskLedger, Qwen router, dossier loader, and synthesis orchestrator.
-//! Replaces `m5/ask.py` + `m5/harness.py` runtime inside the native binary; invokes
-//! `bin/cachy-research` only when a quarantined web/dark search VM is actually needed.
+//! Invokes `bin/cachy-research` only when a quarantined web/dark search VM is actually needed.
 
 use crate::json::{self, Val};
 use std::collections::{BTreeMap, HashSet};
@@ -132,8 +131,11 @@ pub fn route_prompt(
             hist_txt, prompt
         )
     };
+    let today = now_iso_utc();
+    let date_str = today.get(..10).unwrap_or("unknown");
+    let sys_prompt = format!("{}\nToday (UTC): {}.", ROUTER_SYSTEM, date_str);
     let msgs = vec![
-        ("system".into(), ROUTER_SYSTEM.into()),
+        ("system".into(), sys_prompt),
         ("user".into(), user_msg),
     ];
     let raw = chat(&msgs, 220, 0.0, "off")?;
