@@ -9,7 +9,7 @@ MAX_REQ = 2 * 2**20            # request body
 MAX_RESP = 16 * 2**20          # streamed response
 MAX_SECONDS = 900              # wall time per request
 MAX_TOKENS_CAP = 32768
-DENY_KEYS = re.compile(r'^(strata|mcp|tools_host|server_tools|web_search|plugins|extra_body|api_key|base_url|n|logprobs|top_logprobs)', re.I)
+DENY_KEYS = re.compile(r'^(strata|mcp|tools_host|server_tools|web_search|plugins|extra_body|api_key|base_url|n$|logprobs|top_logprobs)', re.I)
 # field -> validator (returns cleaned value or raises ValueError)
 def _num(lo, hi):
     def f(v):
@@ -295,7 +295,7 @@ class HostRelay(threading.Thread):
             conn.request(method, path, body=clean if method == 'POST' else None,
                          headers={'Content-Type': 'application/json', 'Authorization': 'Bearer relay'} if method == 'POST' else {})
             resp = conn.getresponse()
-            ctype = (resp.getheader('Content-Type') or 'application/octet-stream').split(';')[0].strip()
+            ctype = (resp.getheader('Content-Type') or 'application/octet-stream').split(';')[0].strip().lower()
             if not re.fullmatch(r'[a-z]+/[a-z0-9.+-]+', ctype): ctype = 'application/octet-stream'
             self._send(f, f'RSP {pfx}{resp.status} {ctype}\n'.encode())
             sent_header = True

@@ -73,6 +73,7 @@ fn find_listener_pid(port: u16) -> Option<u32> {
     let Ok(rd) = fs::read_dir("/proc") else {
         return None;
     };
+    let mut owners = Vec::new();
     for ent in rd.flatten() {
         let name = ent.file_name();
         let Some(ns) = name.to_str() else { continue };
@@ -82,20 +83,20 @@ fn find_listener_pid(port: u16) -> Option<u32> {
         };
         for fd in fds.flatten() {
             if let Ok(link) = fs::read_link(fd.path()) {
-                if let Some(ls) = link.to_str() {
-                    if let Some(inner) = ls
-                        .strip_prefix("socket:[")
-                        .and_then(|s| s.strip_suffix(']'))
-                    {
-                        if inodes.contains(inner) {
-                            return Some(pid);
-                        }
+                if let Some(inner) = link
+                    .to_str()
+                    .and_then(|s| s.strip_prefix("socket:["))
+                    .and_then(|s| s.strip_suffix(']'))
+                {
+                    if inodes.contains(inner) {
+                        owners.push(pid);
+                        break;
                     }
                 }
             }
         }
     }
-    None
+    owners.into_iter().min()
 }
 
 fn read_cmdline(pid: u32) -> Result<Vec<String>, ()> {
@@ -130,17 +131,26 @@ fn process_tree(root: u32) -> Vec<u32> {
             }
         }
     }
-    // Walk up one level if listener is child of launcher (matches python engine_gate.verify_port).
-    let top = ppid_map
-        .get(&root)
-        .copied()
-        .filter(|&pp| {
-            pp > 1
-                && read_cmdline(pp)
-                    .map(|c| c.iter().any(|a| a.contains("strata") || a.contains("run-qwen4")))
-                    .unwrap_or(false)
-        })
-        .unwrap_or(root);
+    // Walk up to 4 levels looking for serve/server.py, then verify its parent's descendant tree (mirrors engine_gate.py).
+    let mut top = root;
+    let mut cur = root;
+    for _ in 0..4 {
+        if let Ok(c) = read_cmdline(cur) {
+            if c.iter().any(|a| a.ends_with("serve/server.py")) {
+                if let Some(&pp) = ppid_map.get(&cur) {
+                    if pp > 1 {
+                        top = pp;
+                    }
+                }
+                break;
+            }
+        }
+        let Some(&pp) = ppid_map.get(&cur) else { break };
+        if pp <= 1 {
+            break;
+        }
+        cur = pp;
+    }
     let mut out = Vec::new();
     let mut todo = vec![top];
     let mut seen = HashSet::new();
@@ -271,20 +281,76 @@ pub fn verify_port(port: u16) -> Result<(), String> {
             problems.push("cannot read server environment".to_string());
         }
     } else if allow_llama && llama_servers.len() == 1 {
-        let (_, ref c) = llama_servers[0];
-        if !c.iter().any(|a| a == "--no-webui") {
+        let (pid, ref c) = llama_servers[0];
+        if !c.iter().any(|a| a == "--no-webui" || a == "--no-ui") {
             problems.push("llama-server lacks --no-webui".to_string());
+        }
+        if !c
+            .iter()
+            .any(|a| a == "--no-webui-mcp-proxy" || a == "--no-ui-mcp-proxy")
+        {
+            problems.push("llama-server lacks --no-webui-mcp-proxy".to_string());
+        }
+        let host_ok = c
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--host")
+            .all(|(i, _)| c.get(i + 1).map(|h| h == "127.0.0.1").unwrap_or(false))
+            && c.iter().any(|a| a == "--host");
+        if !host_ok {
+            problems.push("llama-server not bound strictly to --host 127.0.0.1".to_string());
         }
         let bad: Vec<&str> = c
             .iter()
             .filter_map(|a| {
                 let flag = a.split('=').next().unwrap_or(a);
-                FORBIDDEN_LLAMA_ARGS.iter().copied().find(|&f| f == flag)
+                if flag.starts_with("--mcp") {
+                    Some(flag)
+                } else {
+                    FORBIDDEN_LLAMA_ARGS.iter().copied().find(|&f| f == flag)
+                }
             })
             .collect();
         if !bad.is_empty() {
             problems.push(format!("llama-server has forbidden args {:?}", bad));
         }
+        if let Ok(raw_env) = fs::read(format!("/proc/{}/environ", pid)) {
+            let bad_env: Vec<String> = raw_env
+                .split(|&b| b == 0)
+                .filter_map(|entry| {
+                    let key = entry.split(|&b| b == b'=').next()?;
+                    let ks = String::from_utf8_lossy(key).into_owned();
+                    let up = ks.to_ascii_uppercase();
+                    if up.contains("MCP")
+                        || matches!(
+                            up.as_str(),
+                            s if s.starts_with("LLAMA_ARG_TOOLS")
+                                || s.starts_with("LLAMA_ARG_AGENT")
+                                || s.starts_with("LLAMA_ARG_UI_MCP_PROXY")
+                                || s.starts_with("LLAMA_ARG_UI_AGENT")
+                                || s.starts_with("LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS")
+                                || s.starts_with("LLAMA_ARG_MEDIA_PATH")
+                                || s.starts_with("LLAMA_ARG_STATIC_PATH")
+                        )
+                    {
+                        Some(ks)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !bad_env.is_empty() {
+                problems.push(format!("llama-server environment has forbidden vars {:?}", bad_env));
+            }
+        } else {
+            problems.push("cannot read llama-server environment".to_string());
+        }
+    } else if allow_llama {
+        problems.push(format!(
+            "expected exactly 1 Strata or llama-server process, found Strata={} llama={}",
+            servers.len(),
+            llama_servers.len()
+        ));
     } else {
         problems.push(format!(
             "expected exactly 1 Strata server process, found {}",
@@ -337,13 +403,18 @@ pub fn ensure_qwen_offline(
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
+                let mut stopped = false;
                 for _ in 0..20 {
                     if let Err(e) = verify_port(port) {
-                        if e.contains("nothing") {
+                        if e.contains("nothing (owned by this user) listens") {
+                            stopped = true;
                             break;
                         }
                     }
                     thread::sleep(Duration::from_millis(500));
+                }
+                if !stopped {
+                    return Err(format!("existing server on port {} did not stop cleanly", port));
                 }
             }
         }
@@ -361,8 +432,13 @@ pub fn ensure_qwen_offline(
     } else {
         "Starting Qwen offline..."
     });
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to launch run-qwen4.sh: {}", e))?;
+    // Reap child in background thread to prevent zombies while leaving server alive.
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
     let deadline = Instant::now() + Duration::from_secs(wait_s);
     while Instant::now() < deadline {
         if verify_port(port).is_ok() {
@@ -436,19 +512,34 @@ pub fn chat_completions(
     stream
         .read_to_end(&mut raw)
         .map_err(|e| format!("read failed: {}", e))?;
-    let text = String::from_utf8_lossy(&raw);
-    let (head, rest) = text
-        .split_once("\r\n\r\n")
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| "malformed HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let rest_bytes = &raw[sep + 4..];
     let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") && !status_line.ends_with(" 200") {
-        return Err(format!("Qwen HTTP error: {} ({})", status_line, &rest.chars().take(200).collect::<String>()));
+    if status_line.split_whitespace().nth(1) != Some("200") {
+        let snippet = String::from_utf8_lossy(&rest_bytes[..rest_bytes.len().min(200)]);
+        return Err(format!("Qwen HTTP error: {} ({})", status_line, snippet));
     }
-    let body_str = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        decode_chunked(rest)
+    let is_chunked = head.lines().any(|ln| {
+        if let Some((k, v)) = ln.split_once(':') {
+            k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase()
+                    .split(',')
+                    .any(|tok| tok.trim() == "chunked")
+        } else {
+            false
+        }
+    });
+    let body_bytes = if is_chunked {
+        decode_chunked_bytes(rest_bytes)?
     } else {
-        rest.to_string()
+        rest_bytes.to_vec()
     };
+    let body_str =
+        String::from_utf8(body_bytes).map_err(|e| format!("invalid UTF-8 from Qwen: {}", e))?;
     let parsed = json::parse(&body_str).map_err(|e| format!("invalid JSON from Qwen: {}", e))?;
     let content = parsed
         .get("choices")
@@ -460,19 +551,35 @@ pub fn chat_completions(
     Ok(content.trim().to_string())
 }
 
-pub fn decode_chunked(input: &str) -> String {
-    let mut out = String::new();
+pub fn decode_chunked_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
     let mut rest = input;
-    while let Some((sz_line, after)) = rest.split_once("\r\n") {
+    while let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") {
+        let sz_line = std::str::from_utf8(&rest[..pos])
+            .map_err(|_| "invalid chunk size header".to_string())?;
         let hex = sz_line.split(';').next().unwrap_or("").trim();
-        let Ok(sz) = usize::from_str_radix(hex, 16) else {
-            break;
-        };
-        if sz == 0 || after.len() < sz {
-            break;
+        let sz = usize::from_str_radix(hex, 16)
+            .map_err(|_| format!("bad chunk size '{}'", hex))?;
+        rest = &rest[pos + 2..];
+        if sz == 0 {
+            return Ok(out);
         }
-        out.push_str(&after[..sz]);
-        rest = after[sz..].strip_prefix("\r\n").unwrap_or(&after[sz..]);
+        if rest.len() < sz {
+            return Err("truncated chunk body".to_string());
+        }
+        out.extend_from_slice(&rest[..sz]);
+        rest = &rest[sz..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        } else if !rest.is_empty() {
+            return Err("missing chunk CRLF trailer".to_string());
+        }
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+pub fn decode_chunked(input: &str) -> String {
+    let b = decode_chunked_bytes(input.as_bytes()).unwrap_or_default();
+    String::from_utf8_lossy(&b).into_owned()
 }

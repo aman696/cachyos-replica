@@ -10,7 +10,8 @@ You type a question or task; Qwen (via the verified offline engine on 127.0.0.1:
 Security invariants (CaMeL):
   - Never executes commands from untrusted web/onion text.
   - Fails fast if 127.0.0.1:8095 fails m4/engine_gate.py verification.
-  - Never auto-approves untrusted dossiers: always shows gate summary and asks [y/N] before synthesizing/building.
+  - Clean read-only web/dark answers run seamlessly when gate_ok=True (pass --strict-confirm for [y/N] on every turn).
+  - Always requires human [y/N] on gate PROBLEMS or before creating any offline builder-* execution VM.
 """
 import argparse, hashlib, importlib.util, json, os, subprocess as sp, sys, time, urllib.request
 from pathlib import Path

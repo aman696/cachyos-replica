@@ -82,7 +82,8 @@ if [[ -s /cachy/setup.sh ]]; then (cd /workspace && bash /cachy/setup.sh) > /tmp
 shell_loop=$!
 
 exec 4<>"$CTL"
-reply() { printf '%s\n' "$*" >&4; }
+exec 9>/tmp/cachy-ctl.lock
+reply() { flock -x 9; printf '%s\n' "$*" >&4; flock -u 9; }
 reply "0 EVENT ready imported=$imported history=$nhist nproc=$(nproc) mem_kib=$(awk '/MemTotal/{print $2}' /proc/meminfo) workspace_kib=$(df -k --output=size /workspace | tail -1 | tr -d ' ')"
 log "ready"
 while IFS=' ' read -r -u 4 id verb a1 a2 rest; do

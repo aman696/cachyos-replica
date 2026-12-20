@@ -23,12 +23,14 @@ def layer_key(packages, mtree_hashes=None, builder_version=BUILDER_VERSION):
 def check_conflicts(layer_files):
     """Raise LayerConflictError if the same regular file path appears in two different layers.
     Shared directories (trailing '/') are harmless."""
+    import posixpath
     owner = {}
     for layer_name, files in layer_files.items():
         for raw in files:
-            p = '/' + str(raw).lstrip('/')
-            if p.endswith('/'):
+            s = str(raw)
+            if s.endswith('/'):
                 continue
+            p = posixpath.normpath('/' + s.lstrip('/'))
             prev = owner.get(p)
             if prev is not None and prev != layer_name:
                 raise LayerConflictError(f'file conflict: {p} in both {prev} and {layer_name}')
@@ -62,10 +64,30 @@ class LayerStore:
         return json.loads(self.trust_path.read_text())
 
     def save_trust(self, data):
+        import fcntl
         self.trust_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_p = self.trust_path.with_name(self.trust_path.name + '.lock')
         tmp = self.trust_path.with_name(self.trust_path.name + f'.tmp{os.getpid()}')
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + '\n')
-        os.replace(tmp, self.trust_path)
+        with open(lock_p, 'a+') as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            with open(tmp, 'w') as f:
+                f.write(json.dumps(data, indent=1, sort_keys=True) + '\n')
+                f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, self.trust_path)
+
+    def touch(self, refs):
+        """Update last_used timestamps for layers attached at VM boot (true LRU for gc-layers)."""
+        if not refs:
+            return
+        now = time.time()
+        trust = self.load_trust()
+        changed = False
+        for r in refs:
+            if r in trust:
+                trust[r]['last_used'] = now
+                changed = True
+        if changed:
+            self.save_trust(trust)
 
     def plan(self, groups, mtree_by_layer=None, builder_version=BUILDER_VERSION):
         """Given {layer_name: {pkg: ver-rel}}, return reuse/build plan without rebuilding unchanged layers."""

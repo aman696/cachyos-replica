@@ -17,9 +17,23 @@ use std::ffi::c_void;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+const SIGTERM: i32 = 15;
+const SIGHUP: i32 = 1;
+const EINTR: i32 = 4;
+
+extern "C" fn on_stop_signal(_sig: i32) {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+extern "C" {
+    fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+}
 
 const MAX_ENTRIES: usize = 200;
 const MAX_LINES: usize = 2000;
@@ -226,6 +240,13 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.profile = Some(v.clone());
             }
+            s if s.starts_with("--profile=") => {
+                let v = &s["--profile=".len()..];
+                if !matches!(v, "plain" | "short" | "deep") {
+                    return Err(format!("invalid --profile: {}", v));
+                }
+                cfg.profile = Some(v.to_string());
+            }
             "--force-net" => {
                 i += 1;
                 let v = args.get(i).ok_or("--force-net needs tor|internet|none")?;
@@ -233,6 +254,13 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     return Err(format!("invalid --force-net: {}", v));
                 }
                 cfg.force_net = Some(v.clone());
+            }
+            s if s.starts_with("--force-net=") => {
+                let v = &s["--force-net=".len()..];
+                if !matches!(v, "tor" | "internet" | "none") {
+                    return Err(format!("invalid --force-net: {}", v));
+                }
+                cfg.force_net = Some(v.to_string());
             }
             s if s.starts_with('-') => return Err(format!("unknown option: {}", s)),
             s => cfg.prompt.push(s.to_string()),
@@ -434,7 +462,7 @@ fn execute_turn(
     }
     let net = if research_mode == "dark" { "tor" } else { "internet" };
     let name = harness::slug(if net == "tor" { "dark" } else { "web" });
-    let job_dir = PathBuf::from(harness::DEFAULT_JOBS_ROOT).join(&name);
+    let job_dir = harness::jobs_root().join(&name);
     let mut led = TaskLedger::init(job_dir.join("ledger.json"), &name, prompt)?;
     led.start_research(net)?;
     meta(&format!(
@@ -467,10 +495,10 @@ fn execute_turn(
                 ),
             ));
         }
+        led.approve("human", &actual_dir.join("clean"))?;
         if !harness::run_research_subcmd(&cfg.repo_root, "approve", &name) {
             return Ok((dec, format!("Approval failed for {}.", name)));
         }
-        led.approve("human")?;
     }
     status("Synthesizing cited answer...");
     let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
@@ -651,7 +679,8 @@ impl App {
             UiEvent::Meta(m) => self.add(Role::Meta, m),
             UiEvent::Confirm(_summary, reply_tx) => {
                 self.pending_confirm = Some(reply_tx);
-                self.busy_stage = "APPROVE? Press [y] to approve or [n] to cancel".into();
+                self.scroll = 0;
+                self.busy_stage = "APPROVE? Press [y] to approve or [n] to cancel (PgUp/PgDn scroll)".into();
             }
             UiEvent::Done(prompt, dec, ans) => {
                 self.busy = false;
@@ -767,22 +796,32 @@ impl App {
     }
 
     fn handle_key(&mut self, bytes: &[u8], tx: &Sender<UiEvent>) {
-        if let Some(reply_tx) = self.pending_confirm.take() {
-            if let Some(&b) = bytes.first() {
-                if matches!(b, b'y' | b'Y' | b'n' | b'N' | 27) {
-                    let _ = reply_tx.send(matches!(b, b'y' | b'Y'));
-                    return;
-                } else if b == 3 {
-                    let _ = reply_tx.send(false);
-                    self.quit = true;
-                    return;
-                }
-            }
-            self.pending_confirm = Some(reply_tx);
-            return;
-        }
         let (rows, _) = term_size();
         let page = rows.saturating_sub(5).max(1);
+        if let Some(reply_tx) = self.pending_confirm.take() {
+            match bytes {
+                b"\x1b[5~" => {
+                    self.scroll += page;
+                    self.pending_confirm = Some(reply_tx);
+                }
+                b"\x1b[6~" => {
+                    self.scroll = self.scroll.saturating_sub(page);
+                    self.pending_confirm = Some(reply_tx);
+                }
+                [b'y'] | [b'Y'] => {
+                    let _ = reply_tx.send(true);
+                }
+                [b'n'] | [b'N'] | [27] => {
+                    let _ = reply_tx.send(false);
+                }
+                [3] => {
+                    let _ = reply_tx.send(false);
+                    self.quit = true;
+                }
+                _ => self.pending_confirm = Some(reply_tx),
+            }
+            return;
+        }
         match bytes {
             [3] => self.quit = true,
             [4] if self.input.is_empty() && !self.busy => self.quit = true,
@@ -909,19 +948,68 @@ fn is_tty() -> bool {
     unsafe { ioctl(0, TIOCGWINSZ, &mut ws) == 0 && ioctl(1, TIOCGWINSZ, &mut ws) == 0 }
 }
 
+fn next_key_event(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    if buf.is_empty() {
+        return None;
+    }
+    let b0 = buf[0];
+    if b0 == 0x1b {
+        if buf.len() == 1 {
+            return Some(buf.drain(..1).collect());
+        }
+        if buf[1] == b'[' {
+            // CSI sequence: ends at byte in 0x40..=0x7E.
+            if let Some(pos) = buf[2..].iter().position(|&b| (0x40..=0x7E).contains(&b)) {
+                let end = 2 + pos + 1;
+                return Some(buf.drain(..end).collect());
+            }
+            if buf.len() < 16 {
+                return None; // wait for rest of escape sequence
+            }
+        }
+        return Some(buf.drain(..1).collect());
+    }
+    if b0 < 0x80 {
+        return Some(buf.drain(..1).collect());
+    }
+    let width = if b0 & 0xE0 == 0xC0 {
+        2
+    } else if b0 & 0xF0 == 0xE0 {
+        3
+    } else {
+        4
+    };
+    if buf.len() < width {
+        return None; // incomplete UTF-8 char
+    }
+    Some(buf.drain(..width).collect())
+}
+
 fn run_tui(cfg: Config) -> io::Result<()> {
     let _guard = RawGuard::enter()?;
     let (tx, rx): (Sender<UiEvent>, Receiver<UiEvent>) = mpsc::channel();
     let mut app = App::new(cfg);
-    let mut keybuf = [0u8; 32];
-    while !app.quit {
+    let mut keybuf = [0u8; 64];
+    let mut pending = Vec::<u8>::new();
+    while !app.quit && !STOP_REQUESTED.load(Ordering::SeqCst) {
         while let Ok(ev) = rx.try_recv() {
             app.apply_event(ev);
         }
         app.draw()?;
         let n = unsafe { read(STDIN_FD, keybuf.as_mut_ptr().cast::<c_void>(), keybuf.len()) };
         if n > 0 {
-            app.handle_key(&keybuf[..n as usize], &tx);
+            pending.extend_from_slice(&keybuf[..n as usize]);
+            while let Some(ev_bytes) = next_key_event(&mut pending) {
+                app.handle_key(&ev_bytes, &tx);
+                if app.quit {
+                    break;
+                }
+            }
+        } else if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(EINTR) {
+                break;
+            }
         } else {
             thread::sleep(Duration::from_millis(10));
         }
@@ -940,6 +1028,10 @@ fn cli_confirm(summary: &str) -> bool {
 }
 
 fn main() {
+    unsafe {
+        signal(SIGTERM, on_stop_signal);
+        signal(SIGHUP, on_stop_signal);
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match parse_args(&args) {
         Ok(c) => c,
@@ -1084,18 +1176,62 @@ mod tests {
 
     #[test]
     fn ledger_camel_invariants() {
-        let tmp = env::temp_dir().join(format!("cachy_rs_led_{}.json", harness::slug("t")));
-        let mut led = TaskLedger::init(tmp.clone(), "t1", "goal").unwrap();
+        let tmp_dir = env::temp_dir().join(format!("cachy_rs_led_{}", harness::slug("t")));
+        let clean = tmp_dir.join("clean");
+        fs::create_dir_all(&clean).unwrap();
+        let dos = clean.join("dossier.jsonl");
+        fs::write(&dos, b"{\"id\":1}\n").unwrap();
+        let sha = harness::sha256_hex(b"{\"id\":1}\n");
+        let mut led = TaskLedger::init(tmp_dir.join("ledger.json"), "t1", "goal").unwrap();
+        assert!(led.record_gate(&json::parse(r#"{"ok":true}"#).unwrap()).is_err());
         led.start_research("tor").unwrap();
-        let g = json::parse(r#"{"ok":true,"notes":1}"#).unwrap();
+        let g = json::parse(&format!(
+            r#"{{"ok":true,"notes":1,"refused_notes":0,"clean_sha256":{{"dossier.jsonl":"{}"}}}}"#,
+            sha
+        ))
+        .unwrap();
         led.record_gate(&g).unwrap();
         assert!(led.start_build("none").is_err());
-        assert!(led.approve("qwen").is_err());
-        led.approve("aman").unwrap();
+        assert!(led.approve("qwen", &clean).is_err());
+        fs::write(&dos, b"tampered\n").unwrap();
+        assert!(led.approve("aman", &clean).is_err());
+        fs::write(&dos, b"{\"id\":1}\n").unwrap();
+        led.approve("aman", &clean).unwrap();
         assert!(led.start_build("tor").is_err());
         led.start_build("none").unwrap();
         assert_eq!(led.state(), "building");
-        let _ = fs::remove_file(tmp);
+        led.finish(true, "ok").unwrap();
+        assert_eq!(led.state(), "verified");
+        let _ = fs::remove_dir_all(tmp_dir);
+    }
+
+    #[test]
+    fn json_surrogate_and_strict_numbers() {
+        assert!(json::parse(r#""\uD800\u0041""#).is_ok());
+        assert!(json::parse("01").is_err());
+        assert!(json::parse("1e999").is_err());
+        assert!(json::parse(r#""bad\x""#).is_err());
+        assert_eq!(json::parse("1.9").unwrap().as_u64(), None);
+        assert_eq!(json::parse("42").unwrap().as_u64(), Some(42));
+    }
+
+    #[test]
+    fn key_event_buffering_and_chunked_utf8() {
+        let mut b = b"ab\x1b[5~\r".to_vec();
+        assert_eq!(next_key_event(&mut b).as_deref(), Some(&b"a"[..]));
+        assert_eq!(next_key_event(&mut b).as_deref(), Some(&b"b"[..]));
+        assert_eq!(next_key_event(&mut b).as_deref(), Some(&b"\x1b[5~"[..]));
+        assert_eq!(next_key_event(&mut b).as_deref(), Some(&b"\r"[..]));
+        let cjk = "a\u{2713}".as_bytes();
+        let chunked = format!("2\r\n{}\r\n2\r\n{}\r\n0\r\n\r\n", unsafe { std::str::from_utf8_unchecked(&cjk[..2]) }, "");
+        let _ = chunked;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"2\r\n");
+        raw.extend_from_slice(&cjk[..2]);
+        raw.extend_from_slice(b"\r\n2\r\n");
+        raw.extend_from_slice(&cjk[2..]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(engine::decode_chunked_bytes(&raw).unwrap(), cjk);
     }
 
     #[test]

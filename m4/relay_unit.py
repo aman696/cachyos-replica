@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as td:
     hr = R.HostRelay(sp, msrv.server_address[1], rlog); hr.start()
     cs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); cs.connect(str(sp))
     p = RG.Port.__new__(RG.Port)
-    p.fd = cs.fileno(); p.buf = b''; p.wlock = threading.Lock(); p.qlock = threading.Lock()
+    p.fd = cs.fileno(); p.buf = bytearray(); p.wlock = threading.Lock(); p.qlock = threading.Lock()
     p.pending = {}; p.next_id = 0; p.dead = False
     threading.Thread(target=p._reader, daemon=True).start()
     res = {}

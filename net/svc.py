@@ -37,6 +37,8 @@ class HostService:
         except OSError: return
         self.qsrv.close(); self.qconn = c
         self.attach(c.recv, M.sock_writer(c))
+        try: self.public_sock.unlink()
+        except OSError: pass
         self.psrv = socket.socket(socket.AF_UNIX); self.psrv.bind(str(self.public_sock)); self.psrv.listen(16); os.chmod(self.public_sock, 0o600)
         threading.Thread(target=self._accept_clients, daemon=True).start()
 
@@ -48,16 +50,24 @@ class HostService:
 
     def bridge(self, c):
         """Open one stream into the guest and pipe the client socket through it."""
+        def _done(st_obj, why):
+            with self.lock: self.streams.pop(st_obj.sid, None)
         with self.lock:
             if len(self.streams) + len(self.pending) >= self.max_streams: c.close(); return
             sid = self.next_sid; self.next_sid += 1
-            w = self.pending[sid] = [threading.Event(), None]
+            st = M.Stream(self.mux, sid, c, done=_done)
+            w = self.pending[sid] = [threading.Event(), None, st]
         try: self.mux.send(M.OPEN, sid, b'svc')
-        except OSError: c.close(); self.pending.pop(sid, None); return
+        except OSError:
+            with self.lock: self.pending.pop(sid, None)
+            c.close(); return
         if not w[0].wait(OPEN_TIMEOUT) or w[1] != M.OK:
-            self.pending.pop(sid, None); c.close(); return
-        st = M.Stream(self.mux, sid, c, done=lambda st, why: self.streams.pop(st.sid, None))
-        with self.lock: self.pending.pop(sid, None); self.streams[sid] = st
+            with self.lock:
+                self.pending.pop(sid, None)
+                self.streams.pop(sid, None)
+            try: self.mux.send(M.RST, sid)
+            except OSError: pass
+            c.close(); return
         st.start()
 
     def _reader(self):
@@ -65,26 +75,33 @@ class HostService:
             while True:
                 t, sid, p = self.mux.frame()
                 if t in (M.OK, M.FAIL):
-                    w = self.pending.get(sid)
+                    with self.lock:
+                        w = self.pending.pop(sid, None)
+                        if w and t == M.OK:
+                            self.streams[sid] = w[2]   # register before waking bridge so early frames never drop
                     if w: w[1] = t; w[0].set()
                 elif t == M.OPEN: raise M.ProtocolError('guest may not open streams on the service channel')
                 else:
-                    st = self.streams.get(sid)
+                    with self.lock: st = self.streams.get(sid)
                     if st: st.feed(t, p)
         except (EOFError, OSError, M.ProtocolError) as e:
             self.logf('svc: channel closed:', e)
         finally:
             if self.mux: self.mux.dead = True
-            for w in list(self.pending.values()): w[1] = M.FAIL; w[0].set()
-            for st in list(self.streams.values()): st.close('channel closed', send_rst=False)
+            with self.lock:
+                pend = list(self.pending.values()); self.pending.clear()
+                strs = list(self.streams.values()); self.streams.clear()
+            for w in pend: w[1] = M.FAIL; w[0].set()
+            for st in strs: st.close('channel closed', send_rst=False)
 
     def close(self):
         self.stop_ev.set()
         for x in ('qsrv', 'psrv', 'qconn'):
             try: getattr(self, x).close()
             except (AttributeError, OSError): pass
-        try: self.public_sock.unlink()
-        except OSError: pass
+        for s in (self.public_sock, self.qemu_sock):
+            try: s.unlink()
+            except OSError: pass
 
 
 def guest_serve(mux, port):

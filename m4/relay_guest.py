@@ -4,15 +4,22 @@ Uses request-ID multiplexing (REQ <id> <len> -> RSP/CHUNK/END <id>) so parallel 
 import http.server, json, os, queue, sys, threading
 from pathlib import Path
 
+MAX_REQ = 2 * 2**20
+MAX_CHUNK = 256 * 2**10
+QUEUE_TIMEOUT = 900
+
 def find_port():
     for p in Path('/sys/class/virtio-ports').glob('*/name'):
-        if p.read_text().strip() == 'relay0': return '/dev/' + p.parent.name
+        try:
+            if p.read_text().strip() == 'relay0': return '/dev/' + p.parent.name
+        except OSError:
+            continue
     sys.exit('relay port not found')
 
 class Port:
     def __init__(self, dev):
         self.fd = os.open(dev, os.O_RDWR)
-        self.buf = b''
+        self.buf = bytearray()
         self.wlock = threading.Lock()
         self.qlock = threading.Lock()
         self.pending = {}
@@ -21,20 +28,24 @@ class Port:
         threading.Thread(target=self._reader, daemon=True).start()
     def _write(self, b):
         with self.wlock:
-            while b:
-                n = os.write(self.fd, b)
-                b = b[n:]
+            view = memoryview(b)
+            while view:
+                n = os.write(self.fd, view)
+                if n <= 0: raise OSError('short write on relay port')
+                view = view[n:]
     def _fill(self):
         c = os.read(self.fd, 65536)
         if not c: raise EOFError('relay port closed')
-        self.buf += c
+        self.buf.extend(c)
     def _line(self):
         while b'\n' not in self.buf: self._fill()
-        l, self.buf = self.buf.split(b'\n', 1)
-        return l.decode()
+        i = self.buf.index(b'\n')
+        l = bytes(self.buf[:i]); del self.buf[:i + 1]
+        return l.decode('utf-8', 'replace')
     def _exact(self, n):
+        if n < 0 or n > MAX_CHUNK: raise ValueError(f'bad chunk length {n}')
         while len(self.buf) < n: self._fill()
-        d, self.buf = self.buf[:n], self.buf[n:]
+        d = bytes(self.buf[:n]); del self.buf[:n]
         return d
     def _reader(self):
         try:
@@ -42,16 +53,19 @@ class Port:
                 parts = self._line().split(' ', 3)
                 kind = parts[0]
                 if kind == 'RSP' and len(parts) == 4:
-                    rid, status, ctype = int(parts[1]), int(parts[2]), parts[3]
+                    try: rid, status, ctype = int(parts[1]), int(parts[2]), parts[3]
+                    except ValueError: continue
                     q = self._get(rid)
                     if q is not None: q.put(('RSP', status, ctype))
                 elif kind == 'CHUNK' and len(parts) == 3:
-                    rid, n = int(parts[1]), int(parts[2])
+                    try: rid, n = int(parts[1]), int(parts[2])
+                    except ValueError: continue
                     data = self._exact(n)
                     q = self._get(rid)
                     if q is not None: q.put(('CHUNK', data))
                 elif kind == 'END' and len(parts) == 2:
-                    rid = int(parts[1])
+                    try: rid = int(parts[1])
+                    except ValueError: continue
                     q = self._get(rid)
                     if q is not None: q.put(('END',))
         except Exception as e:
@@ -59,12 +73,14 @@ class Port:
                 self.dead = True
                 qs = list(self.pending.values())
                 self.pending.clear()
-            for q in qs: q.put(('ERR', str(e)))
+            for q in qs:
+                try: q.put_nowait(('ERR', str(e)))
+                except queue.Full: pass
     def _get(self, rid):
         with self.qlock:
             return self.pending.get(rid)
     def request(self, env):
-        q = queue.Queue()
+        q = queue.Queue(maxsize=256)
         with self.qlock:
             if self.dead: raise EOFError('relay port closed')
             self.next_id += 1
@@ -85,23 +101,30 @@ def make_handler(port):
         protocol_version = 'HTTP/1.1'
         def log_message(self, *a): pass
         def _relay(self, method):
-            n = int(self.headers.get('Content-Length') or 0)
+            try: n = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                self.send_response(400); self.send_header('Connection', 'close'); self.end_headers(); return
+            if n < 0 or n > MAX_REQ:
+                self.send_response(413); self.send_header('Connection', 'close'); self.end_headers(); return
             body = self.rfile.read(n).decode('utf-8', 'replace') if n else ''
             env = json.dumps({'method': method, 'path': self.path, 'body': body}).encode()
             rid, q = port.request(env)
             try:
-                msg = q.get()
+                try: msg = q.get(timeout=QUEUE_TIMEOUT)
+                except queue.Empty:
+                    self.send_response(504); self.send_header('Connection', 'close'); self.end_headers(); return
                 if msg[0] != 'RSP':
                     self.send_response(502); self.send_header('Content-Type', 'application/json'); self.send_header('Connection', 'close'); self.end_headers()
                     self.wfile.write(b'{"error":{"message":"relay port closed"}}'); return
                 _, status, ctype = msg
                 self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Connection', 'close'); self.end_headers()
                 while True:
-                    ev = q.get()
+                    try: ev = q.get(timeout=QUEUE_TIMEOUT)
+                    except queue.Empty: break
                     if ev[0] == 'END': break
                     if ev[0] == 'ERR': break
                     try: self.wfile.write(ev[1]); self.wfile.flush()
-                    except BrokenPipeError: pass
+                    except (BrokenPipeError, ConnectionResetError): break
             finally:
                 port.done(rid)
                 self.close_connection = True

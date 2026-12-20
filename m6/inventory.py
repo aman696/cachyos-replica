@@ -611,7 +611,8 @@ class Inventory:
         dependency is NOT resolved automatically: it is reported in `ambiguous` and `unresolved`."""
         seen: list[str] = []; sel = set(); why = {}; unresolved = []; ambiguous = {}; inel = {}
         opt = set(optional); pref = set(prefer)
-        todo = [(r, 'root') for r in roots]
+        from collections import deque
+        todo = deque((r, 'root') for r in roots)
         deferred = []
         while todo or deferred:
             if not todo:                       # ambiguous deps: satisfied only if another edge selected a candidate
@@ -620,7 +621,7 @@ class Inventory:
                         ambiguous[dep] = cands
                         unresolved.append(f'{dep} (needed by {parent}; ambiguous: {", ".join(cands)})')
                 deferred = []; break
-            dep, parent = todo.pop(0)
+            dep, parent = todo.popleft()
             cands = self.satisfiers(dep)
             if not cands: unresolved.append(f'{dep} (needed by {parent})'); continue
             pick = next((c for c in cands if c in sel), None)

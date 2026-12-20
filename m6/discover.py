@@ -91,7 +91,7 @@ def parse_meta(data: bytes) -> dict:
     try: obj = json.loads(data)
     except (ValueError, UnicodeDecodeError): raise TraceError('meta.json is not JSON')
     want = {'mode': str, 'tracer_rc': int, 'workload_exit': int, 'elapsed_ms': int, 'mem_peak': int, 'guest_used': int, 'outputs': dict}
-    if not isinstance(obj, dict) or set(obj) != set(want) or any(not isinstance(obj[k], t) for k, t in want.items()):
+    if not isinstance(obj, dict) or set(obj) != set(want) or any(not isinstance(obj[k], t) or (t is int and isinstance(obj[k], bool)) for k, t in want.items()):
         raise TraceError('meta.json: wrong fields')
     if obj['mode'] not in ('trace', 'plain', 'overflow-selftest'): raise TraceError('meta.json: bad mode')
     for k, v in obj['outputs'].items():
@@ -124,8 +124,9 @@ def resolve_missing(inv, missing: dict) -> dict:
                 if not ok: entry['result'] = f'refused: {owners[0]}: {w}'; out['refused'][key] = f'{owners[0]}: {w}'
                 elif not any(e for e, _ in pe): entry['result'] = f'refused: {pe[0][1]}'; out['refused'][key] = pe[0][1]
                 else:
+                    first_ok = next(c for c, (e, _) in zip(cands, pe) if e)
                     entry['result'] = f'selected {owners[0]}'
-                    out['selected'].setdefault(owners[0], {'kind': 'missing-' + kind, 'name': name, 'candidate': cands[0]})
+                    out['selected'].setdefault(owners[0], {'kind': 'missing-' + kind, 'name': name, 'candidate': first_ok})
             out['entries'][key] = entry
     return out
 
@@ -148,7 +149,7 @@ def resolve(inv, trace: dict | None, missing: dict, superset: list[str], boot_ro
         paths[p] = fl
     acc = inv.accept_suggestions(paths=sorted(paths))
     rep['refused'].update(acc['refused']); rep['unknown'] = acc['unknown'][:200]; rep['unknown_count'] = len(acc['unknown'])
-    rep['ambiguous'].update(acc['ambiguous'])
+    rep['ambiguous'].update(acc['ambiguous']); rep['resolved'] = dict(acc['resolved'])
     per_pkg: dict[str, list] = {}
     accepted = set(acc['accepted'])
     for p, fl in paths.items():

@@ -337,7 +337,96 @@ pub fn synthesize_answer(
     chat(&msgs, 1400, 0.2, "off")
 }
 
-/// CaMeL TaskLedger persisted on host Linux disk.
+pub fn jobs_root() -> PathBuf {
+    std::env::var("CACHY_RESEARCH_JOBS")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_JOBS_ROOT))
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 hex digest (zero external crates).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut buf = data.to_vec();
+    buf.push(0x80);
+    while (buf.len() % 64) != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in buf.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for x in h {
+        out.push_str(&format!("{:08x}", x));
+    }
+    out
+}
+
+pub fn now_iso_utc() -> String {
+    let secs = now_unix();
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// CaMeL TaskLedger persisted on host Linux disk (SHA-256 tamper-verified, strict state guards).
 pub struct TaskLedger {
     path: PathBuf,
     state: String,
@@ -345,8 +434,11 @@ pub struct TaskLedger {
     goal: String,
     gate_ok: bool,
     notes_count: u64,
+    refused_notes: u64,
+    clean_sha256: BTreeMap<String, String>,
     builder_net: String,
     approved_by: Option<String>,
+    approved_at: Option<String>,
     history: Vec<Val>,
 }
 
@@ -354,7 +446,7 @@ impl TaskLedger {
     pub fn init(path: PathBuf, name: &str, goal: &str) -> Result<Self, String> {
         let mut h0 = BTreeMap::new();
         h0.insert("state".into(), Val::Str("init".into()));
-        h0.insert("t".into(), Val::Num(now_unix() as f64));
+        h0.insert("t".into(), Val::Str(now_iso_utc()));
         let led = Self {
             path,
             state: "init".into(),
@@ -362,8 +454,11 @@ impl TaskLedger {
             goal: goal.into(),
             gate_ok: false,
             notes_count: 0,
+            refused_notes: 0,
+            clean_sha256: BTreeMap::new(),
             builder_net: "none".into(),
             approved_by: None,
+            approved_at: None,
             history: vec![Val::Obj(h0)],
         };
         led.save()?;
@@ -377,7 +472,7 @@ impl TaskLedger {
         self.state = st.into();
         let mut entry = BTreeMap::new();
         entry.insert("state".into(), Val::Str(st.into()));
-        entry.insert("t".into(), Val::Num(now_unix() as f64));
+        entry.insert("t".into(), Val::Str(now_iso_utc()));
         entry.insert("note".into(), Val::Str(note.chars().take(200).collect()));
         self.history.push(Val::Obj(entry));
         self.save()
@@ -386,17 +481,32 @@ impl TaskLedger {
         if !matches!(net, "tor" | "internet") {
             return Err(format!("invalid scout network mode: {}", net));
         }
+        if !matches!(self.state.as_str(), "init" | "stalled") {
+            return Err(format!("cannot start research from state {}", self.state));
+        }
         self.transition("researching", &format!("scout network={}", net))
     }
     pub fn record_gate(&mut self, gate: &Val) -> Result<(), String> {
+        if self.state != "researching" {
+            return Err(format!("cannot record gate from state {}", self.state));
+        }
         self.gate_ok = gate.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
         self.notes_count = gate.get("notes").and_then(|x| x.as_u64()).unwrap_or(0);
+        self.refused_notes = gate.get("refused_notes").and_then(|x| x.as_u64()).unwrap_or(0);
+        self.clean_sha256.clear();
+        if let Some(obj) = gate.get("clean_sha256").and_then(|x| x.as_obj()) {
+            for (k, v) in obj {
+                if let Some(hs) = v.as_str() {
+                    self.clean_sha256.insert(k.clone(), hs.to_string());
+                }
+            }
+        }
         self.transition(
             "awaiting_approval",
             &format!("gate ok={} notes={}", self.gate_ok, self.notes_count),
         )
     }
-    pub fn approve(&mut self, who: &str) -> Result<(), String> {
+    pub fn approve(&mut self, who: &str, clean_dir: &Path) -> Result<(), String> {
         let low = who.trim().to_ascii_lowercase();
         if low.is_empty() || matches!(low.as_str(), "agent" | "model" | "auto" | "qwen" | "scout") {
             return Err("approval requires a human reviewer, never the agent or model".into());
@@ -404,7 +514,31 @@ impl TaskLedger {
         if self.state != "awaiting_approval" {
             return Err(format!("cannot approve from state {}", self.state));
         }
+        if !self.gate_ok {
+            return Err("cannot approve a failed gate run (gate_ok=false)".into());
+        }
+        if self.clean_sha256.is_empty() {
+            return Err("missing clean_sha256 record from gate".into());
+        }
+        let canon_dir = fs::canonicalize(clean_dir)
+            .map_err(|e| format!("invalid clean_dir: {}", e))?;
+        for (fname, want_hex) in &self.clean_sha256 {
+            if fname.starts_with('/') || fname.contains("..") || fname.contains('/') {
+                return Err(format!("unsafe filename in clean_sha256: {}", fname));
+            }
+            let p = canon_dir.join(fname);
+            let meta = fs::symlink_metadata(&p)
+                .map_err(|_| format!("missing clean file: {}", fname))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!("clean file is symlink or not regular: {}", fname));
+            }
+            let data = fs::read(&p).map_err(|e| format!("read {}: {}", fname, e))?;
+            if sha256_hex(&data) != *want_hex {
+                return Err(format!("clean file tampered after gate: {}", fname));
+            }
+        }
         self.approved_by = Some(who.trim().into());
+        self.approved_at = Some(now_iso_utc());
         self.transition("approved", &format!("approved by {}", who.trim()))
     }
     pub fn start_build(&mut self, network: &str) -> Result<(), String> {
@@ -417,9 +551,20 @@ impl TaskLedger {
         self.builder_net = "none".into();
         self.transition("building", "offline builder started")
     }
+    #[allow(dead_code)]
+    pub fn finish(&mut self, verified: bool, note: &str) -> Result<(), String> {
+        if self.state != "building" {
+            return Err(format!("cannot finish from state {}", self.state));
+        }
+        self.transition(if verified { "verified" } else { "stalled" }, note)
+    }
     fn save(&self) -> Result<(), String> {
         if let Some(par) = self.path.parent() {
             fs::create_dir_all(par).map_err(|e| format!("mkdir ledger: {}", e))?;
+        }
+        let mut sha_map = BTreeMap::new();
+        for (k, v) in &self.clean_sha256 {
+            sha_map.insert(k.clone(), Val::Str(v.clone()));
         }
         let mut m = BTreeMap::new();
         m.insert("version".into(), Val::Num(1.0));
@@ -428,6 +573,8 @@ impl TaskLedger {
         m.insert("state".into(), Val::Str(self.state.clone()));
         m.insert("gate_ok".into(), Val::Bool(self.gate_ok));
         m.insert("notes_count".into(), Val::Num(self.notes_count as f64));
+        m.insert("refused_notes".into(), Val::Num(self.refused_notes as f64));
+        m.insert("clean_sha256".into(), Val::Obj(sha_map));
         m.insert("builder_network".into(), Val::Str(self.builder_net.clone()));
         m.insert(
             "approved_by".into(),
@@ -436,9 +583,22 @@ impl TaskLedger {
                 None => Val::Null,
             },
         );
+        m.insert(
+            "approved_at".into(),
+            match &self.approved_at {
+                Some(s) => Val::Str(s.clone()),
+                None => Val::Null,
+            },
+        );
         m.insert("history".into(), Val::Arr(self.history.clone()));
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, Val::Obj(m).to_json()).map_err(|e| format!("write ledger: {}", e))?;
+        let tmp = self.path.with_extension(format!("json.tmp{}", std::process::id()));
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).map_err(|e| format!("write ledger: {}", e))?;
+            f.write_all(Val::Obj(m).to_json().as_bytes())
+                .map_err(|e| format!("write ledger: {}", e))?;
+            f.sync_all().map_err(|e| format!("fsync ledger: {}", e))?;
+        }
         fs::rename(&tmp, &self.path).map_err(|e| format!("rename ledger: {}", e))
     }
 }
@@ -462,18 +622,26 @@ pub fn run_cachy_research(
     if js_fallback {
         cmd.args(["--js-fallback", "on"]);
     }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Ok(mut child) = cmd.spawn() {
-        if let Some(err) = child.stderr.take() {
-            for ln in BufReader::new(err).lines().flatten() {
-                if !ln.trim().is_empty() {
-                    status(&ln);
+    // Never pipe unread stdout (prevents >64 KiB pipe deadlock).
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if let Some(err) = child.stderr.take() {
+                for ln in BufReader::new(err).lines().flatten() {
+                    if !ln.trim().is_empty() {
+                        status(&ln);
+                    }
                 }
             }
+            match child.wait() {
+                Ok(st) if !st.success() => status(&format!("cachy-research exited with {}", st)),
+                Err(e) => status(&format!("cachy-research wait error: {}", e)),
+                _ => {}
+            }
         }
-        let _ = child.wait();
+        Err(e) => status(&format!("failed to start cachy-research: {}", e)),
     }
-    let job_dir = PathBuf::from(DEFAULT_JOBS_ROOT).join(name);
+    let job_dir = jobs_root().join(name);
     let gp = job_dir.join("gate.json");
     let gate = fs::read_to_string(&gp)
         .ok()

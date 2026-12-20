@@ -45,21 +45,35 @@ def mem_available_bytes():
         return 0
 
 
-def check_url(url):
-    """Allow only public http(s) or v3 .onion URLs. Rejects file://, loopback, LAN, metadata IPs."""
+def check_url(url, network='tor'):
+    """Allow only public http(s) or v3 .onion URLs via netproxy.check_target(). Rejects file://, CGNAT, trailing dots, short IPv4, userinfo, non-80/443."""
+    import sys
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import netproxy as NP
     sp = urlsplit(str(url))
     if sp.scheme not in ('http', 'https') or not sp.hostname:
         raise JSFetchError(f'bad URL scheme: {sp.scheme!r}')
-    host = sp.hostname.lower().strip('[]')
-    if host == 'localhost' or host.endswith('.local') or host.endswith('.cachy'):
-        raise JSFetchError(f'blocked host: {host}')
-    if not host.endswith('.onion'):
+    if sp.username is not None or sp.password is not None:
+        raise JSFetchError('userinfo in URL refused')
+    raw_host = sp.hostname.lower().strip('[]')
+    host = raw_host.rstrip('.')
+    if not host or host == 'localhost' or host.endswith(('.local', '.cachy')):
+        raise JSFetchError(f'blocked host: {raw_host}')
+    # Reject decimal/octal/short IPv4 literals (e.g. 127.1, 2130706433) before calling check_target.
+    if re.fullmatch(r'(?:\d+\.){0,3}\d+|0x[0-9a-f]+', host):
         try:
             ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            if not ip.is_global:
                 raise JSFetchError(f'blocked non-public IP: {host}')
         except ValueError:
-            pass
+            raise JSFetchError(f'blocked ambiguous numeric host: {host}')
+    port = sp.port if sp.port is not None else (443 if sp.scheme == 'https' else 80)
+    try:
+        NP.check_target(host, port, tor=(network == 'tor'))
+    except Exception as e:
+        raise JSFetchError(f'blocked target {host}:{port}: {e}')
     return sp.geturl()
 
 

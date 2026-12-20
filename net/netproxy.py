@@ -35,7 +35,7 @@ HEALTH_EVERY = 60
 LOG_CAP = 16 * 2**20
 DOH_IP, DOH_NAME = '1.1.1.1', 'cloudflare-dns.com'
 TRACE_NAME = 'one.one.one.one'
-DENY_SUFFIX = ('localhost', 'local', 'lan', 'home', 'internal', 'intranet', 'corp', 'private', 'arpa', 'onion', 'test', 'invalid',
+DENY_SUFFIX = ('localhost', 'local', 'lan', 'home', 'internal', 'intranet', 'corp', 'private', 'arpa', 'onion', 'test', 'invalid', 'cachy',
                'example', 'localdomain', 'ts.net', 'home.arpa')
 HOST_RE = re.compile(r'(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?')
 

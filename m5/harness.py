@@ -75,20 +75,27 @@ class TaskLedger:
         self._transition('awaiting_approval', f'gate ok={self.data["gate_ok"]} notes={self.data["notes_count"]}')
 
     def approve(self, approved_by, clean_dir):
-        """Explicit human approval only; verifies SHA-256 of clean dossier files before allowing build."""
+        """Explicit human approval only; verifies gate_ok and SHA-256 of clean dossier files before allowing build."""
         if not approved_by or str(approved_by).strip().lower() in ('agent', 'model', 'auto', 'qwen', 'scout'):
             raise HarnessError('approval requires a human reviewer, never the agent or model')
         if self.data['state'] != 'awaiting_approval':
             raise HarnessError(f'cannot approve from state {self.data["state"]}')
-        cdir = Path(clean_dir)
+        if not self.data.get('gate_ok'):
+            raise HarnessError('cannot approve a failed gate run (gate_ok=False)')
+        cdir = Path(clean_dir).resolve()
         want = self.data.get('clean_sha256') or {}
         if not want:
             raise HarnessError('missing clean_sha256 record from gate')
+        import os as _os
         for fname, hwant in want.items():
+            if not fname or fname.startswith('/') or '/' in fname or '\\' in fname or fname in ('.', '..'):
+                raise HarnessError(f'unsafe filename in clean_sha256: {fname}')
             p = cdir / fname
-            if not p.is_file():
-                raise HarnessError(f'missing clean file: {fname}')
-            hgot = hashlib.sha256(p.read_bytes()).hexdigest()
+            if p.is_symlink() or not p.is_file():
+                raise HarnessError(f'missing or symlinked clean file: {fname}')
+            fd = _os.open(p, _os.O_RDONLY | _os.O_NOFOLLOW)
+            with _os.fdopen(fd, 'rb') as f:
+                hgot = hashlib.sha256(f.read()).hexdigest()
             if hgot != hwant:
                 raise HarnessError(f'clean file tampered after gate: {fname}')
         self.data['approved_by'] = str(approved_by).strip()

@@ -35,16 +35,16 @@ static int cmdline_get(const char *key, char *out, size_t n) {   /* cachy.key=va
 }
 
 static int safe_name(const char *s) {
-    if (!*s || strlen(s) > 32) return 0;
+    if (!*s || strlen(s) > 32 || s[0] == '.') return 0;
     for (; *s; s++) if (!(('a' <= *s && *s <= 'z') || ('0' <= *s && *s <= '9') || *s == '-' || *s == '.' || *s == '_')) return 0;
     return 1;
 }
 
 int main(void) {
     if (getpid() != 1) return 2;
-    mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
-    int fd = open("/dev/console", O_RDWR); if (fd < 0) fd = open("/dev/ttyS0", O_RDWR);
-    if (fd >= 0) for (int i = 0; i < 3; i++) dup2(fd, i);
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL)) die("mount /dev");
+    int fd = open("/dev/console", O_RDWR | O_CLOEXEC); if (fd < 0) fd = open("/dev/ttyS0", O_RDWR | O_CLOEXEC);
+    if (fd >= 0) { for (int i = 0; i < 3; i++) dup2(fd, i); if (fd > 2) close(fd); }
     if (mount("proc", "/proc", "proc", 0, NULL)) die("mount /proc");
     mkdir("/sys", 0755);
     if (mount("sysfs", "/sys", "sysfs", 0, NULL)) die("mount /sys");
@@ -118,6 +118,7 @@ int main(void) {
     if (mount("tmpfs", "/newroot/tmp", "tmpfs", 0, "size=512m,mode=1777")) die("tmp in new root");
 
     pid_t c = fork();
+    if (c < 0) die("fork agent");
     if (!c) {
         if (chroot("/newroot") || chdir("/")) _exit(126);
         setsid();
@@ -132,7 +133,12 @@ int main(void) {
         if (w < 0 && errno == ECHILD) break;
     }
     kill(-1, SIGTERM);
-    for (int i = 0; i < 20; i++) { struct timespec t = {0, 100000000}; nanosleep(&t, NULL); while (waitpid(-1, NULL, WNOHANG) > 0) ; }
+    for (int i = 0; i < 20; i++) {
+        pid_t r;
+        while ((r = waitpid(-1, NULL, WNOHANG)) > 0) ;
+        if (r < 0 && errno == ECHILD) break;          /* exit immediately instead of sleeping full 2s */
+        struct timespec t = {0, 100000000}; nanosleep(&t, NULL);
+    }
     kill(-1, SIGKILL);
     while (wait(NULL) > 0) ;
     sync();

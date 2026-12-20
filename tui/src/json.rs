@@ -33,7 +33,9 @@ impl Val {
     }
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Val::Num(n) if *n >= 0.0 => Some(*n as u64),
+            Val::Num(n) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= u64::MAX as f64 => {
+                Some(*n as u64)
+            }
             _ => None,
         }
     }
@@ -120,10 +122,13 @@ pub fn escape_str(s: &str) -> String {
     out
 }
 
+const MAX_DEPTH: usize = 64;
+
 pub fn parse(input: &str) -> Result<Val, String> {
     let mut p = Parser {
         b: input.as_bytes(),
         i: 0,
+        depth: 0,
     };
     let v = p.parse_val()?;
     p.ws();
@@ -139,7 +144,11 @@ pub fn parse_first_object(input: &str) -> Option<Val> {
     let mut start = 0;
     while let Some(rel) = input[start..].find('{') {
         let pos = start + rel;
-        let mut p = Parser { b: bytes, i: pos };
+        let mut p = Parser {
+            b: bytes,
+            i: pos,
+            depth: 0,
+        };
         if let Ok(v @ Val::Obj(_)) = p.parse_val() {
             return Some(v);
         }
@@ -151,6 +160,7 @@ pub fn parse_first_object(input: &str) -> Option<Val> {
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -226,22 +236,34 @@ impl<'a> Parser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code)
-                            && self.b[self.i..].starts_with(b"\\u")
-                        {
-                            self.i += 2;
-                            let low = self.parse_hex4()?;
-                            let full = 0x10000
-                                + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            if let Some(ch) = char::from_u32(full) {
-                                out.push(ch);
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.b[self.i..].starts_with(b"\\u") {
+                                let saved = self.i;
+                                self.i += 2;
+                                let low = self.parse_hex4()?;
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let full = 0x10000
+                                        + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                    if let Some(ch) = char::from_u32(full) {
+                                        out.push(ch);
+                                    }
+                                } else {
+                                    self.i = saved;
+                                    out.push('\u{FFFD}');
+                                }
+                            } else {
+                                out.push('\u{FFFD}');
                             }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            out.push('\u{FFFD}');
                         } else if let Some(ch) = char::from_u32(code as u32) {
                             out.push(ch);
                         }
                     }
-                    other => out.push(other as char),
+                    other => return Err(format!("invalid escape '\\{}' at {}", other as char, self.i)),
                 }
+            } else if c < 0x20 {
+                return Err(format!("unescaped control byte 0x{:02x} at {}", c, self.i));
             } else if c < 0x80 {
                 out.push(c as char);
             } else {
@@ -277,13 +299,28 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-') {
             self.i += 1;
         }
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
-            self.i += 1;
+        match self.peek() {
+            Some(b'0') => {
+                self.i += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(format!("leading zero in number at {}", start));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.i += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at {}", start)),
         }
         if self.peek() == Some(b'.') {
             self.i += 1;
+            let fstart = self.i;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.i += 1;
+            }
+            if self.i == fstart {
+                return Err(format!("missing fractional digits at {}", start));
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -291,20 +328,32 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.i += 1;
             }
+            let estart = self.i;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.i += 1;
+            }
+            if self.i == estart {
+                return Err(format!("missing exponent digits at {}", start));
             }
         }
         let s = std::str::from_utf8(&self.b[start..self.i]).unwrap_or("0");
         let n: f64 = s.parse().map_err(|_| format!("bad number '{}'", s))?;
+        if !n.is_finite() {
+            return Err(format!("non-finite number '{}'", s));
+        }
         Ok(Val::Num(n))
     }
     fn parse_arr(&mut self) -> Result<Val, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("json nesting too deep".to_string());
+        }
+        self.depth += 1;
         self.expect(b'[')?;
         let mut out = Vec::new();
         self.ws();
         if self.peek() == Some(b']') {
             self.i += 1;
+            self.depth -= 1;
             return Ok(Val::Arr(out));
         }
         loop {
@@ -312,17 +361,25 @@ impl<'a> Parser<'a> {
             self.ws();
             match self.next_byte()? {
                 b',' => continue,
-                b']' => return Ok(Val::Arr(out)),
+                b']' => {
+                    self.depth -= 1;
+                    return Ok(Val::Arr(out));
+                }
                 c => return Err(format!("expected ',' or ']' got '{}' at {}", c as char, self.i)),
             }
         }
     }
     fn parse_obj(&mut self) -> Result<Val, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("json nesting too deep".to_string());
+        }
+        self.depth += 1;
         self.expect(b'{')?;
         let mut out = BTreeMap::new();
         self.ws();
         if self.peek() == Some(b'}') {
             self.i += 1;
+            self.depth -= 1;
             return Ok(Val::Obj(out));
         }
         loop {
@@ -335,7 +392,10 @@ impl<'a> Parser<'a> {
             self.ws();
             match self.next_byte()? {
                 b',' => continue,
-                b'}' => return Ok(Val::Obj(out)),
+                b'}' => {
+                    self.depth -= 1;
+                    return Ok(Val::Obj(out));
+                }
                 c => return Err(format!("expected ',' or '}}' got '{}' at {}", c as char, self.i)),
             }
         }

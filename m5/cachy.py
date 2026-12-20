@@ -31,7 +31,7 @@ IMPORT_MAX_FILE, IMPORT_MAX_TOTAL, IMPORT_MAX_COUNT = 64 * 2**20, 128 * 2**20, 2
 EXPORT_MAX_FILE, EXPORT_MAX_TOTAL = 64 * 2**20, 256 * 2**20
 HISTORY_MAX = 32 * 2**20
 CONSOLE_LOG_CAP = 4 * 2**20
-SENSITIVE = [re.compile(p) for p in (r'/\.ssh(/|$)', r'/\.gnupg(/|$)', r'/\.pi/agent/auth\.json$', r'/\.config/gh(/|$)', r'/\.aws(/|$)',
+SENSITIVE = [re.compile(p, re.I) for p in (r'/\.ssh(/|$)', r'/\.gnupg(/|$)', r'/\.pi/agent/auth\.json$', r'/\.config/gh(/|$)', r'/\.aws(/|$)',
              r'/\.netrc$', r'/\.git-credentials$', r'/\.mozilla(/|$)', r'/\.zen(/|$)', r'/\.local/share/keyrings(/|$)', r'/\.password-store(/|$)',
              r'/\.claude(/|$)', r'/\.codex(/|$)', r'/\.docker/config\.json$', r'/\.kube(/|$)', r'(^|/)\.env(\..*)?$', r'\.(pem|key|p12|pfx|kdbx)$',
              r'(^|/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$', r'^/etc/(shadow|gshadow|sudoers)', r'^/(proc|sys|dev|run)(/|$)')]
@@ -160,16 +160,30 @@ def load_manifest(path, name_override=None):
 # ---------------------------------------------------------------- imports (explicit host file selection)
 def sensitive(path):
     s = str(path)
-    return next((p.pattern for p in SENSITIVE if p.search(s)), None)
+    hit = next((p.pattern for p in SENSITIVE if p.search(s)), None)
+    if hit: return hit
+    try:
+        rs = os.path.realpath(s)
+        if rs != s:
+            return next((p.pattern for p in SENSITIVE if p.search(rs)), None)
+    except OSError:
+        pass
+    return None
+
+def _safe_rel(rel):
+    if not rel or rel.startswith('/') or '\\' in rel: return False
+    parts = rel.split('/')
+    return all(part not in ('', '.', '..') for part in parts) and bool(FILE_NAME.fullmatch(rel))
 
 def plan_import(paths):
     """Expand explicitly named files/directories into (src, rel) pairs. Symlinks, special files and credential-like paths are refused."""
-    plan, refused, total = [], [], 0
+    plan, refused, total, seen_rel = [], [], 0, set()
     for raw in paths:
         p = Path(os.path.expanduser(raw)).absolute()
         try: st = os.lstat(p)
         except OSError: refused.append((raw, 'does not exist')); continue
         if stat.S_ISLNK(st.st_mode): refused.append((raw, 'is a symlink: name the real file')); continue
+        if p.name in ('.', '..'): refused.append((raw, 'unsafe path segment')); continue
         if (why := sensitive(p)): refused.append((raw, f'looks like credentials or system state ({why})')); continue
         if stat.S_ISREG(st.st_mode): items = [(p, p.name)]
         elif stat.S_ISDIR(st.st_mode):
@@ -185,12 +199,12 @@ def plan_import(paths):
                     items.append((q, p.name + '/' + str(q.relative_to(p))))
         else: refused.append((raw, 'not a regular file or directory')); continue
         for src, rel in items:
-            if not FILE_NAME.fullmatch(rel): refused.append((str(src), 'file name has unsafe characters')); continue
+            if not _safe_rel(rel): refused.append((str(src), 'file name has unsafe characters')); continue
             sz = os.lstat(src).st_size
             if sz > IMPORT_MAX_FILE: refused.append((str(src), f'over {human(IMPORT_MAX_FILE)}')); continue
             if total + sz > IMPORT_MAX_TOTAL or len(plan) >= IMPORT_MAX_COUNT: refused.append((str(src), 'import total over cap')); continue
-            if any(r == rel for _, r in plan): refused.append((str(src), f'duplicate name {rel}')); continue
-            plan.append((src, rel)); total += sz
+            if rel in seen_rel: refused.append((str(src), f'duplicate name {rel}')); continue
+            plan.append((src, rel)); seen_rel.add(rel); total += sz
     return plan, refused, total
 
 def stage_import(sdir, paths, to):
@@ -198,18 +212,28 @@ def stage_import(sdir, paths, to):
     pend = sdir / 'imports' / 'pending'
     (pend / 'files').mkdir(parents=True, exist_ok=True)
     mf = pend / 'manifest.tsv'
-    rows = [l.split('\t') for l in mf.read_text().splitlines()] if mf.exists() else []
+    rows = [l.split('\t') for l in mf.read_text().splitlines() if l.strip()] if mf.exists() else []
     have = {r[1] for r in rows}
+    cur_bytes = sum((pend / 'files' / r[1]).stat().st_size for r in rows if (pend / 'files' / r[1]).is_file())
+    cur_count = len(rows)
     staged = []
     for src, rel in plan:
         rel = (to.rstrip('/')[len('/workspace'):].lstrip('/') + '/' + rel).lstrip('/') if to != '/workspace' else rel
+        if not _safe_rel(rel): refused.append((str(src), 'unsafe destination path')); continue
         if rel in have: refused.append((str(src), f'already staged as {rel}')); continue
-        dest = pend / 'files' / rel; dest.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, 'rb') as f: data = f.read(IMPORT_MAX_FILE + 1)
+        if cur_count >= IMPORT_MAX_COUNT: refused.append((str(src), 'staged file count over cap')); continue
+        if sensitive(src): refused.append((str(src), 'looks like credentials')); continue
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+        with os.fdopen(fd, 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                refused.append((str(src), 'not a regular file')); continue
+            data = f.read(IMPORT_MAX_FILE + 1)
         if len(data) > IMPORT_MAX_FILE: refused.append((str(src), 'grew past the cap')); continue
+        if cur_bytes + len(data) > IMPORT_MAX_TOTAL: refused.append((str(src), 'cumulative staged total over cap')); continue
+        dest = pend / 'files' / rel; dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data); h = hashlib.sha256(data).hexdigest()
-        rows.append([h, rel]); have.add(rel); staged.append((str(src), rel, len(data), h))
+        rows.append([h, rel]); have.add(rel); cur_bytes += len(data); cur_count += 1
+        staged.append((str(src), rel, len(data), h))
     atomic_write(mf, ''.join(f'{h}\t{r}\n' for h, r in rows))
     return staged, refused
 
@@ -449,9 +473,13 @@ class Supervisor:
                 if time.monotonic() > end or (self.qemu and self.qemu.poll() is not None): raise CachyError(f'cannot connect to {path.name}')
                 time.sleep(0.02)
     def main(self):
+        import fcntl
         self.run.mkdir(parents=True, exist_ok=True); os.chmod(self.run, 0o700)
+        self._suplock = open(self.run / 'supervisor.lock', 'a+')
+        try: fcntl.flock(self._suplock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: raise CachyError(f'session {self.sess.name} already has a running supervisor')
         for p in self.run.iterdir():
-            if p.name == 'supervisor.out': continue
+            if p.name in ('supervisor.out', 'supervisor.lock'): continue
             if p.is_dir(): shutil.rmtree(p)
             else: p.unlink()
         self.state(state='starting')
@@ -471,6 +499,11 @@ class Supervisor:
                 if not lp.is_file(): raise CachyError(f'layer image missing: {lp}')
                 if sha256_file(lp) != lt[lref]['image_sha256']: raise CachyError(f'{lp} does not match its trusted record {lref}; refusing to boot')
                 layers_attached.append((lref, lp))
+            try:
+                LMOD = _load('m6_layers', TOP / 'm6' / 'layers.py')
+                LMOD.LayerStore(lstore, LAYERS_TRUST).touch(self.cfg['layers'])
+            except Exception:
+                pass
         verify_s = time.monotonic() - t0
         initrd, n_import = build_initramfs(self.sess, self.cfg, self.nonce, self.helper, self.run)
         relay = None
@@ -610,11 +643,14 @@ class Supervisor:
             rid, r = self.ctl('FREEZE')
             if not r.startswith('OK'): raise CachyError(r)
         except BaseException: self.lock.release(); raise
+        self._frozen = True
         self.frozen_at = time.monotonic(); return {}
     def op_thaw(self, req):
         try: rid, r = self.ctl('THAW')
         finally:
-            if self.lock.locked(): self.lock.release()
+            if getattr(self, '_frozen', False):
+                self._frozen = False
+                if self.lock.locked(): self.lock.release()
         return {} if r.startswith('OK') else {'error': r}
     def op_winsize(self, req):
         self.ctl('WINSIZE', str(int(req['rows'])), str(int(req['cols']))); return {}
@@ -623,8 +659,9 @@ class Supervisor:
         try:
             with self.lock:
                 rid, r = self.ctl('STOP', timeout=t)
-                res = self.xfer.wait(rid, 30)
-                if not res.get('error'): store_history(self.sess.dir, {n: (Path(res['dir']) / n).read_bytes() for n in res['files']})
+                if r.startswith('OK'):
+                    res = self.xfer.wait(rid, 30)
+                    if not res.get('error'): store_history(self.sess.dir, {n: (Path(res['dir']) / n).read_bytes() for n in res['files']})
         except CachyError as e:
             self.log('clean stop failed:', e); self._kill(); return dict(clean=False, reason=str(e))
         try: self.qemu.wait(t)
@@ -646,7 +683,7 @@ def make_gated_relay():
                     c = [a.decode() for a in Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0') if a]
                     if c[1:4] == ['-I', '-B', mock_path]: return True, 'test mock server'
                 except (OSError, IndexError): pass
-            ok, d = G.verify_port(self.backend_port)
+            ok, d = G.verify_port(self.backend_port, pid=pid)
             return ok, '; '.join(d.get('problems', [])) or 'verified offline Strata engine'
         def _serve(self, f, raw, rid=None):
             ok, why = self.gate()
