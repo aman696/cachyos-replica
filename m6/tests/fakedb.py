@@ -1,5 +1,5 @@
 """Build a synthetic pacman database (local + sync) and a matching fake root for host-only tests."""
-import gzip, hashlib, io, os, tarfile
+import gzip, hashlib, io, tarfile
 from pathlib import Path
 
 

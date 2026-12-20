@@ -15,3 +15,5 @@ jobs:
         with:
           python-version: "3.14"
       - run: make test
+      - run: pip install ruff==0.17.8   # shellcheck is preinstalled on ubuntu-latest
+      - run: make lint

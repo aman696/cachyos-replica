@@ -418,7 +418,6 @@ def build(db_root=DEFAULT_DB_ROOT, out=DEFAULT_OUT, previous: Path | None = None
     STAGING.mkdir(mode=0o700, exist_ok=True)
     tmp = STAGING / f'{out.name}.{os.getpid()}'
     tmp.unlink(missing_ok=True)
-    import shutil
     if prev:                                    # patch a copy of the (verified) previous index
         tmp.write_bytes(prev_bytes)
         conn = sqlite3.connect(tmp)

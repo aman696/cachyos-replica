@@ -13,7 +13,7 @@ public sites on ports 80/443 only, never the LAN or the host, no connection at a
   cachy list    cachy status NAME [--measure SECONDS]    cachy history NAME [--transcript]    cachy destroy NAME [--yes]
 """
 import argparse, base64, hashlib, importlib.util, json, os, re, secrets, select, shlex, shutil, signal, socket, stat, subprocess as sp
-import sys, tempfile, termios, threading, time, tomllib, tty
+import sys, termios, threading, time, tomllib, tty
 from pathlib import Path
 
 VERSION = '1.0.0'
@@ -927,6 +927,38 @@ def cmd_destroy(a):
     shutil.rmtree(d); shutil.rmtree(sess.run, ignore_errors=True)
     print(f'{a.name} destroyed')
 
+# ---------------------------------------------------------------- layer garbage collection
+# Every place sessions live: this cachy home plus cachy-research's (CACHY_GC_HOMES, ':'-separated, overrides).
+GC_HOMES = [Path(x) for x in os.environ.get('CACHY_GC_HOMES', f'{HOME}:/mnt/shared/AI/vm/cachy-research').split(':') if x]
+
+def layer_refs_in_use(homes=None):
+    """Layer refs named by any session (including half-created '.NAME.creating' ones) in any home. Fails closed: a
+    session directory whose session.json is missing or unreadable raises, so GC never runs on a partial picture."""
+    refs = set()
+    for home in (GC_HOMES if homes is None else homes):
+        home = Path(home)
+        if not home.is_dir(): continue
+        for d in sorted(home.iterdir()):
+            if not d.is_dir(): continue
+            try:
+                cfg = json.loads((d / 'session.json').read_text())
+                layers = cfg.get('layers', []) if isinstance(cfg, dict) else None
+                if not isinstance(layers, list) or not all(isinstance(x, str) for x in layers): raise ValueError('bad layers')
+            except (OSError, ValueError) as e:
+                raise CachyError(f'cannot tell which layers {d} uses ({e.__class__.__name__}); refusing to collect layers')
+            refs.update(layers)
+    return refs
+
+def cmd_gc_layers(a):
+    L = _load('layers', TOP / 'm6' / 'layers.py')
+    budget = size_bytes(a.budget, 'budget')
+    store = L.LayerStore(Path(os.environ.get('CACHY_LAYERS_DIR', '/mnt/shared/AI/vm/cachy-layers')), LAYERS_TRUST)
+    in_use = layer_refs_in_use()
+    r = store.gc(sorted(in_use), budget_bytes=budget, dry_run=not a.yes)
+    verb = 'removed' if a.yes else 'would remove'
+    print(f'{len(in_use)} layer(s) in use by sessions (kept); {verb} {len(r["removed"])}: {", ".join(r["removed"]) or "-"}; '
+          f'{human(r["remaining_bytes"])} left (budget {a.budget})' + ('' if a.yes else '; dry run, pass --yes to delete'))
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='cachy', description=__doc__.split('\n')[1])
     p.add_argument('--version', action='version', version=f'cachy {VERSION}')
@@ -945,11 +977,12 @@ def main(argv=None):
     x = sub.add_parser('status', help='state, storage, idle cost'); x.add_argument('name'); x.add_argument('--measure', type=float); x.add_argument('--json', action='store_true')
     x = sub.add_parser('history', help='conversation history (host copy)'); x.add_argument('name'); x.add_argument('--transcript', action='store_true')
     x = sub.add_parser('destroy', help='delete a session'); x.add_argument('name'); x.add_argument('--yes', action='store_true'); x.add_argument('--force', action='store_true')
+    x = sub.add_parser('gc-layers', help='delete least-recently-used layers no session uses (dry run without --yes)'); x.add_argument('--budget', default='30G'); x.add_argument('--yes', action='store_true')
     x = sub.add_parser('_supervise'); x.add_argument('name'); x.add_argument('--helper', action='store_true')
     a = p.parse_args(argv)
     if a.cmd == '_supervise': return supervise(a.name, a.helper)
     try:
-        return globals()['cmd_' + a.cmd](a) or 0
+        return globals()['cmd_' + a.cmd.replace('-', '_')](a) or 0
     except CachyError as e:
         print(f'cachy: {e}', file=sys.stderr); return 2
 

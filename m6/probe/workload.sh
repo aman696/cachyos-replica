@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Workload with known file accesses, run under fanotify_probe in the guest. Each line of /tmp/fp/expect.txt:
 # NAME PATH VISIBLE(yes|no: whether an open-based tracer can be expected to see it)
-cd /tmp/fp/w
+cd /tmp/fp/w || exit 1
 E=/tmp/fp/expect.txt
 cat /usr/include/ctype.h > /dev/null;                         echo "cat-read /usr/include/ctype.h yes" >> $E
 /usr/bin/true;                                               echo "exec /usr/bin/true yes" >> $E

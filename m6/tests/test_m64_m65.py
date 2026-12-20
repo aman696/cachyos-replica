@@ -1,5 +1,5 @@
 """Host-only unit tests for M6.4 (policy & secret scanner) and M6.5 (content-addressed layers)."""
-import importlib.util, json, os, sys, tempfile, time
+import importlib.util, json, os, sys, tempfile
 from pathlib import Path
 
 M6 = Path(__file__).resolve().parent.parent
@@ -114,6 +114,50 @@ with tempfile.TemporaryDirectory() as td:
         bad_ref = True
     check('m6.5: cachy load_manifest accepts trusted layer ref and rejects untrusted ref',
           parsed['layers'] == [core_ref] and bad_ref, parsed)
+
+# GC safety: two names with the same packages share one content-addressed image file
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    store_dir = td / 'layers'; store_dir.mkdir()
+    st = L.LayerStore(store_dir, td / 'trust' / 'layers.json')
+    same = {'zlib': '1.4-1'}
+    shared = st.plan({'a': same, 'b': same, 'old': {'gcc': '14.2-1'}})
+    for item in shared:
+        Path(item['image']).write_bytes(b'X' * 1000)
+        st.record(item['name'], item['key'], item['key_sha256'], item['image'], item['packages'])
+    a_ref, b_ref, old_ref = (x['ref'] for x in shared)
+    tr = st.load_trust(); tr[a_ref]['last_used'] = 30.0; tr[b_ref]['last_used'] = 10.0; tr[old_ref]['last_used'] = 20.0; st.save_trust(tr)
+    check('m6.5: two names with the same packages share one image key', shared[0]['key'] == shared[1]['key'], shared)
+    res = st.gc(referenced_refs=[a_ref], budget_bytes=0)
+    check('m6.5: GC never deletes an image a pinned ref still uses (shared key)',
+          Path(shared[0]['image']).is_file() and a_ref in st.load_trust() and b_ref in st.load_trust(), res)
+    check('m6.5: GC still removes the unpinned layer and counts a shared image once',
+          res['removed'] == [old_ref] and res['remaining_bytes'] == 1000, res)
+    none_refused = False
+    try: st.gc(referenced_refs=None)
+    except ValueError: none_refused = True
+    check('m6.5: GC refuses referenced_refs=None (must say what is in use)', none_refused)
+
+# cachy: layer refs in use come from every session.json (and half-created sessions); unreadable ones fail closed
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    C = _load('cachy', CACHY_PATH)
+    (td / 'h1' / 's1').mkdir(parents=True); (td / 'h1' / 's1' / 'session.json').write_text(json.dumps({'layers': ['core@' + 'a' * 16]}))
+    (td / 'h1' / 's2').mkdir(); (td / 'h1' / 's2' / 'session.json').write_text(json.dumps({'name': 's2'}))
+    (td / 'h2' / '.s3.creating').mkdir(parents=True); (td / 'h2' / '.s3.creating' / 'session.json').write_text(json.dumps({'layers': ['c@' + 'b' * 16]}))
+    refs = C.layer_refs_in_use([td / 'h1', td / 'h2', td / 'missing-home'])
+    check('cachy: layer_refs_in_use collects refs across homes, incl. sessions being created',
+          refs == {'core@' + 'a' * 16, 'c@' + 'b' * 16}, refs)
+    (td / 'h1' / 's4').mkdir(); (td / 'h1' / 's4' / 'session.json').write_text('{broken')
+    bad = False
+    try: C.layer_refs_in_use([td / 'h1'])
+    except C.CachyError: bad = True
+    check('cachy: layer_refs_in_use refuses (fails closed) on an unreadable session.json', bad)
+    (td / 'h1' / 's4' / 'session.json').unlink()
+    bad = False
+    try: C.layer_refs_in_use([td / 'h1'])
+    except C.CachyError: bad = True
+    check('cachy: layer_refs_in_use refuses on a session dir without session.json', bad)
 
 print('M6.4/M6.5 UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

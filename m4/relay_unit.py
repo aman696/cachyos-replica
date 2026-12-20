@@ -89,7 +89,7 @@ for label, good in [('scout profile allows search/note', ok_s), ('pi profile ref
                     ('scout profile refuses bash exec tool', not ok_sb), ('unknown tool_profile refused', not ok_badp)]:
     ok_all &= good; print(('PASS ' if good else 'FAIL ') + label)
 # --- multiplexed relay (HostRelay <-> relay_guest.Port) ---
-import http.server, os, socket, tempfile, threading, time
+import http.server, socket, tempfile, threading, time
 rg_spec = importlib.util.spec_from_file_location('relay_guest', Path(__file__).resolve().parent / 'relay_guest.py')
 RG = importlib.util.module_from_spec(rg_spec); rg_spec.loader.exec_module(RG)
 order = []

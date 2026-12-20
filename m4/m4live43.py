@@ -5,7 +5,7 @@
 Rules kept: AC only, launcher at nice 10 with its own guards, extra guards here, one engine, stop only our engine.
 Usage: python3 -I -B -u m4live43.py OUTDIR [N_PER_SIZE]
        python3 -I -B -u m4live43.py --abort-selftest OUTDIR   (no engine: gate must abort before any request)"""
-import importlib.util, json, os, re, secrets, signal, statistics, subprocess as sp, sys, tempfile, threading, time, urllib.request
+import importlib.util, json, os, re, secrets, signal, statistics, subprocess as sp, sys, tempfile, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 top = here.parent

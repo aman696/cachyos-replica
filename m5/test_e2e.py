@@ -1,6 +1,6 @@
 """End-to-end test of the cachy CLI with real VMs. Usage: python3 -I -B -u test_e2e.py OUTDIR
 Uses a separate CACHY_HOME on /mnt/shared (product default location), a mock model on 127.0.0.1:8095 (only when the port is free)."""
-import hashlib, json, os, pty, re, select, shutil, signal, struct, subprocess as sp, sys, termios, fcntl, time
+import hashlib, json, os, pty, re, select, struct, subprocess as sp, sys, termios, fcntl, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 OUT = Path(sys.argv[1]).resolve(); OUT.mkdir(parents=True)

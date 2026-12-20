@@ -1,5 +1,5 @@
 """Host-only tests for cachy: manifest validation, explicit import selection, export stream parser, safe export writes."""
-import base64, hashlib, importlib.util, io, json, os, sys, tempfile
+import base64, hashlib, importlib.util, io, os, sys, tempfile
 from pathlib import Path
 here = Path(__file__).resolve().parent
 tmp = Path(tempfile.mkdtemp(prefix='cachy-unit-', dir=os.environ.get('TMPDIR', '/tmp')))
