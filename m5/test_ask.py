@@ -106,5 +106,26 @@ with tempfile.TemporaryDirectory() as td:
     check('ask: code+dark route creates offline builder after approval',
           r6['approved'] is True and len(built) == 1 and 'builder-' in r6['answer'], (r6, built))
 
+    # 7. Seamless read-only mode skips [y/N] on clean gate while keeping history & never building
+    seen_msgs = []
+    def mem_chat(msgs, max_tokens=200, temperature=0.0, reasoning_effort='off'):
+        seen_msgs.append(msgs[-1]['content'])
+        if 'routing controller' in msgs[0]['content']:
+            return '{"route":"dark","profile":"short","query":"securedrop onion","reason":"follow-up"}'
+        return 'Follow-up answer [n1].'
+    built7 = []
+    r7 = A.handle_prompt(
+        'dig deeper on Tor',
+        chat_fn=mem_chat,
+        research_fn=lambda *a, **k: (0, job_dir, gate_res),
+        build_fn=lambda n: built7.append(n) or True,
+        history=[{'user': 'Tell me about SecureDrop', 'assistant': 'It is for whistleblowers.'}],
+        seamless_read=True,
+        jobs_root=td,
+    )
+    check('ask: seamless read-only answers with history and never spawns builder VM',
+          r7.get('seamless') is True and not built7 and 'whistleblowers' in seen_msgs[0] and 'whistleblowers' in seen_msgs[1],
+          (r7, seen_msgs))
+
 print('ASK HARNESS UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

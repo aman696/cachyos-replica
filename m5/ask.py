@@ -97,7 +97,55 @@ def _slug(prefix='ask'):
     return f'{prefix}-{h}'[:16]
 
 
-def route_prompt(prompt, chat_fn=_chat, force_net=None, profile_override=None):
+QWEN_DIR = Path('/mnt/shared/AI/qwen4')
+ABLITERATED_CFG = 'strata-linux/install/strata-qwen4-35b-a3b-abliterated-huihui.json'
+MAX_HISTORY_TURNS = 6
+
+
+def _start_qwen_offline(abliterated=False, restart=False, wait_s=150):
+    """Ensure a verified offline Qwen server is listening on 127.0.0.1:8095. Returns True if we started it."""
+    ok, why = check_engine(8095)
+    if ok:
+        return False
+    if 'nothing (owned by this user) listens' not in why:
+        if not restart:
+            raise RuntimeError(f'engine gate refused running server ({why}); pass --restart to restart it offline')
+        print('cachy-ask: stopping non-offline Qwen server to restart without --web MCP...', file=sys.stderr)
+        sp.run(['bash', 'run-qwen4.sh', '--stop'], cwd=str(QWEN_DIR), check=False)
+        for _ in range(20):
+            if 'nothing' in check_engine(8095)[1]:
+                break
+            time.sleep(0.5)
+    cmd = ['bash', 'run-qwen4.sh', '--ctx', '131072']
+    if abliterated:
+        cmd += ['--runcfg', ABLITERATED_CFG]
+    print(f'cachy-ask: starting Qwen offline (abliterated={abliterated})...', file=sys.stderr)
+    sp.Popen(cmd, cwd=str(QWEN_DIR), stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        ok, _ = check_engine(8095)
+        if ok:
+            print('cachy-ask: Qwen ready (offline, verified by engine gate).', file=sys.stderr)
+            return True
+        time.sleep(1.5)
+    raise RuntimeError(f'timed out waiting {wait_s}s for offline Qwen on 127.0.0.1:8095')
+
+
+def _stop_qwen():
+    print('cachy-ask: stopping Qwen server we started...', file=sys.stderr)
+    sp.run(['bash', 'run-qwen4.sh', '--stop'], cwd=str(QWEN_DIR), check=False)
+
+
+def _format_history(history):
+    if not history:
+        return ''
+    parts = []
+    for h in history[-MAX_HISTORY_TURNS:]:
+        parts.append(f'User: {str(h["user"])[:400]}\nAssistant: {str(h["assistant"])[:600]}')
+    return '\n---\n'.join(parts)
+
+
+def route_prompt(prompt, chat_fn=_chat, force_net=None, profile_override=None, history=None):
     """Ask Qwen to classify intent into direct / web / dark / code. Safe deterministic fallbacks."""
     if force_net == 'tor':
         return {'route': 'dark', 'profile': profile_override or 'short', 'query': prompt[:200],
@@ -108,9 +156,11 @@ def route_prompt(prompt, chat_fn=_chat, force_net=None, profile_override=None):
     if force_net == 'none':
         return {'route': 'direct', 'profile': 'plain', 'query': '',
                 'needs_research': 'none', 'reason': 'forced --force-net none'}
+    hist_txt = _format_history(history)
+    user_msg = (f'Recent conversation:\n{hist_txt}\n\nLatest user message:\n{prompt}' if hist_txt else prompt)
     raw = chat_fn([
         {'role': 'system', 'content': ROUTER_SYSTEM},
-        {'role': 'user', 'content': prompt},
+        {'role': 'user', 'content': user_msg},
     ], max_tokens=220, temperature=0.0, reasoning_effort='off')
     obj = _first_json(raw) or {}
     route = str(obj.get('route') or 'direct').strip().lower()
@@ -174,7 +224,7 @@ def format_gate_summary(name, job_dir, gate_res):
     ])
 
 
-def synthesize_answer(prompt, notes, chat_fn=_chat):
+def synthesize_answer(prompt, notes, chat_fn=_chat, history=None):
     if not notes:
         return 'No verified notes passed the gate for this query.'
     lines = []
@@ -182,9 +232,11 @@ def synthesize_answer(prompt, notes, chat_fn=_chat):
         flag = f' [verifier-flag: {n["_mc_score"]:.2f}]' if n.get('_flagged') and n.get('_mc_score') is not None else ''
         lines.append(f'[n{n["id"]}]{flag} ({n.get("kind", "?")}) {n.get("claim", "")}\n  Quote: "{n.get("quote", "")[:350]}"\n  Source: {n.get("url", "")}')
     ctx = '\n'.join(lines)
+    hist_txt = _format_history(history)
+    hist_block = f'Recent conversation:\n{hist_txt}\n\n' if hist_txt else ''
     return chat_fn([
         {'role': 'system', 'content': SYNTH_SYSTEM},
-        {'role': 'user', 'content': f'User question:\n{prompt}\n\nVerified notes:\n{ctx}\n\nWrite a concise, well-cited answer.'},
+        {'role': 'user', 'content': f'{hist_block}User question:\n{prompt}\n\nVerified notes:\n{ctx}\n\nWrite a concise, well-cited answer.'},
     ], max_tokens=1400, temperature=0.2, reasoning_effort='off')
 
 
@@ -213,13 +265,18 @@ def _default_build(name):
 def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
                   approve_fn=_default_approve, build_fn=_default_build,
                   confirm_fn=None, dry_route=False, force_net=None,
-                  profile_override=None, use_minicheck=True, js_fallback=False, jobs_root=JOBS):
-    dec = route_prompt(prompt, chat_fn=chat_fn, force_net=force_net, profile_override=profile_override)
+                  profile_override=None, use_minicheck=True, js_fallback=False,
+                  jobs_root=JOBS, history=None, seamless_read=True):
+    dec = route_prompt(prompt, chat_fn=chat_fn, force_net=force_net, profile_override=profile_override, history=history)
     if dry_route:
         return {'decision': dec, 'answer': json.dumps(dec, indent=2), 'job': None, 'approved': False}
     route = dec['route']
     if route == 'direct':
-        ans = chat_fn([{'role': 'user', 'content': prompt}], max_tokens=1500, temperature=0.3, reasoning_effort='low')
+        msgs = []
+        for h in (history or [])[-MAX_HISTORY_TURNS:]:
+            msgs += [{'role': 'user', 'content': str(h['user'])[:2000]}, {'role': 'assistant', 'content': str(h['assistant'])[:2000]}]
+        msgs.append({'role': 'user', 'content': prompt})
+        ans = chat_fn(msgs, max_tokens=1500, temperature=0.3, reasoning_effort='low')
         return {'decision': dec, 'answer': ans, 'job': None, 'approved': None}
     research_mode = route if route in ('web', 'dark') else dec['needs_research']
     if route == 'code' and research_mode == 'none':
@@ -239,9 +296,17 @@ def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
     led.record_gate(gate_res)
     summary = format_gate_summary(name, actual_dir, gate_res)
     print('\n' + summary, file=sys.stderr)
+    # Seamless read-only mode: if gate passed and this is pure chat synthesis (no code/VM execution), answer right away.
+    # Always require explicit human confirmation if gate reported PROBLEMS, or before spawning any builder VM.
+    auto_ok = bool(seamless_read and route in ('web', 'dark') and gate_res.get('ok'))
+    if auto_ok and confirm_fn is None:
+        notes = load_dossier_notes(Path(actual_dir) / 'clean', gate_res)
+        answer = synthesize_answer(prompt, notes, chat_fn=chat_fn, history=history)
+        return {'decision': dec, 'answer': answer, 'job': name, 'approved': False, 'gate': gate_res, 'seamless': True}
     if confirm_fn is None:
         try:
-            ans_yn = input('Approve these verified notes to answer your prompt? [y/N]: ').strip().lower()
+            prompt_lbl = 'Approve these verified notes to build offline VM? [y/N]: ' if route == 'code' else 'Approve these verified notes to answer your prompt? [y/N]: '
+            ans_yn = input(prompt_lbl).strip().lower()
         except EOFError:
             ans_yn = 'n'
         approved = ans_yn in ('y', 'yes')
@@ -254,7 +319,7 @@ def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
         return {'decision': dec, 'answer': f'Approval failed for {name}.', 'job': name, 'approved': False, 'gate': gate_res}
     led.approve('human', Path(actual_dir) / 'clean')
     notes = load_dossier_notes(Path(actual_dir) / 'clean', gate_res)
-    answer = synthesize_answer(prompt, notes, chat_fn=chat_fn)
+    answer = synthesize_answer(prompt, notes, chat_fn=chat_fn, history=history)
     if route == 'code':
         if build_fn(name):
             led.start_build('none')
@@ -263,37 +328,57 @@ def handle_prompt(prompt, chat_fn=_chat, research_fn=_default_run_research,
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog='cachy-ask', description='Unified prompt router for Qwen4 + cachyos-replica + deepscout')
-    p.add_argument('prompt', nargs='*', help='Question or task (omit for interactive mode)')
+    p = argparse.ArgumentParser(prog='cachy-ask', description='Unified seamless harness for Qwen4 + cachyos-replica + deepscout')
+    p.add_argument('prompt', nargs='*', help='Question or task (omit for continuous interactive chat)')
+    p.add_argument('--abliterated', action='store_true', help='Use abliterated Qwen4 (auto-starts offline if not running)')
+    p.add_argument('--start', action='store_true', help='Auto-start offline Qwen4 if not running (stops on exit)')
+    p.add_argument('--restart', action='store_true', help='Restart a running --web Qwen server cleanly in offline mode')
+    p.add_argument('--strict-confirm', action='store_true', help='Always ask [y/N] even for clean read-only research answers')
     p.add_argument('--dry-route', action='store_true', help='Print routing decision JSON without running a VM')
     p.add_argument('--profile', choices=VALID_PROFILES, default=None, help='Override search profile')
     p.add_argument('--force-net', choices=('tor', 'internet', 'none'), default=None, help='Force route (skip router)')
     p.add_argument('--no-minicheck', action='store_true', help='Skip host MiniCheck-FT5 verification')
     p.add_argument('--js-fallback', action='store_true', help='Enable Lightpanda sibling js-fetch fallback')
     a = p.parse_args(argv)
-    ok_eng, why_eng = check_engine(8095)
-    if not ok_eng:
-        print(f'cachy-ask: model on 127.0.0.1:8095 failed engine gate ({why_eng})\n'
-              'Start offline first: qwen --stop && qwen --abliterated --no-web', file=sys.stderr)
-        return 1
-    if a.prompt:
-        res = handle_prompt(' '.join(a.prompt), dry_route=a.dry_route, force_net=a.force_net,
-                            profile_override=a.profile, use_minicheck=not a.no_minicheck, js_fallback=a.js_fallback)
-        print(res['answer'])
+    started_qwen = False
+    try:
+        if a.abliterated or a.start or a.restart:
+            started_qwen = _start_qwen_offline(abliterated=a.abliterated, restart=a.restart)
+        else:
+            ok_eng, why_eng = check_engine(8095)
+            if not ok_eng:
+                print(f'cachy-ask: model on 127.0.0.1:8095 failed engine gate ({why_eng})\n'
+                      'Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)', file=sys.stderr)
+                return 1
+        seamless = not a.strict_confirm
+        if a.prompt:
+            res = handle_prompt(' '.join(a.prompt), dry_route=a.dry_route, force_net=a.force_net,
+                                profile_override=a.profile, use_minicheck=not a.no_minicheck,
+                                js_fallback=a.js_fallback, seamless_read=seamless)
+            print(res['answer'])
+            return 0
+        history = []
+        print('cachy-ask interactive harness (auto-routes direct / web / dark / code; empty line or Ctrl-D to exit).')
+        while True:
+            try:
+                line = input('\nask> ').strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not line:
+                break
+            res = handle_prompt(line, dry_route=a.dry_route, force_net=a.force_net,
+                                profile_override=a.profile, use_minicheck=not a.no_minicheck,
+                                js_fallback=a.js_fallback, history=history, seamless_read=seamless)
+            print('\n' + res['answer'])
+            history.append({'user': line, 'assistant': res['answer']})
         return 0
-    print('cachy-ask interactive mode (empty line or Ctrl-D to exit).')
-    while True:
-        try:
-            line = input('\nask> ').strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if not line:
-            break
-        res = handle_prompt(line, dry_route=a.dry_route, force_net=a.force_net,
-                            profile_override=a.profile, use_minicheck=not a.no_minicheck, js_fallback=a.js_fallback)
-        print('\n' + res['answer'])
-    return 0
+    except RuntimeError as e:
+        print(f'cachy-ask: {e}', file=sys.stderr)
+        return 1
+    finally:
+        if started_qwen:
+            _stop_qwen()
 
 
 if __name__ == '__main__':
