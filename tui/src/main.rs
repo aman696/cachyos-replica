@@ -500,7 +500,7 @@ fn execute_turn(
         "routing -> {} (net={}, profile={}, job={}) — {}",
         research_mode, net, dec.profile, name, dec.reason
     ));
-    let (actual_dir, gate_val) = harness::run_cachy_research(
+    let (actual_dir, gate_val, last_err) = harness::run_cachy_research(
         &cfg.repo_root,
         &name,
         &dec.query,
@@ -511,17 +511,42 @@ fn execute_turn(
         status,
     );
     led.record_gate(&gate_val)?;
+    let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    let gate_md = actual_dir.join("gate.md");
+    if !gate_ok {
+        if gate_md.is_file() {
+            let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
+            meta(&summary);
+            return Ok((
+                dec,
+                format!(
+                    "Gate reported PROBLEMS — not approved automatically.\nReview {} (or inspect manually; use `cachy-research approve {} --force` only if you accept the risk).",
+                    gate_md.display(),
+                    name
+                ),
+            ));
+        }
+        let reason = last_err.unwrap_or_else(|| "cachy-research failed before writing gate.json".into());
+        meta(&format!("cachy-research error ({}): {}", name, reason));
+        return Ok((
+            dec,
+            format!(
+                "Research failed before the gate ran: {}\nJob dir: {}",
+                reason,
+                actual_dir.display()
+            ),
+        ));
+    }
     let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
     meta(&summary);
-    let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-    let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark") && gate_ok;
+    let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark");
     if !seamless_ok {
         if !confirm(&summary) {
             return Ok((
                 dec,
                 format!(
                     "Stopped before approval. Review {} and run `cachy-research approve {}` when ready.",
-                    actual_dir.join("gate.md").display(),
+                    gate_md.display(),
                     name
                 ),
             ));

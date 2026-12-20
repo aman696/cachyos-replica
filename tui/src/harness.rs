@@ -614,7 +614,7 @@ pub fn run_cachy_research(
     use_minicheck: bool,
     js_fallback: bool,
     status: &mut dyn FnMut(&str),
-) -> (PathBuf, Val) {
+) -> (PathBuf, Val, Option<String>) {
     let bin = repo_root.join("bin").join("cachy-research");
     let mut cmd = Command::new(bin);
     cmd.args(["run", name, query, "--net", net, "--profile", profile, "--driver", "hybrid"]);
@@ -626,22 +626,39 @@ pub fn run_cachy_research(
     }
     // Never pipe unread stdout (prevents >64 KiB pipe deadlock).
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut last_err: Option<String> = None;
     match cmd.spawn() {
         Ok(mut child) => {
             if let Some(err) = child.stderr.take() {
                 for ln in BufReader::new(err).lines().flatten() {
-                    if !ln.trim().is_empty() {
-                        status(&ln);
+                    let t = ln.trim();
+                    if !t.is_empty() {
+                        last_err = Some(t.chars().take(240).collect());
+                        status(t);
                     }
                 }
             }
             match child.wait() {
-                Ok(st) if !st.success() => status(&format!("cachy-research exited with {}", st)),
-                Err(e) => status(&format!("cachy-research wait error: {}", e)),
+                Ok(st) if !st.success() => {
+                    let msg = format!("cachy-research exited with {}", st);
+                    if last_err.is_none() {
+                        last_err = Some(msg.clone());
+                    }
+                    status(&msg);
+                }
+                Err(e) => {
+                    let msg = format!("cachy-research wait error: {}", e);
+                    last_err = Some(msg.clone());
+                    status(&msg);
+                }
                 _ => {}
             }
         }
-        Err(e) => status(&format!("failed to start cachy-research: {}", e)),
+        Err(e) => {
+            let msg = format!("failed to start cachy-research: {}", e);
+            last_err = Some(msg.clone());
+            status(&msg);
+        }
     }
     let job_dir = jobs_root().join(name);
     let gp = job_dir.join("gate.json");
@@ -655,7 +672,7 @@ pub fn run_cachy_research(
             m.insert("refused_notes".into(), Val::Num(0.0));
             Val::Obj(m)
         });
-    (job_dir, gate)
+    (job_dir, gate, last_err)
 }
 
 pub fn run_research_subcmd(repo_root: &Path, sub: &str, name: &str) -> bool {
