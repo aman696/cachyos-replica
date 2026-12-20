@@ -455,6 +455,16 @@ class Supervisor:
             p = image_path(rec)
             if sha256_file(p) != t[rec]['sha256']: raise CachyError(f'{p} does not match its trusted record {rec}; refusing to boot')
             disks.append((rec, p))
+        layers_attached = []
+        if self.cfg.get('layers'):
+            lt = json.loads(LAYERS_TRUST.read_text()) if LAYERS_TRUST.is_file() else {}
+            lstore = Path(os.environ.get('CACHY_LAYERS_DIR', '/mnt/shared/AI/vm/cachy-layers'))
+            for lref in self.cfg['layers']:
+                if lref not in lt: raise CachyError(f'untrusted layer {lref}; refusing to boot')
+                lp = lstore / f'{lt[lref]["key"]}.img'
+                if not lp.is_file(): raise CachyError(f'layer image missing: {lp}')
+                if sha256_file(lp) != lt[lref]['image_sha256']: raise CachyError(f'{lp} does not match its trusted record {lref}; refusing to boot')
+                layers_attached.append((lref, lp))
         verify_s = time.monotonic() - t0
         initrd, n_import = build_initramfs(self.sess, self.cfg, self.nonce, self.helper, self.run)
         relay = None
@@ -480,6 +490,8 @@ class Supervisor:
              '-chardev', f'socket,id=ser0,path={self.run}/serial.sock,server=on,wait=on', '-serial', 'chardev:ser0']
         for i, (rec, p) in enumerate(disks):
             q += ['-drive', f'file={p},if=none,id=d{i},format=raw,readonly=on', '-device', f'virtio-blk-pci,drive=d{i},serial={"base" if i == 0 else "ro-" + rec}']
+        for i, (_, lp) in enumerate(layers_attached, 1):
+            q += ['-drive', f'file={lp},if=none,id=l{i},format=raw,readonly=on', '-device', f'virtio-blk-pci,drive=l{i},serial=layer-{i}']
         q += ['-drive', f'file={self.sess.dir}/workspace.img,if=none,id=dw,format=raw,discard=unmap' + (',readonly=on' if self.helper else ''),
               '-device', 'virtio-blk-pci,drive=dw,serial=work', '-device', 'virtio-serial-pci,id=vs0',
               '-chardev', f'socket,id=con0,path={self.run}/console.sock,server=on,wait=off', '-device', 'virtconsole,chardev=con0',
@@ -630,12 +642,12 @@ def make_gated_relay():
                 except (OSError, IndexError): pass
             ok, d = G.verify_port(self.backend_port)
             return ok, '; '.join(d.get('problems', [])) or 'verified offline Strata engine'
-        def _serve(self, f, raw):
+        def _serve(self, f, raw, rid=None):
             ok, why = self.gate()
             if not ok:
                 self.logf('relay gate refused:', why); self.log.append({'status': 503, 'denied': 'engine gate: ' + why})
-                self._reply(f, 503, 'application/json', json.dumps({'error': {'message': 'relay: model engine failed verification: ' + why}}).encode()); return
-            super()._serve(f, raw)
+                self._reply(f, 503, 'application/json', json.dumps({'error': {'message': 'relay: model engine failed verification: ' + why}}).encode(), rid=rid); return
+            super()._serve(f, raw, rid=rid)
     return GatedRelay
 
 GatedRelay = None

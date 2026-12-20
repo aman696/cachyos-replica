@@ -52,7 +52,8 @@ int main(void) {
     if (m < 0 || syscall(SYS_finit_module, m, "", 4 /* MODULE_INIT_COMPRESSED_FILE */)) die("load overlay module");
     close(m);
 
-    char base[64] = "", work[64] = "", ro[8][64], roname[8][40]; int nro = 0;
+    char base[64] = "", work[64] = "", ro[8][64], roname[8][40], layers[8][64]; int nro = 0;
+    for (int i = 0; i < 8; i++) layers[i][0] = 0;
     DIR *d = opendir("/sys/block"); if (!d) die("open /sys/block");
     for (struct dirent *e; (e = readdir(d));) {
         if (strncmp(e->d_name, "vd", 2)) continue;
@@ -60,6 +61,9 @@ int main(void) {
         if (readfile(p, serial, sizeof serial)) continue;
         if (!strcmp(serial, "base")) snprintf(base, sizeof base, "/dev/%s", e->d_name);
         else if (!strcmp(serial, "work")) snprintf(work, sizeof work, "/dev/%s", e->d_name);
+        else if (!strncmp(serial, "layer-", 6) && serial[6] >= '1' && serial[6] <= '8' && serial[7] == 0) {
+            snprintf(layers[serial[6] - '1'], 64, "/dev/%s", e->d_name);
+        }
         else if (!strncmp(serial, "ro-", 3) && nro < 8 && safe_name(serial + 3)) {
             snprintf(ro[nro], 64, "/dev/%s", e->d_name); snprintf(roname[nro], 40, "%s", serial + 3); nro++;
         }
@@ -75,10 +79,23 @@ int main(void) {
 
     mkdir("/lower", 0755); mkdir("/rw", 0755); mkdir("/newroot", 0755);
     if (mount(base, "/lower", "ext4", MS_RDONLY | MS_NOATIME, NULL)) die("mount base read-only");
+    char lowerdir[256] = "";
+    for (int i = 7; i >= 0; i--) {
+        if (!layers[i][0]) continue;
+        char lp[32]; snprintf(lp, sizeof lp, "/layer-%d", i + 1);
+        mkdir(lp, 0755);
+        if (mount(layers[i], lp, "ext4", MS_RDONLY | MS_NOATIME, NULL)) die("mount layer read-only");
+        size_t cur = strlen(lowerdir);
+        snprintf(lowerdir + cur, sizeof lowerdir - cur, "%s%s", cur ? ":" : "", lp);
+    }
+    size_t lcur = strlen(lowerdir);
+    snprintf(lowerdir + lcur, sizeof lowerdir - lcur, "%s/lower", lcur ? ":" : "");
+    char ovopts[384];
+    snprintf(ovopts, sizeof ovopts, "lowerdir=%s,upperdir=/rw/upper,workdir=/rw/work", lowerdir);
     snprintf(opts, sizeof opts, "size=%s,mode=0755", overlay);
     if (mount("tmpfs", "/rw", "tmpfs", 0, opts)) die("mount upper tmpfs");
     mkdir("/rw/upper", 0755); mkdir("/rw/work", 0755);
-    if (mount("overlay", "/newroot", "overlay", 0, "lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work")) die("mount overlay");
+    if (mount("overlay", "/newroot", "overlay", 0, ovopts)) die("mount overlay");
     mkdir("/newroot/cachy", 0755);
     if (mount("/cachy", "/newroot/cachy", NULL, MS_BIND, NULL)) die("bind /cachy");
     int have_work = 0;
