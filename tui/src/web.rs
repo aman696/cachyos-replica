@@ -274,7 +274,7 @@ impl Pages {
             if out.len() > 4000 {
                 break;
             }
-            out.push_str(&format!("[{} {}] {}\n", p.id, p.url, para));
+            out.push_str(&format!("[{} {} — {}] {}\n", p.id, p.title.chars().take(60).collect::<String>(), p.url, para));
         }
         out.push_str("--- end ---");
         out

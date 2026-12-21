@@ -16,6 +16,7 @@ pub enum Block {
     User(String),
     Stage { id: &'static str, label: String, state: StageState },
     Log(String),
+    Activity(String),
     Thinking { text: String, started: Instant, secs: Option<f64> },
     Answer(String),
     Error(String),
@@ -169,6 +170,10 @@ impl App {
                     self.push(Block::Log(l));
                 }
             }
+            TurnEvent::Activity(a) => {
+                self.close_thinking();
+                self.push(Block::Activity(a));
+            }
             TurnEvent::Thinking(t) => match self.blocks.last_mut() {
                 Some(Block::Thinking { text, secs: None, .. }) => {
                     if text.len() < MAX_THINKING {
@@ -217,7 +222,7 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Commands:\n  /mode auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /clear    clear transcript & memory\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Commands:\n  /mode chat|auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /clear    clear transcript & memory\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
             "clear" => {
                 self.blocks.clear();
@@ -227,6 +232,12 @@ impl App {
                 self.meta("Cleared transcript and memory.");
             }
             "mode" => {
+                if arg == "chat" {
+                    self.cfg.chat = true;
+                    self.cfg.force_net = None;
+                    self.meta("Mode set to: chat (Qwen + web tools on this laptop)");
+                    return;
+                }
                 let v = match arg {
                     "auto" => Some(None),
                     "direct" => Some(Some("none")),
@@ -236,10 +247,11 @@ impl App {
                 };
                 match v {
                     Some(n) => {
+                        self.cfg.chat = false;
                         self.cfg.force_net = n.map(str::to_string);
                         self.meta(format!("Mode set to: {}", arg));
                     }
-                    None => self.push(Block::Error("Usage: /mode auto|direct|web|dark".into())),
+                    None => self.push(Block::Error("Usage: /mode chat|auto|direct|web|dark".into())),
                 }
             }
             "profile" => match arg {
@@ -271,6 +283,9 @@ impl App {
     }
 
     pub fn mode_label(&self) -> &'static str {
+        if self.cfg.chat {
+            return "chat";
+        }
         match self.cfg.force_net.as_deref() {
             Some("none") => "direct",
             Some("internet") => "web",
@@ -510,6 +525,29 @@ mod tests {
         a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
         a.apply(TurnEvent::Error("stopped".into()));
         assert!(!a.blocks.iter().any(|b| matches!(b, Block::Stage { state: StageState::Running, .. })), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn mode_chat_and_auto() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        assert_eq!(a.mode_label(), "chat");
+        a.run_slash("mode", "auto");
+        assert_eq!(a.mode_label(), "auto");
+        assert!(!a.cfg.chat);
+        a.run_slash("mode", "chat");
+        assert!(a.cfg.chat && a.cfg.force_net.is_none());
+    }
+
+    #[test]
+    fn activity_lines_append() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Thinking("t".into()));
+        a.apply(TurnEvent::Activity("⌕ search \"a\"".into()));
+        a.apply(TurnEvent::Activity("↗ open a.org".into()));
+        let n = a.blocks.iter().filter(|b| matches!(b, Block::Activity(_))).count();
+        assert_eq!(n, 2);
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Thinking { secs: Some(_), .. })), "thinking closed");
     }
 
     #[test]

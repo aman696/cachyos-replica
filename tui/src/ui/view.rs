@@ -71,6 +71,12 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 }
                 out.extend(ls);
             }
+            Block::Activity(t) => {
+                let clean = crate::sanitize::clean(t).replace('\n', " ");
+                let room = (width as usize).saturating_sub(5);
+                let st = if clean.ends_with('✗') { Style::default().fg(ratatui::style::Color::Red) } else { th.accent() };
+                out.push(Line::from(vec![Span::styled("  ⎿ ".to_string(), dim()), Span::styled(truncate(&clean, room), st)]));
+            }
             Block::Log(t) => {
                 let clean = crate::sanitize::clean(t).replace('\n', " ");
                 let room = (width as usize).saturating_sub(7);

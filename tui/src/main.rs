@@ -51,8 +51,10 @@ fn find_repo_root() -> PathBuf {
 
 // ---------------------------------------------------------------- CLI args
 fn parse_args(args: &[String]) -> Result<Config, String> {
+    let mut mode: Option<bool> = None; // Some(true)=--chat, Some(false)=--auto
     let mut cfg = Config {
         abliterated: false,
+        chat: false,
         start: false,
         restart: false,
         strict_confirm: false,
@@ -76,7 +78,9 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     "kestrel (native Rust)\n\n\
                      Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
                      Options:\n\
-                       --abliterated           Start/use abliterated Qwen4 offline\n\
+                       (default)               Normal Qwen: chat mode, Qwen searches the web itself (host SearXNG + WARP)\n\
+                       --abliterated           Abliterated Qwen4: auto mode (router, scout VM, dark web)\n\
+                       --chat / --auto         Force chat mode or the auto router (VM research)\n\
                        --start                 Auto-start offline Qwen4 (stops on exit)\n\
                        --restart               Restart a running --web server offline\n\
                        --strict-confirm        Always ask [y/N] even on clean read-only answers\n\
@@ -91,6 +95,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 std::process::exit(0);
             }
             "--abliterated" => cfg.abliterated = true,
+            "--chat" => mode = Some(true),
+            "--auto" => mode = Some(false),
             "--start" => cfg.start = true,
             "--restart" => cfg.restart = true,
             "--strict-confirm" => cfg.strict_confirm = true,
@@ -149,6 +155,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         }
         i += 1;
     }
+    cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && !cfg.dry_route);
     Ok(cfg)
 }
 
@@ -183,6 +190,10 @@ fn print_events(
                     let _ = writeln!(err, "{}", line);
                     last_label = line;
                 }
+            }
+            TurnEvent::Activity(a) => {
+                end_thinking(err, &mut think_t0);
+                let _ = writeln!(err, "  ⎿ {}", sanitize::clean(&a));
             }
             TurnEvent::Log(l) => {
                 let _ = writeln!(err, "  ⎿ {}", sanitize::clean(&l).replace('\n', " "));
@@ -471,6 +482,16 @@ mod tests {
         let e = String::from_utf8(err).unwrap();
         assert!(e.contains("✓ Routing"), "{}", e);
         assert!(e.contains("✻ Thinking… done"), "{}", e);
+    }
+
+    #[test]
+    fn default_mode_by_model() {
+        let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        assert!(a(&[]).chat);
+        assert!(!a(&["--abliterated"]).chat);
+        assert!(a(&["--abliterated", "--chat"]).chat);
+        assert!(!a(&["--auto"]).chat);
+        assert!(!a(&["--force-net", "tor"]).chat);
     }
 
     #[test]
