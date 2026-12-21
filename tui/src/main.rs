@@ -1,4 +1,4 @@
-//! Native zero-dependency Rust harness + TUI for `cachy-ask`.
+//! Native zero-dependency Rust harness + TUI for `kestrel`.
 //!
 //! Includes:
 //! - `json.rs`: zero-crate JSON parser/serializer
@@ -10,6 +10,7 @@
 mod engine;
 mod harness;
 mod json;
+mod sanitize;
 
 use harness::{RouteDecision, TaskLedger, Turn};
 use std::env;
@@ -210,8 +211,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "cachy-ask (native Rust)\n\n\
-                     Usage: cachy-ask [OPTIONS] [PROMPT...]\n\n\
+                    "kestrel (native Rust)\n\n\
+                     Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
                      Options:\n\
                        --abliterated           Start/use abliterated Qwen4 offline\n\
                        --start                 Auto-start offline Qwen4 (stops on exit)\n\
@@ -615,7 +616,7 @@ impl App {
         };
         a.add(
             Role::Meta,
-            "cachy-ask (100% native Rust TUI + router + engine gate) — /help for commands",
+            "kestrel (100% native Rust TUI + router + engine gate) — /help for commands",
         );
         a
     }
@@ -780,7 +781,7 @@ impl App {
         };
         let label = if self.cfg.abliterated { "qwen4-abliterated" } else { "qwen4-offline" };
         let hdr = format!(
-            " cachy-ask (rust) · {} · mode:{} · prof:{} · last:{} · turns:{} ",
+            " kestrel (rust) · {} · mode:{} · prof:{} · last:{} · turns:{} ",
             label,
             mode,
             self.cfg.profile.as_deref().unwrap_or("auto"),
@@ -1092,7 +1093,7 @@ fn main() {
     let cfg = match parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("cachy-ask: {}", e);
+            eprintln!("kestrel: {}", e);
             std::process::exit(1);
         }
     };
@@ -1110,7 +1111,7 @@ fn main() {
     }
     let init_res = if cfg.abliterated || cfg.start || cfg.restart {
         engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &mut |s| {
-            eprintln!("cachy-ask: {}", s);
+            eprintln!("kestrel: {}", s);
         })
     } else {
         engine::verify_port(cfg.port).map(|()| false)
@@ -1119,7 +1120,7 @@ fn main() {
         Ok(s) => s,
         Err(why) => {
             eprintln!(
-                "cachy-ask: model on 127.0.0.1:{} failed engine gate ({})\n\
+                "kestrel: model on 127.0.0.1:{} failed engine gate ({})\n\
                  Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)",
                 cfg.port, why
             );
@@ -1133,7 +1134,7 @@ fn main() {
             &cfg,
             &p,
             &[],
-            &mut |s| eprintln!("cachy-ask: {}", s),
+            &mut |s| eprintln!("kestrel: {}", s),
             &mut |m| eprintln!("{}", m),
             &mut cli_confirm,
         ) {
@@ -1142,7 +1143,7 @@ fn main() {
                 0
             }
             Err(e) => {
-                eprintln!("cachy-ask: {}", e);
+                eprintln!("kestrel: {}", e);
                 1
             }
         }
@@ -1150,12 +1151,12 @@ fn main() {
         match run_tui(cfg) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("cachy-ask: TUI error: {}", e);
+                eprintln!("kestrel: TUI error: {}", e);
                 1
             }
         }
     } else {
-        println!("cachy-ask plain REPL (native Rust; empty line or Ctrl-D to exit).");
+        println!("kestrel plain REPL (native Rust; empty line or Ctrl-D to exit).");
         let mut history = Vec::new();
         loop {
             print!("\nask> ");
@@ -1173,7 +1174,7 @@ fn main() {
                 &cfg,
                 &trimmed,
                 &history,
-                &mut |s| eprintln!("cachy-ask: {}", s),
+                &mut |s| eprintln!("kestrel: {}", s),
                 &mut |m| eprintln!("{}", m),
                 &mut cli_confirm,
             ) {
@@ -1187,14 +1188,14 @@ fn main() {
                         history.remove(0);
                     }
                 }
-                Err(e) => eprintln!("cachy-ask: {}", e),
+                Err(e) => eprintln!("kestrel: {}", e),
             }
         }
         0
     };
 
     if started_qwen {
-        eprintln!("cachy-ask: stopping Qwen server we started...");
+        eprintln!("kestrel: stopping Qwen server we started...");
         engine::stop_qwen();
     }
     std::process::exit(exit_code);

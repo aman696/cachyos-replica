@@ -1,10 +1,4 @@
 #!/usr/bin/bash
-# Unified single-prompt harness: native zero-crate Rust binary (TUI, router, engine gate, TaskLedger, synthesis).
-here=$(dirname "$(readlink -f "$0")")
-bin="$here/../tui/target/release/cachy-tui"
-if [ -x "$bin" ]; then
-  exec "$bin" "$@"
-fi
-echo "cachy-ask: native Rust binary not built at $bin" >&2
-echo "Run: cargo build --release --manifest-path $here/../tui/Cargo.toml" >&2
-exit 1
+# Renamed: cachy-ask is now kestrel. This shim stays for one release.
+echo "cachy-ask is now kestrel" >&2
+exec "$(dirname "$(readlink -f "$0")")/kestrel" "$@"

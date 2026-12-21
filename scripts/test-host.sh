@@ -32,10 +32,10 @@ run net-unit          net                    python3 -I -B test_net.py
 run jsfetch-unit      net                    python3 -I -B test_jsfetch.py
 run repair-unit       m5                     python3 -I -B test_repair.py
 if command -v cargo >/dev/null && [ -f "$root/tui/Cargo.toml" ]; then
-  if (cd "$root/tui" && cargo test --offline) >"$tmp/rust-tui.log" 2>&1; then
-    printf 'PASS  %-24s %s\n' "rust-tui" "$(grep -cE '\.\.\. ok$' "$tmp/rust-tui.log") checks"
+  if (cd "$root/tui" && cargo test --offline) >"$tmp/kestrel-tui.log" 2>&1; then
+    printf 'PASS  %-24s %s\n' "kestrel-tui" "$(grep -cE '\.\.\. ok$' "$tmp/kestrel-tui.log") checks"
   else
-    printf 'FAIL  %-24s see below\n' "rust-tui"; tail -20 "$tmp/rust-tui.log" | sed 's/^/      /'; fail=1
+    printf 'FAIL  %-24s see below\n' "kestrel-tui"; tail -20 "$tmp/kestrel-tui.log" | sed 's/^/      /'; fail=1
   fi
 fi
 if [ -f "$root/search/scout.py" ]; then
