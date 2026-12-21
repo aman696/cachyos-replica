@@ -11,8 +11,10 @@ mod engine;
 mod harness;
 mod json;
 mod sanitize;
+mod turn;
 
-use harness::{RouteDecision, TaskLedger, Turn};
+use harness::{RouteDecision, Turn};
+use turn::{Config, TurnEvent};
 use std::env;
 use std::ffi::c_void;
 use std::fs;
@@ -169,25 +171,6 @@ fn find_repo_root() -> PathBuf {
 }
 
 // ---------------------------------------------------------------- CLI args
-#[derive(Clone)]
-struct Config {
-    abliterated: bool,
-    start: bool,
-    restart: bool,
-    strict_confirm: bool,
-    dry_route: bool,
-    plain: bool,
-    use_minicheck: bool,
-    js_fallback: bool,
-    check_engine: bool,
-    profile: Option<String>,
-    force_net: Option<String>,
-    prompt: Vec<String>,
-    port: u16,
-    model: String,
-    repo_root: PathBuf,
-}
-
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
         abliterated: false,
@@ -423,29 +406,7 @@ fn clamp_scroll(scroll: usize, total: usize, view_h: usize) -> usize {
     scroll.min(total.saturating_sub(view_h.max(1)))
 }
 
-fn answer_inline(
-    prompt: &str,
-    history: &[Turn],
-    is_code: bool,
-    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
-) -> Result<String, String> {
-    let mut msgs = Vec::new();
-    let st = history.len().saturating_sub(harness::MAX_HISTORY_TURNS);
-    for h in &history[st..] {
-        msgs.push(("user".into(), h.user.chars().take(2000).collect()));
-        msgs.push(("assistant".into(), h.assistant.chars().take(2000).collect()));
-    }
-    msgs.push(("user".into(), prompt.to_string()));
-    if is_code {
-        let mut ans = chat(&msgs, 2000, 0.2, "low")?;
-        ans.push_str("\n\n_Note: answered inline (no files edited). Use `cachy-dev` to run/edit inside an offline VM._");
-        Ok(ans)
-    } else {
-        chat(&msgs, 1500, 0.3, "low")
-    }
-}
-
-// ---------------------------------------------------------------- Native turn execution
+/// Temporary adapter: runs `turn::execute_turn` and maps its events to the old status/meta/confirm callbacks.
 fn execute_turn(
     cfg: &Config,
     prompt: &str,
@@ -454,120 +415,24 @@ fn execute_turn(
     meta: &mut dyn FnMut(&str),
     confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(RouteDecision, String), String> {
-    let mut chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
-        engine::chat_completions(cfg.port, &cfg.model, msgs, mt, temp, eff)
-    };
-    status("Routing prompt...");
-    let dec = harness::route_prompt(
-        prompt,
-        cfg.force_net.as_deref(),
-        cfg.profile.as_deref(),
-        history,
-        &mut chat,
-    )?;
-    if cfg.dry_route {
-        let out = format!(
-            "{{\"route\":{},\"profile\":{},\"query\":{},\"needs_research\":{},\"reason\":{}}}",
-            json::escape_str(&dec.route),
-            json::escape_str(&dec.profile),
-            json::escape_str(&dec.query),
-            json::escape_str(&dec.needs_research),
-            json::escape_str(&dec.reason),
-        );
-        return Ok((dec, out));
-    }
-    if dec.route == "direct" {
-        status("Thinking (direct)...");
-        let ans = answer_inline(prompt, history, false, &mut chat)?;
-        return Ok((dec, ans));
-    }
-    let research_mode = if dec.route == "web" || dec.route == "dark" {
-        dec.route.as_str()
-    } else {
-        dec.needs_research.as_str()
-    };
-    if dec.route == "code" && research_mode == "none" {
-        status("Thinking (code, inline)...");
-        meta(&format!("routing -> code (inline, no research) — {}", dec.reason));
-        let ans = answer_inline(prompt, history, true, &mut chat)?;
-        return Ok((dec, ans));
-    }
-    let net = if research_mode == "dark" { "tor" } else { "internet" };
-    let name = harness::slug(if net == "tor" { "dark" } else { "web" });
-    let job_dir = harness::jobs_root().join(&name);
-    let mut led = TaskLedger::init(job_dir.join("ledger.json"), &name, prompt)?;
-    led.start_research(net)?;
-    meta(&format!(
-        "routing -> {} (net={}, profile={}, job={}) — {}",
-        research_mode, net, dec.profile, name, dec.reason
-    ));
-    let (actual_dir, gate_val, last_err) = harness::run_cachy_research(
-        &cfg.repo_root,
-        &name,
-        &dec.query,
-        net,
-        &dec.profile,
-        cfg.use_minicheck,
-        cfg.js_fallback,
-        status,
-    );
-    led.record_gate(&gate_val)?;
-    let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-    let gate_md = actual_dir.join("gate.md");
-    if !gate_ok {
-        if gate_md.is_file() {
-            let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
-            meta(&summary);
-            return Ok((
-                dec,
-                format!(
-                    "Gate reported PROBLEMS — not approved automatically.\nReview {} (or inspect manually; use `cachy-research approve {} --force` only if you accept the risk).",
-                    gate_md.display(),
-                    name
-                ),
-            ));
+    let (tx, rx) = mpsc::channel();
+    let cancel = AtomicBool::new(false);
+    thread::scope(|sc| {
+        sc.spawn(|| turn::execute_turn(cfg, prompt, history, &cancel, &tx));
+        for ev in rx.iter() {
+            match ev {
+                TurnEvent::Stage { label, .. } => status(&label),
+                TurnEvent::Log(l) => meta(&l),
+                TurnEvent::Confirm(summary, reply) => {
+                    let _ = reply.send(confirm(&summary));
+                }
+                TurnEvent::Finished { route, answer } => return Ok((route, answer)),
+                TurnEvent::Error(e) => return Err(e),
+                _ => {}
+            }
         }
-        let reason = last_err.unwrap_or_else(|| "cachy-research failed before writing gate.json".into());
-        meta(&format!("cachy-research error ({}): {}", name, reason));
-        return Ok((
-            dec,
-            format!(
-                "Research failed before the gate ran: {}\nJob dir: {}",
-                reason,
-                actual_dir.display()
-            ),
-        ));
-    }
-    let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
-    meta(&summary);
-    let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark");
-    if !seamless_ok {
-        if !confirm(&summary) {
-            return Ok((
-                dec,
-                format!(
-                    "Stopped before approval. Review {} and run `cachy-research approve {}` when ready.",
-                    gate_md.display(),
-                    name
-                ),
-            ));
-        }
-        led.approve("human", &actual_dir.join("clean"))?;
-        if !harness::run_research_subcmd(&cfg.repo_root, "approve", &name) {
-            return Ok((dec, format!("Approval failed for {}.", name)));
-        }
-    }
-    status("Synthesizing cited answer...");
-    let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
-    let mut answer = harness::synthesize_answer(prompt, &notes, history, &mut chat)?;
-    if dec.route == "code" && harness::run_research_subcmd(&cfg.repo_root, "build", &name) {
-        let _ = led.start_build("none");
-        answer.push_str(&format!(
-            "\n\nOffline builder created: `builder-{}` (network=\"none\", approved notes at /workspace/dossier/).",
-            name
-        ));
-    }
-    Ok((dec, answer))
+        Err("turn ended without a result".to_string())
+    })
 }
 
 // ---------------------------------------------------------------- Native Rust TUI
@@ -1251,7 +1116,7 @@ mod tests {
         let dos = clean.join("dossier.jsonl");
         fs::write(&dos, b"{\"id\":1}\n").unwrap();
         let sha = harness::sha256_hex(b"{\"id\":1}\n");
-        let mut led = TaskLedger::init(tmp_dir.join("ledger.json"), "t1", "goal").unwrap();
+        let mut led = harness::TaskLedger::init(tmp_dir.join("ledger.json"), "t1", "goal").unwrap();
         assert!(led.record_gate(&json::parse(r#"{"ok":true}"#).unwrap()).is_err());
         led.start_research("tor").unwrap();
         let g = json::parse(&format!(
@@ -1356,7 +1221,7 @@ mod tests {
             assert_eq!(m.last().unwrap().1, "write add");
             Ok("def add(a, b): return a + b".into())
         };
-        let ans = answer_inline("write add", &[], true, &mut fake).unwrap();
+        let ans = turn::answer_inline("write add", &[], true, &mut fake).unwrap();
         assert!(ans.contains("def add"));
         assert!(ans.contains("cachy-dev"));
 
