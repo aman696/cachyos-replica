@@ -71,6 +71,12 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 }
                 out.extend(ls);
             }
+            Block::Activity(t) => {
+                let clean = crate::sanitize::clean(t).replace('\n', " ");
+                let room = (width as usize).saturating_sub(5);
+                let st = if clean.ends_with('✗') { Style::default().fg(ratatui::style::Color::Red) } else { th.accent() };
+                out.push(Line::from(vec![Span::styled("  ⎿ ".to_string(), dim()), Span::styled(truncate(&clean, room), st)]));
+            }
             Block::Log(t) => {
                 let clean = crate::sanitize::clean(t).replace('\n', " ");
                 let room = (width as usize).saturating_sub(7);
@@ -312,6 +318,8 @@ mod tests {
             app.apply(TurnEvent::Token(format!("more{}\n", i)));
         }
         t.draw(|f| draw(f, &mut app)).unwrap();
-        assert_eq!(screen(&t), before);
+        // The status line has a time-based spinner; compare everything above it.
+        let body = |s: &str| s.lines().take(23).collect::<Vec<_>>().join("\n");
+        assert_eq!(body(&screen(&t)), body(&before));
     }
 }
