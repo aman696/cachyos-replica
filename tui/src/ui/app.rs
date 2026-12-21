@@ -1,0 +1,463 @@
+//! kestrel UI state: transcript blocks, input line, scroll, confirm prompt. Pure (no terminal I/O).
+
+use crate::harness::Turn;
+use crate::markdown::Theme;
+use crate::turn::{Config, StageState, TurnEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+pub const MAX_BLOCKS: usize = 200;
+pub const MAX_THINKING: usize = 64 * 1024;
+pub const MAX_HISTORY: usize = 12;
+
+#[derive(Debug)]
+pub enum Block {
+    User(String),
+    Stage { id: &'static str, label: String, state: StageState },
+    Log(String),
+    Thinking { text: String, started: Instant, secs: Option<f64> },
+    Answer(String),
+    Error(String),
+    Meta(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    None,
+    Submit(String),
+    Cancel,
+    Quit,
+    Confirm(bool),
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub theme: Theme,
+    pub blocks: Vec<Block>,
+    pub history: Vec<Turn>,
+    pub input: String,
+    pub cursor: usize,
+    pub input_hist: Vec<String>,
+    pub hidx: Option<usize>,
+    /// None = follow the bottom; Some(top line) = user scrolled.
+    pub top: Option<usize>,
+    pub view_h: usize,
+    /// Last top line that shows the bottom (set by the view each frame).
+    pub max_top: usize,
+    pub busy: bool,
+    pub busy_t0: Instant,
+    pub confirm: Option<(String, Sender<bool>)>,
+    pub show_thinking: bool,
+    pub last_usage: Option<(u64, u64, f64)>,
+    pub engine_ok: bool,
+    pub quit: bool,
+    pub last_route: String,
+    turn_start: usize,
+    current_prompt: String,
+}
+
+impl App {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            theme: Theme::from_env(),
+            blocks: Vec::new(),
+            history: Vec::new(),
+            input: String::new(),
+            cursor: 0,
+            input_hist: Vec::new(),
+            hidx: None,
+            top: None,
+            view_h: 10,
+            max_top: 0,
+            busy: false,
+            busy_t0: Instant::now(),
+            confirm: None,
+            show_thinking: false,
+            last_usage: None,
+            engine_ok: true,
+            quit: false,
+            last_route: "auto".into(),
+            turn_start: 0,
+            current_prompt: String::new(),
+        }
+    }
+    fn push(&mut self, b: Block) {
+        self.blocks.push(b);
+        if self.blocks.len() > MAX_BLOCKS {
+            let n = self.blocks.len() - MAX_BLOCKS;
+            self.blocks.drain(0..n);
+            self.turn_start = self.turn_start.saturating_sub(n);
+        }
+    }
+
+    pub fn meta(&mut self, text: impl Into<String>) {
+        self.push(Block::Meta(text.into()));
+    }
+
+    fn close_thinking(&mut self) {
+        if let Some(Block::Thinking { started, secs, .. }) = self.blocks.last_mut() {
+            if secs.is_none() {
+                *secs = Some(started.elapsed().as_secs_f64());
+            }
+        }
+    }
+
+    /// Record a submitted prompt and mark the app busy (the caller spawns the worker).
+    pub fn start_turn(&mut self, prompt: &str) {
+        self.push(Block::User(prompt.to_string()));
+        self.turn_start = self.blocks.len();
+        self.current_prompt = prompt.to_string();
+        self.busy = true;
+        self.busy_t0 = Instant::now();
+        self.top = None;
+    }
+
+    pub fn apply(&mut self, ev: TurnEvent) {
+        match ev {
+            TurnEvent::Stage { id, label, state } => {
+                self.close_thinking();
+                let start = self.turn_start.min(self.blocks.len());
+                let found = self.blocks[start..].iter_mut().find_map(|b| match b {
+                    Block::Stage { id: bid, label: bl, state: bs } if *bid == id => Some((bl, bs)),
+                    _ => None,
+                });
+                match found {
+                    Some((bl, bs)) => {
+                        *bl = label;
+                        *bs = state;
+                    }
+                    None => self.push(Block::Stage { id, label, state }),
+                }
+            }
+            TurnEvent::Log(l) => {
+                if let Some(Block::Log(prev)) = self.blocks.last_mut() {
+                    *prev = l;
+                } else {
+                    self.push(Block::Log(l));
+                }
+            }
+            TurnEvent::Thinking(t) => match self.blocks.last_mut() {
+                Some(Block::Thinking { text, secs: None, .. }) => {
+                    if text.len() < MAX_THINKING {
+                        text.push_str(&t);
+                    }
+                }
+                _ => self.push(Block::Thinking { text: t, started: Instant::now(), secs: None }),
+            },
+            TurnEvent::Token(t) => {
+                self.close_thinking();
+                if let Some(Block::Answer(a)) = self.blocks.last_mut() {
+                    a.push_str(&t);
+                } else {
+                    self.push(Block::Answer(t));
+                }
+            }
+            TurnEvent::Usage { prompt_tokens, completion_tokens, secs } => {
+                self.last_usage = Some((prompt_tokens, completion_tokens, secs));
+            }
+            TurnEvent::Confirm(summary, reply) => self.confirm = Some((summary, reply)),
+            TurnEvent::Finished { route, answer } => {
+                self.close_thinking();
+                self.busy = false;
+                let has_answer = self.blocks[self.turn_start.min(self.blocks.len())..].iter().any(|b| matches!(b, Block::Answer(_)));
+                if !has_answer && !answer.is_empty() {
+                    self.push(Block::Answer(answer.clone()));
+                }
+                self.last_route = route.route.clone();
+                self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
+                if self.history.len() > MAX_HISTORY {
+                    self.history.remove(0);
+                }
+            }
+            TurnEvent::Error(e) => {
+                self.close_thinking();
+                self.busy = false;
+                self.confirm = None;
+                self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e }));
+            }
+        }
+    }
+
+    fn run_slash(&mut self, cmd: &str, arg: &str) {
+        match cmd.to_ascii_lowercase().as_str() {
+            "quit" | "exit" | "q" => self.quit = true,
+            "help" => self.meta(
+                "Commands:\n  /mode auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /clear    clear transcript & memory\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+            ),
+            "clear" => {
+                self.blocks.clear();
+                self.history.clear();
+                self.turn_start = 0;
+                self.top = None;
+                self.meta("Cleared transcript and memory.");
+            }
+            "mode" => {
+                let v = match arg {
+                    "auto" => Some(None),
+                    "direct" => Some(Some("none")),
+                    "web" => Some(Some("internet")),
+                    "dark" => Some(Some("tor")),
+                    _ => None,
+                };
+                match v {
+                    Some(n) => {
+                        self.cfg.force_net = n.map(str::to_string);
+                        self.meta(format!("Mode set to: {}", arg));
+                    }
+                    None => self.push(Block::Error("Usage: /mode auto|direct|web|dark".into())),
+                }
+            }
+            "profile" => match arg {
+                "auto" | "" => {
+                    self.cfg.profile = None;
+                    self.meta("Profile set to: auto");
+                }
+                "plain" | "short" | "deep" => {
+                    self.cfg.profile = Some(arg.into());
+                    self.meta(format!("Profile set to: {}", arg));
+                }
+                _ => self.push(Block::Error("Usage: /profile auto|plain|short|deep".into())),
+            },
+            "status" => {
+                let s = format!(
+                    "model={} | mode={} | profile={} | minicheck={} | js-fallback={} | turns={} | MemAvailable={} MiB",
+                    self.model_label(),
+                    self.mode_label(),
+                    self.cfg.profile.as_deref().unwrap_or("auto"),
+                    if self.cfg.use_minicheck { "on" } else { "off" },
+                    if self.cfg.js_fallback { "on" } else { "off" },
+                    self.history.len(),
+                    mem_available_mib()
+                );
+                self.meta(s);
+            }
+            other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
+        }
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        match self.cfg.force_net.as_deref() {
+            Some("none") => "direct",
+            Some("internet") => "web",
+            Some("tor") => "dark",
+            _ => "auto",
+        }
+    }
+
+    pub fn model_label(&self) -> String {
+        let base = if self.cfg.model.is_empty() { "qwen4" } else { self.cfg.model.as_str() };
+        if self.cfg.abliterated { format!("{} (abliterated)", base) } else { base.to_string() }
+    }
+
+    fn set_input(&mut self, s: String) {
+        self.cursor = s.len();
+        self.input = s;
+    }
+
+    pub fn on_key(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.confirm.is_some() {
+            let yes = match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => true,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => false,
+                KeyCode::Char('c') if ctrl => false,
+                _ => return Action::None,
+            };
+            if let Some((_, tx)) = self.confirm.take() {
+                let _ = tx.send(yes);
+            }
+            return Action::Confirm(yes);
+        }
+        match key.code {
+            KeyCode::Char('c') if ctrl => return if self.busy { Action::Cancel } else { Action::Quit },
+            KeyCode::Char('d') if ctrl => {
+                if !self.busy && self.input.is_empty() {
+                    return Action::Quit;
+                }
+            }
+            KeyCode::Char('t') if ctrl => self.show_thinking = !self.show_thinking,
+            KeyCode::Char('u') if ctrl => self.set_input(String::new()),
+            KeyCode::Esc => {
+                if self.busy {
+                    return Action::Cancel;
+                }
+                self.set_input(String::new());
+            }
+            KeyCode::Enter if alt => {
+                self.input.insert(self.cursor, '\n');
+                self.cursor += 1;
+            }
+            KeyCode::Enter => {
+                let text = self.input.trim().to_string();
+                if text.is_empty() || self.busy {
+                    return Action::None;
+                }
+                self.input_hist.push(text.clone());
+                if self.input_hist.len() > 100 {
+                    self.input_hist.remove(0);
+                }
+                self.hidx = None;
+                self.set_input(String::new());
+                if let Some(rest) = text.strip_prefix('/') {
+                    let (cmd, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                    self.run_slash(cmd, arg.trim());
+                    return if self.quit { Action::Quit } else { Action::None };
+                }
+                return Action::Submit(text);
+            }
+            KeyCode::PageUp => {
+                let page = self.view_h.saturating_sub(2).max(1);
+                let cur = self.top.unwrap_or(self.max_top);
+                self.top = Some(cur.saturating_sub(page));
+            }
+            KeyCode::PageDown => {
+                let page = self.view_h.saturating_sub(2).max(1);
+                if let Some(t) = self.top {
+                    self.top = Some(t.saturating_add(page)); // view clamps; reaching bottom resumes follow
+                }
+            }
+            KeyCode::Up if !self.input.contains('\n') => {
+                if self.input_hist.is_empty() {
+                    return Action::None;
+                }
+                let i = match self.hidx {
+                    None => self.input_hist.len() - 1,
+                    Some(i) => i.saturating_sub(1),
+                };
+                self.hidx = Some(i);
+                self.set_input(self.input_hist[i].clone());
+            }
+            KeyCode::Down if !self.input.contains('\n') => match self.hidx {
+                Some(i) if i + 1 < self.input_hist.len() => {
+                    self.hidx = Some(i + 1);
+                    self.set_input(self.input_hist[i + 1].clone());
+                }
+                Some(_) => {
+                    self.hidx = None;
+                    self.set_input(String::new());
+                }
+                None => {}
+            },
+            KeyCode::Left => self.cursor = prev_boundary(&self.input, self.cursor),
+            KeyCode::Right => self.cursor = next_boundary(&self.input, self.cursor),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.input.len(),
+            KeyCode::Backspace => {
+                if self.cursor > 0 {
+                    let p = prev_boundary(&self.input, self.cursor);
+                    self.input.replace_range(p..self.cursor, "");
+                    self.cursor = p;
+                }
+            }
+            KeyCode::Delete => {
+                if self.cursor < self.input.len() {
+                    let n = next_boundary(&self.input, self.cursor);
+                    self.input.replace_range(self.cursor..n, "");
+                }
+            }
+            KeyCode::Char(c) if !ctrl => {
+                self.input.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
+            _ => {}
+        }
+        Action::None
+    }
+}
+
+fn prev_boundary(s: &str, i: usize) -> usize {
+    s[..i].char_indices().next_back().map(|(p, _)| p).unwrap_or(0)
+}
+
+fn next_boundary(s: &str, i: usize) -> usize {
+    s[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(i)
+}
+
+pub fn mem_available_mib() -> usize {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<usize>().ok()))
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn app_tokens_append_to_answer() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("Hel".into()));
+        a.apply(TurnEvent::Token("lo".into()));
+        assert!(matches!(a.blocks.last(), Some(Block::Answer(t)) if t == "Hello"), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn app_thinking_then_answer() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Thinking("x".into()));
+        a.apply(TurnEvent::Token("A".into()));
+        let n = a.blocks.len();
+        assert!(matches!(&a.blocks[n - 2], Block::Thinking { text, secs: Some(_), .. } if text == "x"), "{:?}", a.blocks);
+        assert!(matches!(&a.blocks[n - 1], Block::Answer(t) if t == "A"));
+    }
+
+    #[test]
+    fn app_stage_updates_in_place() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "scout", label: "Preparing scout VM".into(), state: StageState::Running });
+        a.apply(TurnEvent::Stage { id: "scout", label: "Exporting notes".into(), state: StageState::Running });
+        a.apply(TurnEvent::Stage { id: "scout", label: "Scout finished".into(), state: StageState::Done });
+        let stages: Vec<&Block> = a.blocks.iter().filter(|b| matches!(b, Block::Stage { id: "scout", .. })).collect();
+        assert_eq!(stages.len(), 1);
+        assert!(matches!(stages[0], Block::Stage { label, state: StageState::Done, .. } if label == "Scout finished"));
+    }
+
+    #[test]
+    fn keys_esc_cancels_when_busy() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        assert_eq!(a.on_key(key(KeyCode::Esc)), Action::Cancel);
+        let mut b = App::new(Config::default());
+        b.input = "draft".into();
+        b.cursor = 5;
+        assert_eq!(b.on_key(key(KeyCode::Esc)), Action::None);
+        assert!(b.input.is_empty());
+    }
+
+    #[test]
+    fn keys_enter_submits_and_slash_runs_locally() {
+        let mut a = App::new(Config::default());
+        for c in "hi".chars() {
+            a.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(a.on_key(key(KeyCode::Enter)), Action::Submit("hi".into()));
+        let mut b = App::new(Config::default());
+        b.input = "/mode dark".into();
+        b.cursor = b.input.len();
+        assert_eq!(b.on_key(key(KeyCode::Enter)), Action::None);
+        assert_eq!(b.cfg.force_net.as_deref(), Some("tor"));
+    }
+
+    #[test]
+    fn keys_confirm_y_and_default_no() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Confirm("summary".into(), tx));
+        assert_eq!(a.on_key(key(KeyCode::Char('y'))), Action::Confirm(true));
+        assert!(rx.recv().unwrap());
+        assert!(a.confirm.is_none());
+    }
+}

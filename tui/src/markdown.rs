@@ -132,6 +132,23 @@ fn wrap(segs: &[(String, Style)], first_prefix: &str, cont_prefix: &str, prefix_
     lines
 }
 
+/// Wrap plain (non-markdown) untrusted text with a first-line and continuation prefix.
+pub fn wrap_plain(text: &str, first_prefix: &str, cont_prefix: &str, style: Style, prefix_style: Style, width: u16) -> Vec<Line<'static>> {
+    let clean = crate::sanitize::clean(text);
+    let mut out = Vec::new();
+    for (i, para) in clean.split('\n').enumerate() {
+        let fp = if i == 0 { first_prefix } else { cont_prefix };
+        let segs = vec![(para.to_string(), style)];
+        let mut ls = wrap(&segs, fp, cont_prefix, prefix_style, width.max(8) as usize);
+        if ls.is_empty() {
+            ls.push(Line::from(Span::styled(fp.to_string(), prefix_style)));
+        }
+        out.extend(ls);
+    }
+    out
+}
+
+#[allow(unused_assignments)] // the last flush!() resets need_blank
 pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
     let md = crate::sanitize::clean(md);
@@ -237,7 +254,7 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
             }
             Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => styled_text(&t, style_now(bold, italic, heading), theme, &mut segs),
             Event::Code(t) => segs.push((t.to_string(), theme.accent())),
-            Event::SoftBreak => segs.push((" ".into(), Style::default())),
+            Event::SoftBreak => flush!(), // chat replies use single newlines as real line breaks
             Event::HardBreak => flush!(),
             Event::Rule => {
                 flush!();
@@ -292,6 +309,12 @@ mod tests {
         let all: String = ls.iter().map(text).collect();
         assert!(!all.contains('\x1b'));
         assert_eq!(all.trim_end(), "hi");
+    }
+
+    #[test]
+    fn md_newline_is_line_break() {
+        let t: Vec<String> = render("first line\nsecond line", 80, &C).iter().map(text).collect();
+        assert_eq!(t, vec!["first line", "second line"]);
     }
 
     #[test]
