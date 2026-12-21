@@ -1,0 +1,304 @@
+//! Markdown → styled terminal lines (ratatui), wrapped to a width. Untrusted text is sanitized first.
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub color: bool,
+}
+
+impl Theme {
+    pub fn from_env() -> Theme {
+        Theme { color: std::env::var("NO_COLOR").map(|v| v.is_empty()).unwrap_or(true) }
+    }
+    pub fn accent(&self) -> Style {
+        if self.color { Style::default().fg(Color::Cyan) } else { Style::default() }
+    }
+    pub fn warn(&self) -> Style {
+        if self.color { Style::default().fg(Color::Yellow) } else { Style::default().add_modifier(Modifier::BOLD) }
+    }
+}
+
+/// Split text into segments, colouring `[nN]` citations and verifier/removed markers.
+fn styled_text(t: &str, base: Style, theme: &Theme, out: &mut Vec<(String, Style)>) {
+    let mut rest = t;
+    while let Some(i) = rest.find('[') {
+        let Some(j) = rest[i..].find(']') else { break };
+        let tag = &rest[i..i + j + 1];
+        let inner = &tag[1..tag.len() - 1];
+        let style = if inner.len() > 1 && inner.starts_with('n') && inner[1..].chars().all(|c| c.is_ascii_digit()) {
+            Some(base.patch(theme.accent()))
+        } else if inner.starts_with("verifier-flag") || inner == "removed" {
+            Some(base.patch(theme.warn()))
+        } else {
+            None
+        };
+        match style {
+            Some(st) => {
+                if i > 0 {
+                    out.push((rest[..i].to_string(), base));
+                }
+                out.push((tag.to_string(), st));
+                rest = &rest[i + j + 1..];
+            }
+            None => {
+                out.push((rest[..i + 1].to_string(), base));
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    if !rest.is_empty() {
+        out.push((rest.to_string(), base));
+    }
+}
+
+/// Greedy word-wrap of styled segments into lines no wider than `width`.
+fn wrap(segs: &[(String, Style)], first_prefix: &str, cont_prefix: &str, prefix_style: Style, width: usize) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut lines = Vec::new();
+    let mut cur: Vec<Span<'static>> = vec![Span::styled(first_prefix.to_string(), prefix_style)];
+    let mut cur_w = first_prefix.width();
+    let mut fresh = true; // nothing but the prefix on this line
+    let pw = cont_prefix.width();
+    let avail = width.max(pw + 4);
+    // tokens: words and single spaces, each with its style
+    let mut toks: Vec<(String, Style)> = Vec::new();
+    for (txt, st) in segs {
+        let mut word = String::new();
+        for ch in txt.chars() {
+            if ch == ' ' {
+                if !word.is_empty() {
+                    toks.push((std::mem::take(&mut word), *st));
+                }
+                toks.push((" ".into(), *st));
+            } else {
+                word.push(ch);
+            }
+        }
+        if !word.is_empty() {
+            toks.push((word, *st));
+        }
+    }
+    let push_line = |cur: &mut Vec<Span<'static>>, lines: &mut Vec<Line<'static>>| {
+        // drop trailing space tokens (never the prefix span)
+        while cur.len() > 1 && cur.last().map(|s| s.content == " ").unwrap_or(false) {
+            cur.pop();
+        }
+        lines.push(Line::from(std::mem::take(cur)));
+    };
+    for (tok, st) in toks {
+        let w = tok.width();
+        if tok == " " {
+            if !fresh && cur_w < avail {
+                cur.push(Span::styled(tok, st));
+                cur_w += 1;
+            }
+            continue;
+        }
+        if cur_w + w > avail && !fresh {
+            push_line(&mut cur, &mut lines);
+            cur.push(Span::styled(cont_prefix.to_string(), prefix_style));
+            cur_w = pw;
+        }
+        if pw + w > avail {
+            // hard-break a very long word
+            let mut piece = String::new();
+            for ch in tok.chars() {
+                let cw = UnicodeWidthStr::width(ch.encode_utf8(&mut [0; 4]) as &str);
+                if cur_w + piece.width() + cw > avail {
+                    cur.push(Span::styled(std::mem::take(&mut piece), st));
+                    push_line(&mut cur, &mut lines);
+                    cur.push(Span::styled(cont_prefix.to_string(), prefix_style));
+                    cur_w = pw;
+                }
+                piece.push(ch);
+            }
+            cur_w += piece.width();
+            cur.push(Span::styled(piece, st));
+        } else {
+            cur.push(Span::styled(tok, st));
+            cur_w += w;
+        }
+        fresh = false;
+    }
+    if !fresh {
+        push_line(&mut cur, &mut lines);
+    }
+    // drop empty prefix spans
+    for l in &mut lines {
+        l.spans.retain(|s| !s.content.is_empty());
+    }
+    lines
+}
+
+pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
+    let md = crate::sanitize::clean(md);
+    let width = width.max(8) as usize;
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut segs: Vec<(String, Style)> = Vec::new();
+    let mut bold = 0u32;
+    let mut italic = 0u32;
+    let mut heading = false;
+    let mut in_code = false;
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut item_prefix: Option<String> = None;
+    let mut need_blank = false;
+    let dim = Style::default().add_modifier(Modifier::DIM);
+
+    let style_now = |bold: u32, italic: u32, heading: bool| {
+        let mut st = Style::default();
+        if bold > 0 || heading {
+            st = st.add_modifier(Modifier::BOLD);
+        }
+        if italic > 0 {
+            st = st.add_modifier(Modifier::ITALIC);
+        }
+        st
+    };
+    macro_rules! flush {
+        () => {
+            if !segs.is_empty() {
+                let indent = "  ".repeat(lists.len().saturating_sub(1));
+                let (first, cont) = match item_prefix.take() {
+                    Some(p) => (format!("{}{}", indent, p), format!("{}{}", indent, " ".repeat(p.chars().count()))),
+                    None if !lists.is_empty() => (format!("{}  ", indent), format!("{}  ", indent)),
+                    None => (String::new(), String::new()),
+                };
+                if need_blank && !out.is_empty() {
+                    out.push(Line::default());
+                }
+                need_blank = false;
+                let hs = if heading { theme.accent().add_modifier(Modifier::BOLD) } else { Style::default() };
+                let segs2: Vec<(String, Style)> = if heading { segs.iter().map(|(t, s)| (t.clone(), s.patch(hs))).collect() } else { segs.clone() };
+                out.extend(wrap(&segs2, &first, &cont, theme.accent(), width));
+                segs.clear();
+            }
+        };
+    }
+    for ev in TextMergeStream::new(Parser::new(&md)) {
+        match ev {
+            Event::Start(Tag::Heading { .. }) => heading = true,
+            Event::End(TagEnd::Heading(_)) => {
+                flush!();
+                heading = false;
+                need_blank = true;
+            }
+            Event::End(TagEnd::Paragraph) => {
+                flush!();
+                need_blank = lists.is_empty();
+            }
+            Event::Start(Tag::List(start)) => {
+                flush!();
+                if lists.is_empty() && !out.is_empty() {
+                    need_blank = true;
+                }
+                lists.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                flush!();
+                lists.pop();
+                need_blank = lists.is_empty();
+            }
+            Event::Start(Tag::Item) => {
+                flush!();
+                let p = match lists.last_mut() {
+                    Some(Some(n)) => {
+                        let p = format!("{}. ", n);
+                        *n += 1;
+                        p
+                    }
+                    _ => "• ".to_string(),
+                };
+                item_prefix = Some(p);
+            }
+            Event::End(TagEnd::Item) => flush!(),
+            Event::Start(Tag::CodeBlock(_)) => {
+                flush!();
+                in_code = true;
+                if !out.is_empty() {
+                    out.push(Line::default());
+                }
+                need_blank = false;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code = false;
+                need_blank = true;
+            }
+            Event::Start(Tag::Strong) => bold += 1,
+            Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Text(t) if in_code => {
+                for l in t.trim_end_matches('\n').split('\n') {
+                    out.push(Line::from(vec![Span::styled("│ ".to_string(), dim), Span::styled(l.to_string(), theme.accent())]));
+                }
+            }
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => styled_text(&t, style_now(bold, italic, heading), theme, &mut segs),
+            Event::Code(t) => segs.push((t.to_string(), theme.accent())),
+            Event::SoftBreak => segs.push((" ".into(), Style::default())),
+            Event::HardBreak => flush!(),
+            Event::Rule => {
+                flush!();
+                out.push(Line::from(Span::styled("─".repeat(width.min(40)), dim)));
+                need_blank = true;
+            }
+            _ => {}
+        }
+    }
+    flush!();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    fn text(l: &Line) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+    const C: Theme = Theme { color: true };
+
+    #[test]
+    fn md_heading_bold() {
+        let ls = render("# Title", 80, &C);
+        assert_eq!(ls.len(), 1);
+        assert_eq!(text(&ls[0]), "Title");
+        assert!(ls[0].spans.iter().all(|s| s.style.add_modifier.contains(Modifier::BOLD)));
+    }
+
+    #[test]
+    fn md_list_and_code() {
+        let ls = render("- a\n- b\n\n```\nx=1\n```", 80, &C);
+        let t: Vec<String> = ls.iter().map(text).collect();
+        assert_eq!(t, vec!["• a", "• b", "", "│ x=1"]);
+    }
+
+    #[test]
+    fn md_citation_colored() {
+        let ls = render("see [n3]", 80, &C);
+        let sp = ls[0].spans.iter().find(|s| s.content == "[n3]").expect("citation span");
+        assert!(sp.style.fg.is_some());
+        let ls2 = render("see [n3]", 80, &Theme { color: false });
+        let sp2 = ls2[0].spans.iter().find(|s| s.content == "[n3]").expect("citation span");
+        assert!(sp2.style.fg.is_none());
+    }
+
+    #[test]
+    fn md_escape_inert() {
+        let ls = render("hi \x1b[2J", 80, &C);
+        let all: String = ls.iter().map(text).collect();
+        assert!(!all.contains('\x1b'));
+        assert_eq!(all.trim_end(), "hi");
+    }
+
+    #[test]
+    fn md_wraps_to_width() {
+        let para = vec!["word"; 30].join(" ");
+        let ls = render(&para, 20, &C);
+        assert!(ls.len() > 1);
+        assert!(ls.iter().all(|l| text(l).width() <= 20), "{:?}", ls.iter().map(text).collect::<Vec<_>>());
+    }
+}

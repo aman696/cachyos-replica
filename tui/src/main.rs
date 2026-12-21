@@ -10,6 +10,7 @@
 mod engine;
 mod harness;
 mod json;
+mod markdown;
 mod sanitize;
 mod turn;
 
