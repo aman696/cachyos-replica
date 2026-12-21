@@ -351,6 +351,10 @@ fn main() {
         0
     };
 
+    if web::SEARX_STARTED.load(std::sync::atomic::Ordering::SeqCst) {
+        eprintln!("kestrel: stopping the search engine we started...");
+        web::searxng_host(&find_repo_root(), "stop");
+    }
     if started_qwen {
         eprintln!("kestrel: stopping Qwen server we started...");
         engine::stop_qwen();

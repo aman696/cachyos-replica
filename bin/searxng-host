@@ -1,0 +1,25 @@
+#!/usr/bin/bash
+# Host SearXNG for kestrel chat mode: 127.0.0.1:8890, outgoing searches through WARP (socks5h://127.0.0.1:40000).
+# Usage: searxng-host start|stop|status. Install first with scripts/install-searxng-host.sh.
+set -euo pipefail
+D=${SEARXNG_HOST_DIR:-/mnt/shared/AI/searxng-host}
+PORT=8890
+PIDF=$D/searxng.pid
+up() { (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null; }
+ours() { [ -f "$PIDF" ] && p=$(cat "$PIDF") && [ -r "/proc/$p/cmdline" ] && grep -qa 'searx.webapp' "/proc/$p/cmdline"; }
+case "${1:-status}" in
+  start)
+    up && { echo "searxng-host: already running on 127.0.0.1:$PORT"; exit 0; }
+    [ -x "$D/venv/bin/python" ] && [ -f "$D/settings.yml" ] || { echo "searxng-host: not installed (run scripts/install-searxng-host.sh)" >&2; exit 1; }
+    (exec 3<>/dev/tcp/127.0.0.1/40000) 2>/dev/null || echo "searxng-host: warning: WARP proxy 127.0.0.1:40000 is down; searches will fail" >&2
+    cd "$D/src"
+    SEARXNG_SETTINGS_PATH=$D/settings.yml setsid nohup nice -n 10 "$D/venv/bin/python" -m searx.webapp > "$D/searxng.log" 2>&1 < /dev/null &
+    echo $! > "$PIDF"
+    for _ in $(seq 100); do up && { echo "searxng-host: up on 127.0.0.1:$PORT"; exit 0; }; sleep 0.2; done
+    echo "searxng-host: did not start; see $D/searxng.log" >&2; exit 1 ;;
+  stop)
+    if ours; then kill "$(cat "$PIDF")"; for _ in $(seq 50); do ours || break; sleep 0.1; done; rm -f "$PIDF"; echo "searxng-host: stopped"
+    else echo "searxng-host: not running (or not started by this script)"; fi ;;
+  status) if up; then echo "searxng-host: running on 127.0.0.1:$PORT"; else echo "searxng-host: stopped"; exit 3; fi ;;
+  *) echo "usage: searxng-host start|stop|status" >&2; exit 2 ;;
+esac

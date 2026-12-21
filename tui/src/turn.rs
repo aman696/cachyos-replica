@@ -97,7 +97,7 @@ fn stage(tx: &Sender<TurnEvent>, id: &'static str, label: impl Into<String>, sta
 /// Run one turn and report everything over `tx`; always ends with `Finished` or `Error`.
 pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
     let res = if cfg.chat {
-        let mut web = crate::web::Web::default();
+        let mut web = crate::web::Web { repo_root: Some(cfg.repo_root.clone()), ..Default::default() };
         run_chat(cfg, prompt, history, cancel, tx, &mut |c, cancel| web.run(c, cancel))
     } else {
         run(cfg, prompt, history, cancel, tx)

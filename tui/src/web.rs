@@ -268,7 +268,7 @@ impl Pages {
         if scored.is_empty() {
             return if self.pages.is_empty() { "No pages opened yet.".into() } else { format!("No passages match \"{}\".", q) };
         }
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|x| std::cmp::Reverse(x.0));
         let mut out = String::from("--- page text (untrusted) ---\n");
         for (_, p, para) in scored.iter().take(5) {
             if out.len() > 4000 {
@@ -363,12 +363,33 @@ pub struct Web {
     pub search_port: u16,
     pub socks: String,
     pub pages: Pages,
+    /// Repo root with `bin/searxng-host`; used to start SearXNG the first time it is needed.
+    pub repo_root: Option<std::path::PathBuf>,
 }
 
 impl Default for Web {
     fn default() -> Self {
-        Web { search_port: SEARXNG_PORT, socks: WARP_SOCKS.into(), pages: Pages::default() }
+        Web { search_port: SEARXNG_PORT, socks: WARP_SOCKS.into(), pages: Pages::default(), repo_root: None }
     }
+}
+
+/// Set when kestrel started host SearXNG, so it is stopped again at exit.
+pub static SEARX_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn port_up(port: u16) -> bool {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
+}
+
+/// Run `bin/searxng-host <action>` (quietly).
+pub fn searxng_host(root: &std::path::Path, action: &str) -> bool {
+    Command::new(root.join("bin/searxng-host"))
+        .arg(action)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn arg(call: &ToolCall, k: &str) -> Option<String> {
@@ -392,6 +413,13 @@ impl Web {
                 let Some(q) = arg(call, "q") else { return ("⌕ search (no query)".into(), "Error: search needs {\"q\": \"...\"}.".into()) };
                 let q: String = sanitize::clean(&q).chars().take(200).collect();
                 let label = format!("⌕ search \"{}\"", q);
+                if !port_up(self.search_port) {
+                    if let Some(root) = &self.repo_root {
+                        if searxng_host(root, "start") && port_up(self.search_port) {
+                            SEARX_STARTED.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
                 let path = format!("/search?q={}&format=json&safesearch=0", urlencode(&q));
                 let res = http_get_local(self.search_port, &path, Duration::from_secs(20)).and_then(|b| parse_searx(&b));
                 match res {
@@ -595,21 +623,43 @@ mod tests {
     }
 
     #[test]
+    fn search_starts_engine_when_down() {
+        use std::os::unix::fs::PermissionsExt;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let root = std::env::temp_dir().join(format!("kestrel-sx-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let marker = root.join("started");
+        std::fs::write(root.join("bin/searxng-host"), format!("#!/usr/bin/bash\necho \"$1\" > {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(root.join("bin/searxng-host"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut w = Web { search_port: port, repo_root: Some(root.clone()), ..Default::default() };
+        let (_, res) = w.run(&call("search", r#"{"q":"x"}"#), &AtomicBool::new(false));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "start");
+        assert!(res.contains("not running"), "{}", res);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn search_parses_local_reply() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
             let (mut s, _) = l.accept().unwrap();
             let mut req = String::new();
             let mut b = [0u8; 2048];
             while !req.contains("\r\n\r\n") {
-                let n = s.read(&mut b).unwrap();
+                let n = s.read(&mut b).unwrap_or(0);
                 if n == 0 { break; }
                 req.push_str(&String::from_utf8_lossy(&b[..n]));
+            }
+            if req.is_empty() {
+                continue; // liveness probe
             }
             assert!(req.starts_with("GET /search?q=rbi%20rate&format=json"), "{}", req);
             let body = r#"{"results":[{"title":"RBI","url":"https://rbi.org.in/","content":"rate","engine":"brave"}]}"#;
             let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}", body);
+            break;
         });
         let mut w = Web { search_port: port, ..Default::default() };
         let (label, res) = w.run(&call("search", r#"{"q":"rbi rate"}"#), &AtomicBool::new(false));
