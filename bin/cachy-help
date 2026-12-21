@@ -27,7 +27,8 @@ row "cachy-dev rollback N ID" "restore a checkpoint (VM stopped)"
 row "cachy-dev history N [--transcript]" "Pi conversation history kept on the host"
 row "cachy-dev destroy N --yes" "delete a session"
 row "cachy-dev gc-layers [--budget 30G] [--yes]" "free layer space (dry run without --yes; keeps layers sessions use)"
-row "kestrel [--start] [--abliterated] [PROMPT]" "agent TUI: streams answers, shows thinking and research stages; Esc stops"
+row "kestrel [--start] [--abliterated] [PROMPT]" "chat TUI: Qwen searches the web itself (host SearXNG); --abliterated = VM + dark web"
+row "searxng-host start|stop|status" "host SearXNG for kestrel chat mode (127.0.0.1:8890, via WARP)"
 note "Manifest keys: name, base, disks, layers, model, tool_profile, cpus, memory, storage, os_overlay, network, serve, services, setup, env, [import]"
 fi
 
