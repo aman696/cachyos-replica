@@ -511,6 +511,12 @@ pub enum SseItem {
         prompt: u64,
         completion: u64,
     },
+    ToolCall {
+        index: u64,
+        id: Option<String>,
+        name: Option<String>,
+        args: String,
+    },
     End,
 }
 
@@ -551,6 +557,24 @@ impl SseParser {
                     out.push(SseItem::Delta { reasoning, content });
                 }
             }
+            if let Some(tcs) = v
+                .get("choices")
+                .and_then(|c| c.as_arr())
+                .and_then(|a| a.first())
+                .and_then(|c| c.get("delta"))
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(|t| t.as_arr())
+            {
+                for (i, tc) in tcs.iter().enumerate() {
+                    let f = tc.get("function");
+                    out.push(SseItem::ToolCall {
+                        index: tc.get("index").and_then(|x| x.as_u64()).unwrap_or(i as u64),
+                        id: tc.get_str("id").map(str::to_string),
+                        name: f.and_then(|f| f.get_str("name")).map(str::to_string),
+                        args: f.and_then(|f| f.get_str("arguments")).unwrap_or("").to_string(),
+                    });
+                }
+            }
             if let Some(u) = v.get("usage").filter(|u| u.as_obj().is_some()) {
                 out.push(SseItem::Usage {
                     prompt: u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -560,6 +584,88 @@ impl SseParser {
         }
         out
     }
+}
+
+/// One tool call requested by the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// Joins streamed tool-call fragments by index.
+#[derive(Default)]
+pub struct ToolAcc {
+    calls: Vec<(u64, ToolCall)>,
+}
+
+impl ToolAcc {
+    pub fn push(&mut self, index: u64, id: Option<String>, name: Option<String>, args: String) {
+        let pos = match self.calls.iter().position(|(i, _)| *i == index) {
+            Some(p) => p,
+            None => {
+                self.calls.push((index, ToolCall { id: String::new(), name: String::new(), arguments: String::new() }));
+                self.calls.len() - 1
+            }
+        };
+        let c = &mut self.calls[pos].1;
+        if let Some(i) = id {
+            c.id = i;
+        }
+        if let Some(n) = name {
+            c.name.push_str(&n);
+        }
+        if c.arguments.len() < 64 * 1024 {
+            c.arguments.push_str(&args);
+        }
+    }
+    pub fn finish(self) -> Vec<ToolCall> {
+        self.calls
+            .into_iter()
+            .enumerate()
+            .map(|(k, (_, mut c))| {
+                if c.id.is_empty() {
+                    c.id = format!("call_{}", k);
+                }
+                c
+            })
+            .filter(|c| !c.name.is_empty())
+            .collect()
+    }
+}
+
+/// A chat message as JSON (role + content).
+pub fn msg(role: &str, content: &str) -> Val {
+    let mut m = BTreeMap::new();
+    m.insert("role".to_string(), Val::Str(role.to_string()));
+    m.insert("content".to_string(), Val::Str(content.to_string()));
+    Val::Obj(m)
+}
+
+/// Streaming request body with full JSON messages and optional tools.
+pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str) -> String {
+    let mut ctk = BTreeMap::new();
+    ctk.insert("enable_thinking".to_string(), Val::Bool(reasoning_effort != "off"));
+    let mut b = BTreeMap::new();
+    b.insert("model".to_string(), Val::Str(model.to_string()));
+    b.insert("messages".to_string(), Val::Arr(messages.to_vec()));
+    b.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
+    b.insert("temperature".to_string(), Val::Num(temperature));
+    if !reasoning_effort.is_empty() {
+        b.insert("reasoning_effort".to_string(), Val::Str(reasoning_effort.to_string()));
+    }
+    b.insert("chat_template_kwargs".to_string(), Val::Obj(ctk));
+    if let Some(t) = tools {
+        b.insert("tools".to_string(), t.clone());
+        b.insert("tool_choice".to_string(), Val::Str("auto".into()));
+        b.insert("parallel_tool_calls".to_string(), Val::Bool(false));
+    }
+    b.insert("stream".to_string(), Val::Bool(true));
+    let mut so = BTreeMap::new();
+    so.insert("include_usage".to_string(), Val::Bool(true));
+    b.insert("stream_options".to_string(), Val::Obj(so));
+    Val::Obj(b).to_json()
 }
 
 /// Splits inline `<think>...</think>` text into Thinking/Token events, buffering partial tags.
@@ -702,9 +808,14 @@ pub fn chat_stream(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<String, String> {
+    let body = chat_body(model, messages, max_tokens, temperature, reasoning_effort, true);
+    chat_stream_full(port, &body, cancel, on_event).map(|(a, _)| a)
+}
+
+/// Send one streaming chat request; returns the answer text and any tool calls.
+pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &mut dyn FnMut(StreamEvent)) -> Result<(String, Vec<ToolCall>), String> {
     use std::sync::atomic::Ordering;
     let t0 = Instant::now();
-    let body = chat_body(model, messages, max_tokens, temperature, reasoning_effort, true);
     let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect 127.0.0.1:{} failed: {}", port, e))?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -727,6 +838,7 @@ pub fn chat_stream(
     let mut total = 0usize;
     let mut buf = [0u8; 8192];
     let mut ended = false;
+    let mut tools = ToolAcc::default();
     let mut handle = |item: SseItem, answer: &mut String, pt: &mut u64, ct: &mut u64, ended: &mut bool, on_event: &mut dyn FnMut(StreamEvent)| match item {
         SseItem::Delta { reasoning, content } => {
             if let Some(r) = reasoning {
@@ -745,6 +857,7 @@ pub fn chat_stream(
             *pt = prompt;
             *ct = completion;
         }
+        SseItem::ToolCall { index, id, name, args } => tools.push(index, id, name, args),
         SseItem::End => *ended = true,
     };
     while !ended {
@@ -809,13 +922,24 @@ pub fn chat_stream(
             }
             on_event(ev);
         }
+        if let Some(tcs) = msg.and_then(|m| m.get("tool_calls")).and_then(|t| t.as_arr()) {
+            for (i, tc) in tcs.iter().enumerate() {
+                let f = tc.get("function");
+                tools.push(
+                    i as u64,
+                    tc.get_str("id").map(str::to_string),
+                    f.and_then(|f| f.get_str("name")).map(str::to_string),
+                    f.and_then(|f| f.get_str("arguments")).unwrap_or("").to_string(),
+                );
+            }
+        }
         if let Some(u) = v.get("usage") {
             pt = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
             ct = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
         }
     }
     on_event(StreamEvent::Done { prompt_tokens: pt, completion_tokens: ct, secs: t0.elapsed().as_secs_f64() });
-    Ok(answer)
+    Ok((answer, tools.finish()))
 }
 
 #[cfg(test)]
@@ -898,6 +1022,53 @@ mod stream_tests {
             }
         }
         out
+    }
+
+    fn tc_chunk(index: u64, id: Option<&str>, name: Option<&str>, args: &str) -> String {
+        let mut f = Vec::new();
+        if let Some(n) = name {
+            f.push(format!("\"name\":{}", crate::json::escape_str(n)));
+        }
+        f.push(format!("\"arguments\":{}", crate::json::escape_str(args)));
+        let idp = id.map(|i| format!("\"id\":{},\"type\":\"function\",", crate::json::escape_str(i))).unwrap_or_default();
+        format!("data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":{},{}\"function\":{{{}}}}}]}}}}]}}\n\n", index, idp, f.join(","))
+    }
+
+    #[test]
+    fn sse_tool_call_fragments_join() {
+        let mut p = SseParser::new();
+        let mut items = p.feed(tc_chunk(0, Some("c1"), Some("search"), "{\"q\":").as_bytes());
+        items.extend(p.feed(tc_chunk(0, None, None, "\"rbi rate\"}").as_bytes()));
+        let mut acc = ToolAcc::default();
+        for it in items {
+            if let SseItem::ToolCall { index, id, name, args } = it {
+                acc.push(index, id, name, args);
+            }
+        }
+        let calls = acc.finish();
+        assert_eq!(calls, vec![ToolCall { id: "c1".into(), name: "search".into(), arguments: "{\"q\":\"rbi rate\"}".into() }]);
+    }
+
+    #[test]
+    fn stream_returns_tool_calls() {
+        let port = mock_server(vec![vec![
+            (sse_delta(Some("need web"), None), 0),
+            (tc_chunk(0, Some("c9"), Some("open"), "{\"url\":\"https://a.org\"}"), 0),
+            ("data: [DONE]\n\n".into(), 0),
+        ]]);
+        let body = chat_body_msgs("m", &[msg("user", "hi")], Some(&tool_defs_for_test()), 100, 0.3, "low");
+        assert!(body.contains("\"tools\""), "{}", body);
+        let cancel = AtomicBool::new(false);
+        let mut evs = Vec::new();
+        let (text, calls) = chat_stream_full(port, &body, &cancel, &mut |e| evs.push(e)).unwrap();
+        assert_eq!(text, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "open");
+        assert!(matches!(evs.first(), Some(StreamEvent::Thinking(_))));
+    }
+
+    fn tool_defs_for_test() -> Val {
+        crate::json::parse(r#"[{"type":"function","function":{"name":"open","parameters":{"type":"object"}}}]"#).unwrap()
     }
 
     #[test]
