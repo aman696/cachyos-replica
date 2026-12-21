@@ -318,6 +318,8 @@ mod tests {
             app.apply(TurnEvent::Token(format!("more{}\n", i)));
         }
         t.draw(|f| draw(f, &mut app)).unwrap();
-        assert_eq!(screen(&t), before);
+        // The status line has a time-based spinner; compare everything above it.
+        let body = |s: &str| s.lines().take(23).collect::<Vec<_>>().join("\n");
+        assert_eq!(body(&screen(&t)), body(&before));
     }
 }

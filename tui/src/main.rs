@@ -13,6 +13,7 @@ mod json;
 mod markdown;
 mod sanitize;
 mod turn;
+mod agent;
 mod web;
 mod ui;
 
