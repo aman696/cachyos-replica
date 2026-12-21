@@ -92,6 +92,37 @@ impl App {
         }
     }
 
+    /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
+    pub fn begin_stop(&mut self) {
+        if let Some((_, tx)) = self.confirm.take() {
+            let _ = tx.send(false);
+        }
+        let start = self.turn_start.min(self.blocks.len());
+        let mut scout = false;
+        for b in &mut self.blocks[start..] {
+            if let Block::Stage { id, label, state: StageState::Running } = b {
+                if !label.ends_with("stopping…") {
+                    label.push_str(" — stopping…");
+                }
+                scout |= *id == "scout";
+            }
+        }
+        if scout {
+            self.meta("Stopping the scout VM (cleanup can take up to ~40 s)…");
+        }
+    }
+
+    fn end_running_stages(&mut self, to: StageState) {
+        let start = self.turn_start.min(self.blocks.len());
+        for b in &mut self.blocks[start..] {
+            if let Block::Stage { state, .. } = b {
+                if *state == StageState::Running {
+                    *state = to;
+                }
+            }
+        }
+    }
+
     pub fn meta(&mut self, text: impl Into<String>) {
         self.push(Block::Meta(text.into()));
     }
@@ -160,6 +191,7 @@ impl App {
             TurnEvent::Confirm(summary, reply) => self.confirm = Some((summary, reply)),
             TurnEvent::Finished { route, answer } => {
                 self.close_thinking();
+                self.end_running_stages(StageState::Done);
                 self.busy = false;
                 let has_answer = self.blocks[self.turn_start.min(self.blocks.len())..].iter().any(|b| matches!(b, Block::Answer(_)));
                 if !has_answer && !answer.is_empty() {
@@ -173,6 +205,7 @@ impl App {
             }
             TurnEvent::Error(e) => {
                 self.close_thinking();
+                self.end_running_stages(if e == "stopped" { StageState::Stopped } else { StageState::Failed });
                 self.busy = false;
                 self.confirm = None;
                 self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e }));
@@ -448,6 +481,35 @@ mod tests {
         b.cursor = b.input.len();
         assert_eq!(b.on_key(key(KeyCode::Enter)), Action::None);
         assert_eq!(b.cfg.force_net.as_deref(), Some("tor"));
+    }
+
+    #[test]
+    fn stop_answers_pending_confirm_no() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Confirm("summary".into(), tx));
+        a.begin_stop();
+        assert!(a.confirm.is_none());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_millis(100)), Ok(false));
+    }
+
+    #[test]
+    fn stop_shows_feedback_on_running_stage() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "scout", label: "Scout VM searching".into(), state: StageState::Running });
+        a.begin_stop();
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Stage { label, .. } if label.contains("stopping"))), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn error_ends_running_stages() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
+        a.apply(TurnEvent::Error("stopped".into()));
+        assert!(!a.blocks.iter().any(|b| matches!(b, Block::Stage { state: StageState::Running, .. })), "{:?}", a.blocks);
     }
 
     #[test]

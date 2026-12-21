@@ -233,8 +233,12 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn]) -> Result<(RouteDeci
     })
 }
 
+fn confirm_prompt_text(summary: &str) -> String {
+    format!("\n{}\nApprove? [y/N]: ", sanitize::clean(summary))
+}
+
 fn cli_confirm(summary: &str) -> bool {
-    eprintln!("\n{}\nApprove? [y/N]: ", summary);
+    eprint!("{}", confirm_prompt_text(summary));
     let _ = io::stderr().flush();
     let mut line = String::new();
     if io::stdin().read_line(&mut line).is_err() {
@@ -252,7 +256,7 @@ fn main() {
     let cfg = match parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("kestrel: {}", e);
+            eprintln!("kestrel: {}", sanitize::clean(&e));
             std::process::exit(1);
         }
     };
@@ -292,7 +296,7 @@ fn main() {
         match plain_turn(&cfg, &p, &[]) {
             Ok(_) => 0,
             Err(e) => {
-                eprintln!("kestrel: {}", e);
+                eprintln!("kestrel: {}", sanitize::clean(&e));
                 1
             }
         }
@@ -329,7 +333,7 @@ fn main() {
                         history.remove(0);
                     }
                 }
-                Err(e) => eprintln!("kestrel: {}", e),
+                Err(e) => eprintln!("kestrel: {}", sanitize::clean(&e)),
             }
         }
         0
@@ -466,6 +470,12 @@ mod tests {
         let e = String::from_utf8(err).unwrap();
         assert!(e.contains("✓ Routing"), "{}", e);
         assert!(e.contains("✻ Thinking… done"), "{}", e);
+    }
+
+    #[test]
+    fn confirm_prompt_is_sanitized() {
+        let t = confirm_prompt_text("Top sites: evil\x1b]0;pwned\x07.com");
+        assert!(!t.contains('\x1b') && t.contains("evil.com") && t.contains("Approve? [y/N]"), "{:?}", t);
     }
 
     #[test]

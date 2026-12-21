@@ -162,6 +162,7 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut item_prefix: Option<String> = None;
     let mut need_blank = false;
+    let mut link: Option<String> = None;
     let dim = Style::default().add_modifier(Modifier::DIM);
 
     let style_now = |bold: u32, italic: u32, heading: bool| {
@@ -243,6 +244,15 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
                 in_code = false;
                 need_blank = true;
             }
+            Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.to_string()),
+            Event::End(TagEnd::Link) => {
+                if let Some(u) = link.take() {
+                    let shown: String = segs.iter().rev().take(1).map(|(t, _)| t.clone()).collect();
+                    if !u.is_empty() && shown != u {
+                        segs.push((format!(" ({})", u), dim));
+                    }
+                }
+            }
             Event::Start(Tag::Strong) => bold += 1,
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
@@ -315,6 +325,12 @@ mod tests {
     fn md_newline_is_line_break() {
         let t: Vec<String> = render("first line\nsecond line", 80, &C).iter().map(text).collect();
         assert_eq!(t, vec!["first line", "second line"]);
+    }
+
+    #[test]
+    fn md_link_keeps_url() {
+        let all: String = render("see [docs](https://example.org/x)", 80, &C).iter().map(text).collect();
+        assert!(all.contains("docs") && all.contains("https://example.org/x"), "{}", all);
     }
 
     #[test]

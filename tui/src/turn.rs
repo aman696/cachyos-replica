@@ -134,6 +134,9 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
         label.push_str(&format!(" · \"{}\"", dec.query));
     }
     stage(tx, "route", label, StageState::Done);
+    if cancel.load(Ordering::SeqCst) {
+        return Err("stopped".into());
+    }
     if !dec.reason.is_empty() {
         let _ = tx.send(TurnEvent::Log(dec.reason.clone()));
     }
@@ -313,6 +316,30 @@ mod tests {
         let b = pos(&|e| matches!(e, TurnEvent::Token(t) if t == "B"));
         let fin = pos(&|e| matches!(e, TurnEvent::Finished { answer, .. } if answer == "AB"));
         assert!(route_done < think && think < a && a < b && b < fin && fin < usize::MAX, "{:?}", evs);
+    }
+
+    #[test]
+    fn cancel_during_routing_skips_research() {
+        let route = r#"{"route":"web","profile":"short","query":"q","needs_research":"none","reason":"fresh"}"#;
+        let port = mock_server(vec![vec![(sse_delta(None, Some(route)), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let root = std::env::temp_dir().join(format!("kestrel-route-{}", harness::slug("t")));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let script = root.join("bin/cachy-research");
+        let marker = root.join("ran");
+        fs::write(&script, format!("#!/usr/bin/bash\ntouch {}\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("CACHY_RESEARCH_JOBS", root.join("jobs")); // never touch the real jobs folder
+        let cfg = Config { port, model: "m".into(), repo_root: root.clone(), ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let cancel = AtomicBool::new(true); // Esc pressed while the router was thinking
+        execute_turn(&cfg, "news?", &[], &cancel, &tx);
+        drop(tx);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        assert!(matches!(evs.last(), Some(TurnEvent::Error(e)) if e == "stopped"), "{:?}", evs);
+        assert!(!marker.exists(), "research ran after cancel");
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "scout", .. })), "{:?}", evs);
+        assert!(!root.join("jobs").exists(), "ledger created after cancel");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

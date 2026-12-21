@@ -576,6 +576,19 @@ impl ThinkSplitter {
         loop {
             let tag = if self.in_think { "</think>" } else { "<think>" };
             let emit = |t: String, think: bool| if think { StreamEvent::Thinking(t) } else { StreamEvent::Token(t) };
+            // Some templates put <think> in the prompt, so only "</think>" arrives: never show that tag.
+            if !self.in_think {
+                if let Some(j) = self.pending.find("</think>") {
+                    if self.pending.find("<think>").map(|i| j < i).unwrap_or(true) {
+                        let before: String = self.pending[..j].to_string();
+                        if !before.is_empty() {
+                            out.push(emit(before, false));
+                        }
+                        self.pending.drain(..j + "</think>".len());
+                        continue;
+                    }
+                }
+            }
             if let Some(i) = self.pending.find(tag) {
                 let before: String = self.pending[..i].to_string();
                 if !before.is_empty() {
@@ -586,9 +599,14 @@ impl ThinkSplitter {
                 continue;
             }
             // keep the longest suffix that could start the tag
-            let keep = (1..tag.len())
+            let keep = (1..8)
                 .rev()
-                .find(|&n| self.pending.len() >= n && self.pending.is_char_boundary(self.pending.len() - n) && tag.starts_with(&self.pending[self.pending.len() - n..]))
+                .find(|&n| {
+                    self.pending.len() >= n
+                        && self.pending.is_char_boundary(self.pending.len() - n)
+                        && (tag.starts_with(&self.pending[self.pending.len() - n..])
+                            || (!self.in_think && "</think>".starts_with(&self.pending[self.pending.len() - n..])))
+                })
                 .unwrap_or(0);
             let cut = self.pending.len() - keep;
             if cut > 0 {
@@ -920,6 +938,15 @@ mod stream_tests {
             merged(evs),
             vec![StreamEvent::Thinking("idea".into()), StreamEvent::Token("Answer".into())]
         );
+    }
+
+    #[test]
+    fn stray_close_think_is_not_shown() {
+        let mut t = ThinkSplitter::default();
+        let mut evs = t.push("plan it</th");
+        evs.extend(t.push("ink>Answer"));
+        let shown: String = evs.iter().filter_map(|e| if let StreamEvent::Token(x) = e { Some(x.as_str()) } else { None }).collect();
+        assert!(!shown.contains("</think>") && shown.ends_with("Answer"), "{:?}", evs);
     }
 
     #[test]

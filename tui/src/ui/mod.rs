@@ -44,6 +44,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, cfg: Config, stop: &'static A
             if let Some(c) = &cancel {
                 c.store(true, Ordering::SeqCst);
             }
+            app.begin_stop();
             quit_after_stop = true;
             if !app.busy {
                 return Ok(());
@@ -58,6 +59,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, cfg: Config, stop: &'static A
                             if let Some(c) = &cancel {
                                 c.store(true, Ordering::SeqCst);
                             }
+                            app.begin_stop();
                         }
                         Action::Quit => {
                             if !app.busy {
@@ -67,6 +69,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, cfg: Config, stop: &'static A
                                 c.store(true, Ordering::SeqCst);
                             }
                             quit_after_stop = true;
+                            app.begin_stop();
                             app.meta("Stopping the current turn before exit…");
                         }
                         Action::Confirm(_) | Action::None => {}
