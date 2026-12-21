@@ -6,7 +6,7 @@ The agent gets **root inside the guest** and nothing outside it: no personal fil
 
 **Deep search** (`cachy-research`): a scout VM with no execution power researches the web and onion sites, a host gate checks every note (word-for-word quotes), and a builder VM with no network gets only the approved notes. The engine is the private [deepscout](https://github.com/aman696/deepscout) repo, a submodule at `search/`.
 
-Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy-dev`) adds network modes, services, deep search, **native zero-crate Rust `cachy-ask` TUI/router** (`tui/`), and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 16 suites; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
+Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy-dev`) adds network modes, services, deep search, **`kestrel`, the Rust agent TUI** (`tui/`: streaming answers, live thinking and research stages), and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 16 suites; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## What it does
 
@@ -19,7 +19,7 @@ Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen
 | Launcher | `cachy` CLI: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy |
 | Dev launcher | `cachy-dev` (1.1.0-dev): same commands plus `network = "none" \| "internet" \| "tor"`, `services = [...]`, `layers = [...]` and `gc-layers` |
 | Search | `cachy-research run / show / approve / build / prune` (`--minicheck`, `--js-fallback`, `--tools native`, `--use-library`), `cachy-research searxng start\|stop\|status` |
-| Unified TUI | `cachy-ask [--abliterated] [--restart]`: native Rust TUI/CLI (`tui/`, 627 KiB, zero crates) with `/proc` engine gate, Qwen router (`direct`/`web`/`dark`/`code`), CaMeL `TaskLedger`, and `MiniCheck-FT5` caveats |
+| kestrel TUI | `kestrel [--start] [--abliterated] [--restart] [--plain] [PROMPT]`: Rust TUI/CLI (`tui/`, ratatui, ~1.2 MB, ~4 MiB RSS) with `/proc` engine gate, Qwen router (`direct`/`web`/`dark`/`code`), word-by-word streaming, `✻ Thinking…` (ctrl-t shows it), per-stage lines (route → scout VM → gate → answer), markdown answers, Esc to stop. `cachy-ask` is a one-release shim |
 | Help | `cachy-help [vm\|qwen\|net\|search\|test\|files]`: cheat sheet of every command |
 
 ## Quick start

@@ -151,32 +151,85 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// Temporary adapter: runs `turn::execute_turn` and maps its events to the old status/meta/confirm callbacks.
-fn execute_turn(
-    cfg: &Config,
-    prompt: &str,
-    history: &[Turn],
-    status: &mut dyn FnMut(&str),
-    meta: &mut dyn FnMut(&str),
+/// Plain/pipe mode: stages and thinking to `err`, answer tokens to `out` as they arrive.
+fn print_events(
+    rx: mpsc::Receiver<TurnEvent>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
     confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(RouteDecision, String), String> {
+    use turn::StageState;
+    let mut think_t0: Option<std::time::Instant> = None;
+    let mut last_label = String::new();
+    let mut wrote_tokens = false;
+    let end_thinking = |err: &mut dyn Write, t0: &mut Option<std::time::Instant>| {
+        if let Some(t) = t0.take() {
+            let _ = writeln!(err, "✻ Thinking… done ({:.0}s)", t.elapsed().as_secs_f64());
+        }
+    };
+    for ev in rx {
+        match ev {
+            TurnEvent::Stage { label, state, .. } => {
+                end_thinking(err, &mut think_t0);
+                let mark = match state {
+                    StageState::Running => "●",
+                    StageState::Done => "✓",
+                    StageState::Failed => "✗",
+                    StageState::Stopped => "■",
+                };
+                let line = format!("{} {}", mark, sanitize::clean(&label));
+                if line != last_label {
+                    let _ = writeln!(err, "{}", line);
+                    last_label = line;
+                }
+            }
+            TurnEvent::Log(l) => {
+                let _ = writeln!(err, "  ⎿ {}", sanitize::clean(&l).replace('\n', " "));
+            }
+            TurnEvent::Thinking(_) => {
+                if think_t0.is_none() {
+                    think_t0 = Some(std::time::Instant::now());
+                }
+            }
+            TurnEvent::Token(t) => {
+                end_thinking(err, &mut think_t0);
+                let _ = out.write_all(sanitize::clean(&t).as_bytes());
+                let _ = out.flush();
+                wrote_tokens = true;
+            }
+            TurnEvent::Usage { .. } => {}
+            TurnEvent::Confirm(summary, reply) => {
+                let _ = reply.send(confirm(&summary));
+            }
+            TurnEvent::Finished { route, answer } => {
+                end_thinking(err, &mut think_t0);
+                if !wrote_tokens {
+                    let _ = out.write_all(sanitize::clean(&answer).as_bytes());
+                }
+                let _ = out.write_all(b"\n");
+                let _ = out.flush();
+                return Ok((route, answer));
+            }
+            TurnEvent::Error(e) => {
+                end_thinking(err, &mut think_t0);
+                if wrote_tokens {
+                    let _ = out.write_all(b"\n");
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err("turn ended without a result".into())
+}
+
+/// Run one turn on a worker thread and print it in plain mode.
+fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn]) -> Result<(RouteDecision, String), String> {
     let (tx, rx) = mpsc::channel();
     let cancel = AtomicBool::new(false);
     thread::scope(|sc| {
-        sc.spawn(|| turn::execute_turn(cfg, prompt, history, &cancel, &tx));
-        for ev in rx.iter() {
-            match ev {
-                TurnEvent::Stage { label, .. } => status(&label),
-                TurnEvent::Log(l) => meta(&l),
-                TurnEvent::Confirm(summary, reply) => {
-                    let _ = reply.send(confirm(&summary));
-                }
-                TurnEvent::Finished { route, answer } => return Ok((route, answer)),
-                TurnEvent::Error(e) => return Err(e),
-                _ => {}
-            }
-        }
-        Err("turn ended without a result".to_string())
+        let c = &cancel;
+        sc.spawn(move || turn::execute_turn(cfg, prompt, history, c, &tx));
+        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut cli_confirm)
     })
 }
 
@@ -236,18 +289,8 @@ fn main() {
 
     let exit_code = if !cfg.prompt.is_empty() {
         let p = cfg.prompt.join(" ");
-        match execute_turn(
-            &cfg,
-            &p,
-            &[],
-            &mut |s| eprintln!("kestrel: {}", s),
-            &mut |m| eprintln!("{}", m),
-            &mut cli_confirm,
-        ) {
-            Ok((_d, ans)) => {
-                println!("{}", ans);
-                0
-            }
+        match plain_turn(&cfg, &p, &[]) {
+            Ok(_) => 0,
             Err(e) => {
                 eprintln!("kestrel: {}", e);
                 1
@@ -262,7 +305,7 @@ fn main() {
             }
         }
     } else {
-        println!("kestrel plain REPL (native Rust; empty line or Ctrl-D to exit).");
+        println!("kestrel plain mode (empty line or Ctrl-D to exit).");
         let mut history = Vec::new();
         loop {
             print!("\nask> ");
@@ -276,16 +319,8 @@ fn main() {
             if trimmed.is_empty() {
                 break;
             }
-            match execute_turn(
-                &cfg,
-                &trimmed,
-                &history,
-                &mut |s| eprintln!("kestrel: {}", s),
-                &mut |m| eprintln!("{}", m),
-                &mut cli_confirm,
-            ) {
+            match plain_turn(&cfg, &trimmed, &history) {
                 Ok((_d, ans)) => {
-                    println!("\n{}", ans);
                     history.push(Turn {
                         user: trimmed,
                         assistant: ans,
@@ -412,6 +447,25 @@ mod tests {
         let s = harness::format_gate_summary("job1", Path::new("/tmp/job1"), &g);
         assert!(s.contains("MiniCheck flagged: 1"));
         assert!(s.contains("a.onion"));
+    }
+
+    #[test]
+    fn plain_mode_prints_tokens_incrementally() {
+        use turn::StageState;
+        let (tx, rx) = mpsc::channel();
+        tx.send(TurnEvent::Stage { id: "route", label: "Routing → direct · plain".into(), state: StageState::Done }).unwrap();
+        tx.send(TurnEvent::Thinking("hmm".into())).unwrap();
+        tx.send(TurnEvent::Token("A".into())).unwrap();
+        tx.send(TurnEvent::Token("B".into())).unwrap();
+        let dec = RouteDecision { route: "direct".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        tx.send(TurnEvent::Finished { route: dec, answer: "AB".into() }).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let res = print_events(rx, &mut out, &mut err, &mut |_| false);
+        assert_eq!(res.unwrap().1, "AB");
+        assert_eq!(String::from_utf8(out).unwrap(), "AB\n");
+        let e = String::from_utf8(err).unwrap();
+        assert!(e.contains("✓ Routing"), "{}", e);
+        assert!(e.contains("✻ Thinking… done"), "{}", e);
     }
 
     #[test]
