@@ -1,0 +1,10 @@
+#!/usr/bin/bash
+# kestrel: local Qwen agent TUI (streaming answers, research stages, offline engine gate). Rust binary in tui/.
+here=$(dirname "$(readlink -f "$0")")
+bin="$here/../tui/target/release/kestrel"
+if [ -x "$bin" ]; then
+  exec "$bin" "$@"
+fi
+echo "kestrel: binary not built at $bin" >&2
+echo "Run: cargo build --release --manifest-path $here/../tui/Cargo.toml" >&2
+exit 1

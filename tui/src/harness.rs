@@ -7,6 +7,12 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const SIGTERM: i32 = 15;
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_JOBS_ROOT: &str = "/mnt/shared/AI/vm/cachy-research-jobs";
@@ -613,6 +619,7 @@ pub fn run_cachy_research(
     profile: &str,
     use_minicheck: bool,
     js_fallback: bool,
+    cancel: &AtomicBool,
     status: &mut dyn FnMut(&str),
 ) -> (PathBuf, Val, Option<String>) {
     let bin = repo_root.join("bin").join("cachy-research");
@@ -629,30 +636,45 @@ pub fn run_cachy_research(
     let mut last_err: Option<String> = None;
     match cmd.spawn() {
         Ok(mut child) => {
-            if let Some(err) = child.stderr.take() {
-                for ln in BufReader::new(err).lines().flatten() {
-                    let t = ln.trim();
-                    if !t.is_empty() {
-                        last_err = Some(t.chars().take(240).collect());
-                        status(t);
+            let pid = child.id() as i32;
+            let finished = AtomicBool::new(false);
+            std::thread::scope(|sc| {
+                // Esc/cancel: SIGTERM the research process; its own handler stops and removes the scout VM.
+                sc.spawn(|| {
+                    while !finished.load(Ordering::SeqCst) {
+                        if cancel.load(Ordering::SeqCst) {
+                            unsafe { kill(pid, SIGTERM) };
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                });
+                if let Some(err) = child.stderr.take() {
+                    for ln in BufReader::new(err).lines().map_while(Result::ok) {
+                        let t = ln.trim();
+                        if !t.is_empty() {
+                            last_err = Some(t.chars().take(240).collect());
+                            status(t);
+                        }
                     }
                 }
-            }
-            match child.wait() {
-                Ok(st) if !st.success() => {
-                    let msg = format!("cachy-research exited with {}", st);
-                    if last_err.is_none() {
+                match child.wait() {
+                    Ok(st) if !st.success() => {
+                        let msg = format!("cachy-research exited with {}", st);
+                        if last_err.is_none() {
+                            last_err = Some(msg.clone());
+                        }
+                        status(&msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("cachy-research wait error: {}", e);
                         last_err = Some(msg.clone());
+                        status(&msg);
                     }
-                    status(&msg);
+                    _ => {}
                 }
-                Err(e) => {
-                    let msg = format!("cachy-research wait error: {}", e);
-                    last_err = Some(msg.clone());
-                    status(&msg);
-                }
-                _ => {}
-            }
+                finished.store(true, Ordering::SeqCst);
+            });
         }
         Err(e) => {
             let msg = format!("failed to start cachy-research: {}", e);

@@ -1,0 +1,368 @@
+//! One conversation turn: route, optionally research (scout VM + gate), then stream the answer.
+//! Everything the UI needs is reported as `TurnEvent`s over a channel.
+
+use crate::engine::{self, StreamEvent};
+use crate::harness::{self, RouteDecision, TaskLedger, Turn};
+use crate::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub abliterated: bool,
+    pub start: bool,
+    pub restart: bool,
+    pub strict_confirm: bool,
+    pub dry_route: bool,
+    pub plain: bool,
+    pub use_minicheck: bool,
+    pub js_fallback: bool,
+    pub check_engine: bool,
+    pub profile: Option<String>,
+    pub force_net: Option<String>,
+    pub prompt: Vec<String>,
+    pub port: u16,
+    pub model: String,
+    pub repo_root: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug)]
+pub enum TurnEvent {
+    Stage { id: &'static str, label: String, state: StageState },
+    Log(String),
+    Thinking(String),
+    Token(String),
+    Usage { prompt_tokens: u64, completion_tokens: u64, secs: f64 },
+    Confirm(String, Sender<bool>),
+    Finished { route: RouteDecision, answer: String },
+    Error(String),
+}
+
+pub const CODE_NOTE: &str =
+    "\n\n_Note: answered inline (no files edited). Use `cachy-dev` to run/edit inside an offline VM._";
+
+/// Map a well-known `cachy-research` stderr line to a scout stage label.
+pub fn parse_research_line(line: &str) -> Option<(&'static str, String)> {
+    let rest = line.strip_prefix("cachy-research [")?;
+    let (_, after) = rest.split_once("]: ")?;
+    let label = match after.split_whitespace().next()? {
+        "create" => "Preparing scout VM",
+        "import" => "Staging scout files",
+        "start" => "Scout VM searching",
+        "export" => "Exporting notes",
+        _ => return None,
+    };
+    Some(("scout", label.to_string()))
+}
+
+pub fn answer_inline(
+    prompt: &str,
+    history: &[Turn],
+    is_code: bool,
+    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut msgs = Vec::new();
+    let st = history.len().saturating_sub(harness::MAX_HISTORY_TURNS);
+    for h in &history[st..] {
+        msgs.push(("user".into(), h.user.chars().take(2000).collect()));
+        msgs.push(("assistant".into(), h.assistant.chars().take(2000).collect()));
+    }
+    msgs.push(("user".into(), prompt.to_string()));
+    if is_code {
+        let mut ans = chat(&msgs, 2000, 0.2, "low")?;
+        ans.push_str(CODE_NOTE);
+        Ok(ans)
+    } else {
+        chat(&msgs, 1500, 0.3, "low")
+    }
+}
+
+fn stage(tx: &Sender<TurnEvent>, id: &'static str, label: impl Into<String>, state: StageState) {
+    let _ = tx.send(TurnEvent::Stage { id, label: label.into(), state });
+}
+
+/// Run one turn and report everything over `tx`; always ends with `Finished` or `Error`.
+pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
+    match run(cfg, prompt, history, cancel, tx) {
+        Ok((route, answer)) => {
+            let _ = tx.send(TurnEvent::Finished { route, answer });
+        }
+        Err(e) if e == "stopped" || cancel.load(Ordering::SeqCst) => {
+            let _ = tx.send(TurnEvent::Error("stopped".into()));
+        }
+        Err(e) => {
+            let _ = tx.send(TurnEvent::Error(e));
+        }
+    }
+}
+
+fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(RouteDecision, String), String> {
+    // Streaming chat: forwards thinking/tokens/usage to the UI as they arrive.
+    let mut chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
+        engine::chat_stream(cfg.port, &cfg.model, msgs, mt, temp, eff, cancel, &mut |ev| {
+            let _ = tx.send(match ev {
+                StreamEvent::Thinking(t) => TurnEvent::Thinking(t),
+                StreamEvent::Token(t) => TurnEvent::Token(t),
+                StreamEvent::Done { prompt_tokens, completion_tokens, secs } => {
+                    TurnEvent::Usage { prompt_tokens, completion_tokens, secs }
+                }
+            });
+        })
+    };
+    let mut route_chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
+        engine::chat_completions(cfg.port, &cfg.model, msgs, mt, temp, eff)
+    };
+    stage(tx, "route", "Routing", StageState::Running);
+    let dec = match harness::route_prompt(prompt, cfg.force_net.as_deref(), cfg.profile.as_deref(), history, &mut route_chat) {
+        Ok(d) => d,
+        Err(e) => {
+            stage(tx, "route", "Routing failed", StageState::Failed);
+            return Err(e);
+        }
+    };
+    let mut label = format!("Routing → {} · {}", dec.route, dec.profile);
+    if !dec.query.is_empty() && matches!(dec.route.as_str(), "web" | "dark") {
+        label.push_str(&format!(" · \"{}\"", dec.query));
+    }
+    stage(tx, "route", label, StageState::Done);
+    if cancel.load(Ordering::SeqCst) {
+        return Err("stopped".into());
+    }
+    if !dec.reason.is_empty() {
+        let _ = tx.send(TurnEvent::Log(dec.reason.clone()));
+    }
+    if cfg.dry_route {
+        let out = format!(
+            "{{\"route\":{},\"profile\":{},\"query\":{},\"needs_research\":{},\"reason\":{}}}",
+            json::escape_str(&dec.route),
+            json::escape_str(&dec.profile),
+            json::escape_str(&dec.query),
+            json::escape_str(&dec.needs_research),
+            json::escape_str(&dec.reason),
+        );
+        let _ = tx.send(TurnEvent::Token(out.clone()));
+        return Ok((dec, out));
+    }
+    let research_mode = if dec.route == "web" || dec.route == "dark" { dec.route.clone() } else { dec.needs_research.clone() };
+    if dec.route == "direct" || (dec.route == "code" && research_mode == "none") {
+        let is_code = dec.route == "code";
+        stage(tx, "answer", "Answering", StageState::Running);
+        let ans = answer_inline(prompt, history, is_code, &mut chat)?;
+        if is_code {
+            let _ = tx.send(TurnEvent::Token(CODE_NOTE.to_string()));
+        }
+        stage(tx, "answer", "Answered", StageState::Done);
+        return Ok((dec, ans));
+    }
+    let net = if research_mode == "dark" { "tor" } else { "internet" };
+    let name = harness::slug(if net == "tor" { "dark" } else { "web" });
+    let job_dir = harness::jobs_root().join(&name);
+    let mut led = TaskLedger::init(job_dir.join("ledger.json"), &name, prompt)?;
+    led.start_research(net)?;
+    let net_label = if net == "tor" { "Tor" } else { "WARP" };
+    stage(tx, "scout", format!("Starting research job {} ({})", name, net_label), StageState::Running);
+    let (actual_dir, gate_val, last_err) = harness::run_cachy_research(
+        &cfg.repo_root,
+        &name,
+        &dec.query,
+        net,
+        &dec.profile,
+        cfg.use_minicheck,
+        cfg.js_fallback,
+        cancel,
+        &mut |line: &str| match parse_research_line(line) {
+            Some((id, label)) => stage(tx, id, format!("{} ({})", label, net_label), StageState::Running),
+            None => {
+                let _ = tx.send(TurnEvent::Log(line.to_string()));
+            }
+        },
+    );
+    if cancel.load(Ordering::SeqCst) {
+        stage(tx, "scout", "Research stopped (scout VM stopped and removed)", StageState::Stopped);
+        return Err("stopped".into());
+    }
+    led.record_gate(&gate_val)?;
+    let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    let gate_md = actual_dir.join("gate.md");
+    if !gate_ok {
+        if gate_md.is_file() {
+            stage(tx, "scout", "Scout finished", StageState::Done);
+            stage(tx, "gate", "Gate reported PROBLEMS", StageState::Failed);
+            let _ = tx.send(TurnEvent::Log(harness::format_gate_summary(&name, &actual_dir, &gate_val)));
+            let msg = format!(
+                "Gate reported PROBLEMS — not approved automatically.\nReview {} (or inspect manually; use `cachy-research approve {} --force` only if you accept the risk).",
+                gate_md.display(),
+                name
+            );
+            let _ = tx.send(TurnEvent::Token(msg.clone()));
+            return Ok((dec, msg));
+        }
+        let reason = last_err.unwrap_or_else(|| "cachy-research failed before writing gate.json".into());
+        stage(tx, "scout", "Research failed", StageState::Failed);
+        let msg = format!("Research failed before the gate ran: {}\nJob dir: {}", reason, actual_dir.display());
+        let _ = tx.send(TurnEvent::Token(msg.clone()));
+        return Ok((dec, msg));
+    }
+    let notes_n = gate_val.get("notes").and_then(|x| x.as_u64()).unwrap_or(0);
+    let refused = gate_val.get("refused_notes").and_then(|x| x.as_u64()).unwrap_or(0);
+    stage(tx, "scout", format!("Scout finished ({})", net_label), StageState::Done);
+    let mc = match gate_val.get("minicheck") {
+        Some(m) if m.get_str("status") == Some("ok") => {
+            format!(" · MiniCheck {} flagged", m.get("flagged").and_then(|a| a.as_arr()).map(|a| a.len()).unwrap_or(0))
+        }
+        Some(m) => format!(" · MiniCheck {}", m.get_str("status").unwrap_or("?")),
+        None => String::new(),
+    };
+    stage(tx, "gate", format!("Gate OK · {} kept · {} refused{}", notes_n, refused, mc), StageState::Done);
+    let summary = harness::format_gate_summary(&name, &actual_dir, &gate_val);
+    let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark");
+    if !seamless_ok {
+        let (ctx, crx) = mpsc::channel();
+        let _ = tx.send(TurnEvent::Confirm(summary, ctx));
+        if !crx.recv().unwrap_or(false) {
+            let msg = format!("Stopped before approval. Review {} and run `cachy-research approve {}` when ready.", gate_md.display(), name);
+            let _ = tx.send(TurnEvent::Token(msg.clone()));
+            return Ok((dec, msg));
+        }
+        led.approve("human", &actual_dir.join("clean"))?;
+        if !harness::run_research_subcmd(&cfg.repo_root, "approve", &name) {
+            let msg = format!("Approval failed for {}.", name);
+            let _ = tx.send(TurnEvent::Token(msg.clone()));
+            return Ok((dec, msg));
+        }
+    }
+    stage(tx, "answer", format!("Writing cited answer from {} notes", notes_n), StageState::Running);
+    let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
+    let mut answer = harness::synthesize_answer(prompt, &notes, history, &mut chat)?;
+    if notes.is_empty() {
+        let _ = tx.send(TurnEvent::Token(answer.clone()));
+    }
+    stage(tx, "answer", "Answered", StageState::Done);
+    if dec.route == "code" {
+        stage(tx, "builder", "Creating offline builder VM", StageState::Running);
+        if harness::run_research_subcmd(&cfg.repo_root, "build", &name) {
+            let _ = led.start_build("none");
+            let note = format!("\n\nOffline builder created: `builder-{}` (network=\"none\", approved notes at /workspace/dossier/).", name);
+            let _ = tx.send(TurnEvent::Token(note.clone()));
+            answer.push_str(&note);
+            stage(tx, "builder", format!("Builder builder-{} ready (no network)", name), StageState::Done);
+        } else {
+            stage(tx, "builder", "Builder creation failed", StageState::Failed);
+        }
+    }
+    Ok((dec, answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::testutil::{mock_server, sse_delta};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn research_line_mapping() {
+        assert_eq!(
+            parse_research_line("cachy-research [0.1s]: create /x/scout.toml"),
+            Some(("scout", "Preparing scout VM".to_string()))
+        );
+        assert_eq!(
+            parse_research_line("cachy-research [2.0s]: import scout-web-1 /x/stage"),
+            Some(("scout", "Staging scout files".to_string()))
+        );
+        assert_eq!(
+            parse_research_line("cachy-research [3.5s]: start scout-web-1"),
+            Some(("scout", "Scout VM searching".to_string()))
+        );
+        assert_eq!(
+            parse_research_line("cachy-research [900.0s]: export scout-web-1"),
+            Some(("scout", "Exporting notes".to_string()))
+        );
+        assert_eq!(parse_research_line("cachy-research: extras on"), None);
+    }
+
+    #[test]
+    fn direct_turn_streams_tokens() {
+        let route = r#"{"route":"direct","profile":"plain","query":"","needs_research":"none","reason":"chat"}"#;
+        let port = mock_server(vec![
+            vec![(sse_delta(None, Some(route)), 0), ("data: [DONE]\n\n".into(), 0)],
+            vec![
+                (sse_delta(Some("hmm"), None), 0),
+                (sse_delta(None, Some("A")), 0),
+                (sse_delta(None, Some("B")), 0),
+                ("data: [DONE]\n\n".into(), 0),
+            ],
+        ]);
+        let cfg = Config { port, model: "m".into(), ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        execute_turn(&cfg, "hi", &[], &cancel, &tx);
+        drop(tx);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        let pos = |f: &dyn Fn(&TurnEvent) -> bool| evs.iter().position(f).unwrap_or(usize::MAX);
+        let route_done = pos(&|e| matches!(e, TurnEvent::Stage { id: "route", state: StageState::Done, .. }));
+        let think = pos(&|e| matches!(e, TurnEvent::Thinking(t) if t == "hmm"));
+        let a = pos(&|e| matches!(e, TurnEvent::Token(t) if t == "A"));
+        let b = pos(&|e| matches!(e, TurnEvent::Token(t) if t == "B"));
+        let fin = pos(&|e| matches!(e, TurnEvent::Finished { answer, .. } if answer == "AB"));
+        assert!(route_done < think && think < a && a < b && b < fin && fin < usize::MAX, "{:?}", evs);
+    }
+
+    #[test]
+    fn cancel_during_routing_skips_research() {
+        let route = r#"{"route":"web","profile":"short","query":"q","needs_research":"none","reason":"fresh"}"#;
+        let port = mock_server(vec![vec![(sse_delta(None, Some(route)), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let root = std::env::temp_dir().join(format!("kestrel-route-{}", harness::slug("t")));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let script = root.join("bin/cachy-research");
+        let marker = root.join("ran");
+        fs::write(&script, format!("#!/usr/bin/bash\ntouch {}\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("CACHY_RESEARCH_JOBS", root.join("jobs")); // never touch the real jobs folder
+        let cfg = Config { port, model: "m".into(), repo_root: root.clone(), ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let cancel = AtomicBool::new(true); // Esc pressed while the router was thinking
+        execute_turn(&cfg, "news?", &[], &cancel, &tx);
+        drop(tx);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        assert!(matches!(evs.last(), Some(TurnEvent::Error(e)) if e == "stopped"), "{:?}", evs);
+        assert!(!marker.exists(), "research ran after cancel");
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "scout", .. })), "{:?}", evs);
+        assert!(!root.join("jobs").exists(), "ledger created after cancel");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancel_kills_research_child() {
+        let root = std::env::temp_dir().join(format!("kestrel-cancel-{}", harness::slug("t")));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let script = root.join("bin/cachy-research");
+        fs::write(
+            &script,
+            "#!/usr/bin/bash\ntrap 'echo stopped >&2; exit 130' TERM\necho \"cachy-research [0.1s]: start x\" >&2\nsleep 30 2>/dev/null &\nwait\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let t0 = Instant::now();
+        harness::run_cachy_research(&root, "t", "q", "internet", "short", false, false, &cancel, &mut |l| {
+            lines.push(l.to_string());
+            cancel.store(true, Ordering::SeqCst);
+        });
+        assert!(t0.elapsed() < Duration::from_secs(3), "took {:?}", t0.elapsed());
+        assert!(lines.iter().any(|l| l == "stopped"), "{:?}", lines);
+        let _ = fs::remove_dir_all(root);
+        let _ = json::escape_str("");
+    }
+}

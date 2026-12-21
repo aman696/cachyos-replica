@@ -9,6 +9,7 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8095;
@@ -462,7 +463,7 @@ pub fn stop_qwen() {
         .status();
 }
 
-/// Minimal loopback-only HTTP/1.1 POST client for OpenAI-compatible `/v1/chat/completions`.
+/// Non-streamed convenience wrapper (router and other non-UI callers): collects the streamed answer.
 pub fn chat_completions(
     port: u16,
     model: &str,
@@ -471,6 +472,195 @@ pub fn chat_completions(
     temperature: f64,
     reasoning_effort: &str,
 ) -> Result<String, String> {
+    let never = AtomicBool::new(false);
+    chat_stream(port, model, messages, max_tokens, temperature, reasoning_effort, &never, &mut |_| {}).map(|s| s.trim().to_string())
+}
+
+#[cfg(test)]
+pub fn decode_chunked_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
+    ChunkDec::default().feed(input)
+}
+
+#[cfg(test)]
+pub fn decode_chunked(input: &str) -> String {
+    let mut d = ChunkDec::default();
+    let b = d.feed(input.as_bytes()).unwrap_or_default();
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+// ---------------------------------------------------------------- streaming (SSE)
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StreamEvent {
+    Thinking(String),
+    Token(String),
+    Done {
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        secs: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SseItem {
+    Delta {
+        reasoning: Option<String>,
+        content: Option<String>,
+    },
+    Usage {
+        prompt: u64,
+        completion: u64,
+    },
+    End,
+}
+
+/// Incremental parser for `text/event-stream` bodies (already de-chunked).
+#[derive(Default)]
+pub struct SseParser {
+    buf: Vec<u8>,
+}
+
+impl SseParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseItem> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=nl).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\r', '\n']);
+            let Some(payload) = line.strip_prefix("data:") else { continue };
+            let payload = payload.trim();
+            if payload == "[DONE]" {
+                out.push(SseItem::End);
+                continue;
+            }
+            let Ok(v) = json::parse(payload) else { continue };
+            if let Some(d) = v
+                .get("choices")
+                .and_then(|c| c.as_arr())
+                .and_then(|a| a.first())
+                .and_then(|c| c.get("delta"))
+            {
+                let pick = |k: &str| d.get_str(k).filter(|s| !s.is_empty()).map(str::to_string);
+                let reasoning = pick("reasoning_content").or_else(|| pick("reasoning"));
+                let content = pick("content");
+                if reasoning.is_some() || content.is_some() {
+                    out.push(SseItem::Delta { reasoning, content });
+                }
+            }
+            if let Some(u) = v.get("usage").filter(|u| u.as_obj().is_some()) {
+                out.push(SseItem::Usage {
+                    prompt: u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                    completion: u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Splits inline `<think>...</think>` text into Thinking/Token events, buffering partial tags.
+#[derive(Default)]
+pub struct ThinkSplitter {
+    pending: String,
+    in_think: bool,
+}
+
+impl ThinkSplitter {
+    pub fn push(&mut self, content: &str) -> Vec<StreamEvent> {
+        self.pending.push_str(content);
+        let mut out = Vec::new();
+        loop {
+            let tag = if self.in_think { "</think>" } else { "<think>" };
+            let emit = |t: String, think: bool| if think { StreamEvent::Thinking(t) } else { StreamEvent::Token(t) };
+            // Some templates put <think> in the prompt, so only "</think>" arrives: never show that tag.
+            if !self.in_think {
+                if let Some(j) = self.pending.find("</think>") {
+                    if self.pending.find("<think>").map(|i| j < i).unwrap_or(true) {
+                        let before: String = self.pending[..j].to_string();
+                        if !before.is_empty() {
+                            out.push(emit(before, false));
+                        }
+                        self.pending.drain(..j + "</think>".len());
+                        continue;
+                    }
+                }
+            }
+            if let Some(i) = self.pending.find(tag) {
+                let before: String = self.pending[..i].to_string();
+                if !before.is_empty() {
+                    out.push(emit(before, self.in_think));
+                }
+                self.pending.drain(..i + tag.len());
+                self.in_think = !self.in_think;
+                continue;
+            }
+            // keep the longest suffix that could start the tag
+            let keep = (1..8)
+                .rev()
+                .find(|&n| {
+                    self.pending.len() >= n
+                        && self.pending.is_char_boundary(self.pending.len() - n)
+                        && (tag.starts_with(&self.pending[self.pending.len() - n..])
+                            || (!self.in_think && "</think>".starts_with(&self.pending[self.pending.len() - n..])))
+                })
+                .unwrap_or(0);
+            let cut = self.pending.len() - keep;
+            if cut > 0 {
+                let t: String = self.pending.drain(..cut).collect();
+                out.push(emit(t, self.in_think));
+            }
+            return out;
+        }
+    }
+}
+
+/// Incremental HTTP chunked-transfer decoder.
+#[derive(Default)]
+struct ChunkDec {
+    buf: Vec<u8>,
+    need: Option<usize>,
+    done: bool,
+}
+
+impl ChunkDec {
+    fn feed(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        loop {
+            if self.done {
+                return Ok(out);
+            }
+            match self.need {
+                None => {
+                    let Some(p) = self.buf.windows(2).position(|w| w == b"\r\n") else { return Ok(out) };
+                    let line = String::from_utf8_lossy(&self.buf[..p]).to_string();
+                    let hex = line.split(';').next().unwrap_or("").trim();
+                    let n = usize::from_str_radix(hex, 16).map_err(|_| format!("bad chunk size '{}'", hex))?;
+                    self.buf.drain(..p + 2);
+                    if n == 0 {
+                        self.done = true;
+                    } else {
+                        self.need = Some(n);
+                    }
+                }
+                Some(n) => {
+                    if self.buf.len() < n + 2 {
+                        return Ok(out);
+                    }
+                    out.extend_from_slice(&self.buf[..n]);
+                    self.buf.drain(..n + 2);
+                    self.need = None;
+                }
+            }
+        }
+    }
+}
+
+fn chat_body(model: &str, messages: &[(String, String)], max_tokens: u64, temperature: f64, reasoning_effort: &str, stream: bool) -> String {
     let mut msg_vals = Vec::with_capacity(messages.len());
     for (role, content) in messages {
         let mut m = BTreeMap::new();
@@ -479,107 +669,327 @@ pub fn chat_completions(
         msg_vals.push(Val::Obj(m));
     }
     let mut ctk = BTreeMap::new();
-    ctk.insert(
-        "enable_thinking".to_string(),
-        Val::Bool(reasoning_effort != "off"),
-    );
-    let mut body_map = BTreeMap::new();
-    body_map.insert("model".to_string(), Val::Str(model.to_string()));
-    body_map.insert("messages".to_string(), Val::Arr(msg_vals));
-    body_map.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
-    body_map.insert("temperature".to_string(), Val::Num(temperature));
-    body_map.insert(
-        "reasoning_effort".to_string(),
-        Val::Str(reasoning_effort.to_string()),
-    );
-    body_map.insert("chat_template_kwargs".to_string(), Val::Obj(ctk));
-    let body = Val::Obj(body_map).to_json();
+    ctk.insert("enable_thinking".to_string(), Val::Bool(reasoning_effort != "off"));
+    let mut b = BTreeMap::new();
+    b.insert("model".to_string(), Val::Str(model.to_string()));
+    b.insert("messages".to_string(), Val::Arr(msg_vals));
+    b.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
+    b.insert("temperature".to_string(), Val::Num(temperature));
+    b.insert("reasoning_effort".to_string(), Val::Str(reasoning_effort.to_string()));
+    b.insert("chat_template_kwargs".to_string(), Val::Obj(ctk));
+    if stream {
+        b.insert("stream".to_string(), Val::Bool(true));
+        let mut so = BTreeMap::new();
+        so.insert("include_usage".to_string(), Val::Bool(true));
+        b.insert("stream_options".to_string(), Val::Obj(so));
+    }
+    Val::Obj(b).to_json()
+}
 
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("connect 127.0.0.1:{} failed: {}", port, e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
+const STREAM_MAX_BYTES: usize = 16 * 1024 * 1024;
+const STREAM_MAX_SECS: u64 = 300;
+
+/// Streamed `/v1/chat/completions` on loopback. Emits Thinking/Token as they arrive and Done at the end.
+/// Returns the answer text (thinking excluded), or Err("stopped") when `cancel` is set.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_stream(
+    port: u16,
+    model: &str,
+    messages: &[(String, String)],
+    max_tokens: u64,
+    temperature: f64,
+    reasoning_effort: &str,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(StreamEvent),
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    let t0 = Instant::now();
+    let body = chat_body(model, messages, max_tokens, temperature, reasoning_effort, true);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect 127.0.0.1:{} failed: {}", port, e))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let req = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         port,
         body.len(),
         body
     );
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("write failed: {}", e))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("read failed: {}", e))?;
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_string())?;
-    let head = String::from_utf8_lossy(&raw[..sep]);
-    let rest_bytes = &raw[sep + 4..];
-    let status_line = head.lines().next().unwrap_or("");
-    if status_line.split_whitespace().nth(1) != Some("200") {
-        let snippet = String::from_utf8_lossy(&rest_bytes[..rest_bytes.len().min(200)]);
-        return Err(format!("Qwen HTTP error: {} ({})", status_line, snippet));
-    }
-    let is_chunked = head.lines().any(|ln| {
-        if let Some((k, v)) = ln.split_once(':') {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase()
-                    .split(',')
-                    .any(|tok| tok.trim() == "chunked")
-        } else {
-            false
-        }
-    });
-    let body_bytes = if is_chunked {
-        decode_chunked_bytes(rest_bytes)?
-    } else {
-        rest_bytes.to_vec()
-    };
-    let body_str =
-        String::from_utf8(body_bytes).map_err(|e| format!("invalid UTF-8 from Qwen: {}", e))?;
-    let parsed = json::parse(&body_str).map_err(|e| format!("invalid JSON from Qwen: {}", e))?;
-    let content = parsed
-        .get("choices")
-        .and_then(|c| c.as_arr())
-        .and_then(|a| a.first())
-        .and_then(|c0| c0.get("message"))
-        .and_then(|m| m.get_str("content"))
-        .unwrap_or("");
-    Ok(content.trim().to_string())
-}
+    stream.write_all(req.as_bytes()).map_err(|e| format!("write failed: {}", e))?;
 
-pub fn decode_chunked_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut rest = input;
-    while let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") {
-        let sz_line = std::str::from_utf8(&rest[..pos])
-            .map_err(|_| "invalid chunk size header".to_string())?;
-        let hex = sz_line.split(';').next().unwrap_or("").trim();
-        let sz = usize::from_str_radix(hex, 16)
-            .map_err(|_| format!("bad chunk size '{}'", hex))?;
-        rest = &rest[pos + 2..];
-        if sz == 0 {
-            return Ok(out);
+    let mut head: Vec<u8> = Vec::new();
+    let mut header: Option<(String, bool, bool)> = None; // (status line, chunked, is_sse)
+    let mut dec = ChunkDec::default();
+    let mut sse = SseParser::new();
+    let mut think = ThinkSplitter::default();
+    let mut plain_body: Vec<u8> = Vec::new();
+    let mut answer = String::new();
+    let (mut pt, mut ct) = (0u64, 0u64);
+    let mut total = 0usize;
+    let mut buf = [0u8; 8192];
+    let mut ended = false;
+    let mut handle = |item: SseItem, answer: &mut String, pt: &mut u64, ct: &mut u64, ended: &mut bool, on_event: &mut dyn FnMut(StreamEvent)| match item {
+        SseItem::Delta { reasoning, content } => {
+            if let Some(r) = reasoning {
+                on_event(StreamEvent::Thinking(r));
+            }
+            if let Some(c) = content {
+                for ev in think.push(&c) {
+                    if let StreamEvent::Token(t) = &ev {
+                        answer.push_str(t);
+                    }
+                    on_event(ev);
+                }
+            }
         }
-        if rest.len() < sz {
-            return Err("truncated chunk body".to_string());
+        SseItem::Usage { prompt, completion } => {
+            *pt = prompt;
+            *ct = completion;
         }
-        out.extend_from_slice(&rest[..sz]);
-        rest = &rest[sz..];
-        if rest.starts_with(b"\r\n") {
-            rest = &rest[2..];
-        } else if !rest.is_empty() {
-            return Err("missing chunk CRLF trailer".to_string());
+        SseItem::End => *ended = true,
+    };
+    while !ended {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        if t0.elapsed() > Duration::from_secs(STREAM_MAX_SECS) {
+            return Err(format!("Qwen reply timed out after {}s", STREAM_MAX_SECS));
+        }
+        let n = match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(format!("read failed: {}", e)),
+        };
+        total += n;
+        if total > STREAM_MAX_BYTES {
+            return Err("Qwen reply over 16 MiB".into());
+        }
+        let data: Vec<u8> = if header.is_none() {
+            head.extend_from_slice(&buf[..n]);
+            let Some(sep) = head.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let h = String::from_utf8_lossy(&head[..sep]).to_ascii_lowercase();
+            let status = String::from_utf8_lossy(&head[..sep]).lines().next().unwrap_or("").to_string();
+            let chunked = h.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked"));
+            let is_sse = h.lines().any(|l| l.starts_with("content-type:") && l.contains("text/event-stream"));
+            header = Some((status, chunked, is_sse));
+            head.split_off(sep + 4)
+        } else {
+            buf[..n].to_vec()
+        };
+        let (status, chunked, is_sse) = header.clone().unwrap();
+        let bytes = if chunked { dec.feed(&data)? } else { data };
+        if status.split_whitespace().nth(1) != Some("200") || !is_sse {
+            plain_body.extend_from_slice(&bytes);
+        } else {
+            for it in sse.feed(&bytes) {
+                handle(it, &mut answer, &mut pt, &mut ct, &mut ended, on_event);
+            }
+        }
+        if chunked && dec.done {
+            break;
         }
     }
-    Ok(out)
+    let Some((status, _, is_sse)) = header else { return Err("malformed HTTP response".into()) };
+    if status.split_whitespace().nth(1) != Some("200") {
+        let snippet = String::from_utf8_lossy(&plain_body[..plain_body.len().min(200)]);
+        return Err(format!("Qwen HTTP error: {} ({})", status, snippet));
+    }
+    if !is_sse {
+        // server ignored "stream": parse one JSON reply
+        let txt = String::from_utf8(plain_body).map_err(|e| format!("invalid UTF-8 from Qwen: {}", e))?;
+        let v = json::parse(&txt).map_err(|e| format!("invalid JSON from Qwen: {}", e))?;
+        let msg = v.get("choices").and_then(|c| c.as_arr()).and_then(|a| a.first()).and_then(|c| c.get("message"));
+        if let Some(r) = msg.and_then(|m| m.get_str("reasoning_content")).filter(|s| !s.is_empty()) {
+            on_event(StreamEvent::Thinking(r.to_string()));
+        }
+        let content = msg.and_then(|m| m.get_str("content")).unwrap_or("");
+        for ev in think.push(content) {
+            if let StreamEvent::Token(t) = &ev {
+                answer.push_str(t);
+            }
+            on_event(ev);
+        }
+        if let Some(u) = v.get("usage") {
+            pt = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+            ct = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        }
+    }
+    on_event(StreamEvent::Done { prompt_tokens: pt, completion_tokens: ct, secs: t0.elapsed().as_secs_f64() });
+    Ok(answer)
 }
 
 #[cfg(test)]
-pub fn decode_chunked(input: &str) -> String {
-    let b = decode_chunked_bytes(input.as_bytes()).unwrap_or_default();
-    String::from_utf8_lossy(&b).into_owned()
+pub(crate) mod testutil {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Duration;
+
+    /// One SSE `data:` line for a streamed chat delta.
+    pub fn sse_delta(reasoning: Option<&str>, content: Option<&str>) -> String {
+        let mut d = Vec::new();
+        if let Some(r) = reasoning {
+            d.push(format!("\"reasoning_content\":{}", crate::json::escape_str(r)));
+        }
+        if let Some(c) = content {
+            d.push(format!("\"content\":{}", crate::json::escape_str(c)));
+        }
+        format!("data: {{\"choices\":[{{\"delta\":{{{}}}}}]}}\n\n", d.join(","))
+    }
+
+    /// Serve each scripted response (list of (body_part, pause_ms)) to one connection, in order.
+    /// Responses are sent with chunked transfer encoding, one chunk per part.
+    pub fn mock_server(responses: Vec<Vec<(String, u64)>>) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for parts in responses {
+                let Ok((mut s, _)) = l.accept() else { return };
+                let mut req = Vec::new();
+                let mut b = [0u8; 4096];
+                // read headers + body (Content-Length)
+                loop {
+                    let n = s.read(&mut b).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&b[..n]);
+                    if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..p]).to_ascii_lowercase();
+                        let cl = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req.len() >= p + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                );
+                for (part, pause) in parts {
+                    let _ = s.write_all(format!("{:x}\r\n{}\r\n", part.len(), part).as_bytes());
+                    let _ = s.flush();
+                    if pause > 0 {
+                        thread::sleep(Duration::from_millis(pause));
+                    }
+                }
+                let _ = s.write_all(b"0\r\n\r\n");
+            }
+        });
+        port
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::testutil::*;
+    use super::*;
+
+    fn merged(evs: Vec<StreamEvent>) -> Vec<StreamEvent> {
+        let mut out: Vec<StreamEvent> = Vec::new();
+        for e in evs {
+            match (out.last_mut(), &e) {
+                (Some(StreamEvent::Thinking(a)), StreamEvent::Thinking(b)) => a.push_str(b),
+                (Some(StreamEvent::Token(a)), StreamEvent::Token(b)) => a.push_str(b),
+                _ => out.push(e),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sse_split_across_reads() {
+        let mut p = SseParser::new();
+        let mut items = p.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"He");
+        items.extend(p.feed(b"llo\"}}]}\n\ndata: [DONE]\n\n"));
+        assert_eq!(
+            items,
+            vec![
+                SseItem::Delta { reasoning: None, content: Some("Hello".into()) },
+                SseItem::End
+            ]
+        );
+    }
+
+    #[test]
+    fn sse_reasoning_field() {
+        let mut p = SseParser::new();
+        let items = p.feed(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\r\n\r\n");
+        assert_eq!(items, vec![SseItem::Delta { reasoning: Some("plan".into()), content: None }]);
+    }
+
+    #[test]
+    fn sse_usage_chunk() {
+        let mut p = SseParser::new();
+        let items = p.feed(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\n");
+        assert_eq!(items, vec![SseItem::Usage { prompt: 5, completion: 7 }]);
+    }
+
+    #[test]
+    fn think_tags_split() {
+        let mut t = ThinkSplitter::default();
+        let mut evs = t.push("<thi");
+        evs.extend(t.push("nk>idea</th"));
+        evs.extend(t.push("ink>Answer"));
+        assert_eq!(
+            merged(evs),
+            vec![StreamEvent::Thinking("idea".into()), StreamEvent::Token("Answer".into())]
+        );
+    }
+
+    #[test]
+    fn stray_close_think_is_not_shown() {
+        let mut t = ThinkSplitter::default();
+        let mut evs = t.push("plan it</th");
+        evs.extend(t.push("ink>Answer"));
+        let shown: String = evs.iter().filter_map(|e| if let StreamEvent::Token(x) = e { Some(x.as_str()) } else { None }).collect();
+        assert!(!shown.contains("</think>") && shown.ends_with("Answer"), "{:?}", evs);
+    }
+
+    #[test]
+    fn no_reasoning_plain_tokens() {
+        let mut t = ThinkSplitter::default();
+        let mut evs = t.push("Hi ");
+        evs.extend(t.push("there"));
+        assert_eq!(merged(evs), vec![StreamEvent::Token("Hi there".into())]);
+    }
+
+    #[test]
+    fn stream_against_mock_collects_answer() {
+        let port = mock_server(vec![vec![
+            (sse_delta(Some("r"), None), 0),
+            (sse_delta(None, Some("A")), 0),
+            (sse_delta(None, Some("B")), 0),
+            ("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n".into(), 0),
+            ("data: [DONE]\n\n".into(), 0),
+        ]]);
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = chat_stream(port, "m", &[("user".into(), "q".into())], 50, 0.0, "low", &cancel, &mut |e| seen.push(e));
+        assert_eq!(out, Ok("AB".to_string()));
+        assert_eq!(seen[0], StreamEvent::Thinking("r".into()));
+        assert!(seen.contains(&StreamEvent::Token("A".into())));
+        assert!(seen.contains(&StreamEvent::Token("B".into())));
+        assert!(matches!(seen.last(), Some(StreamEvent::Done { prompt_tokens: 3, completion_tokens: 2, .. })));
+    }
+
+    #[test]
+    fn stream_cancel_returns_stopped() {
+        let port = mock_server(vec![vec![
+            (sse_delta(None, Some("A")), 2000),
+            (sse_delta(None, Some("B")), 0),
+        ]]);
+        let cancel = AtomicBool::new(false);
+        let t0 = Instant::now();
+        let out = chat_stream(port, "m", &[("user".into(), "q".into())], 50, 0.0, "off", &cancel, &mut |e| {
+            if matches!(e, StreamEvent::Token(_)) {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        assert_eq!(out, Err("stopped".to_string()));
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
 }

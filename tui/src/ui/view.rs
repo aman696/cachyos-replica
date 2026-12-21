@@ -1,0 +1,317 @@
+//! kestrel screen layout (ratatui): header, transcript, input box, hint line, confirm popup.
+
+use super::app::{App, Block};
+use crate::markdown::{self, Theme};
+use crate::turn::StageState;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block as Frame_, BorderType, Clear, Paragraph, Wrap};
+use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
+
+const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn spinner(app: &App) -> &'static str {
+    SPIN[(app.busy_t0.elapsed().as_millis() / 100) as usize % SPIN.len()]
+}
+
+fn dim() -> Style {
+    Style::default().add_modifier(Modifier::DIM)
+}
+
+fn col(theme: &Theme, c: Color) -> Style {
+    if theme.color { Style::default().fg(c) } else { Style::default() }
+}
+
+fn truncate(s: &str, w: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > w {
+            break;
+        }
+        used += cw;
+        out.push(ch);
+    }
+    out
+}
+
+/// All transcript lines for the current width.
+fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
+    let th = app.theme;
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let n = app.blocks.len();
+    for (i, b) in app.blocks.iter().enumerate() {
+        match b {
+            Block::User(t) => {
+                if !out.is_empty() {
+                    out.push(Line::default());
+                }
+                let st = th.accent().add_modifier(Modifier::BOLD);
+                out.extend(markdown::wrap_plain(t, "› ", "  ", Style::default().add_modifier(Modifier::BOLD), st, width));
+                out.push(Line::default());
+            }
+            Block::Stage { label, state, .. } => {
+                let (mark, ms) = match state {
+                    StageState::Running => (spinner(app), th.accent()),
+                    StageState::Done => ("✓", col(&th, Color::Green)),
+                    StageState::Failed => ("✗", col(&th, Color::Red)),
+                    StageState::Stopped => ("■", th.warn()),
+                };
+                let first = format!("  {} ", mark);
+                let mut ls = markdown::wrap_plain(label, &first, "    ", Style::default(), ms, width);
+                if *state == StageState::Done {
+                    for l in &mut ls {
+                        for sp in l.spans.iter_mut().skip(1) {
+                            sp.style = sp.style.add_modifier(Modifier::DIM);
+                        }
+                    }
+                }
+                out.extend(ls);
+            }
+            Block::Log(t) => {
+                let clean = crate::sanitize::clean(t).replace('\n', " ");
+                let room = (width as usize).saturating_sub(7);
+                out.push(Line::from(vec![Span::styled("    ⎿ ".to_string(), dim()), Span::styled(truncate(&clean, room), dim())]));
+            }
+            Block::Thinking { text, started, secs } => {
+                let st = th.accent().add_modifier(Modifier::ITALIC);
+                let head = match secs {
+                    None => format!("  ✻ Thinking… ({}s)", started.elapsed().as_secs()),
+                    Some(s) => format!("  ✻ Thought for {:.0}s", s.max(1.0)),
+                };
+                let hint = if app.show_thinking { "  [ctrl-t to hide]" } else { "  [ctrl-t to show]" };
+                out.push(Line::from(vec![Span::styled(head, st), Span::styled(hint.to_string(), dim())]));
+                if app.show_thinking {
+                    out.extend(markdown::wrap_plain(text.trim(), "    │ ", "    │ ", dim(), dim(), width));
+                }
+            }
+            Block::Answer(t) => {
+                if !matches!(out.last(), Some(l) if l.spans.is_empty()) && !out.is_empty() {
+                    out.push(Line::default());
+                }
+                let mut ls = markdown::render(t, width.saturating_sub(2), &th);
+                if ls.is_empty() {
+                    ls.push(Line::default());
+                }
+                for (j, l) in ls.iter_mut().enumerate() {
+                    let pre = if j == 0 { Span::styled("● ".to_string(), col(&th, Color::Green)) } else { Span::raw("  ".to_string()) };
+                    l.spans.insert(0, pre);
+                }
+                if app.busy && i + 1 == n {
+                    if let Some(last) = ls.last_mut() {
+                        last.spans.push(Span::styled("▌".to_string(), th.accent()));
+                    }
+                }
+                out.extend(ls);
+            }
+            Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
+            Block::Meta(t) => out.extend(markdown::wrap_plain(t, "  ", "  ", dim(), dim(), width)),
+        }
+    }
+    out
+}
+
+fn header(app: &App, area: Rect, f: &mut Frame) {
+    let th = app.theme;
+    let engine = if app.engine_ok {
+        Span::styled("offline ✓".to_string(), col(&th, Color::Green))
+    } else {
+        Span::styled("engine ?".to_string(), th.warn())
+    };
+    let left = Line::from(vec![
+        Span::styled(" kestrel ".to_string(), th.accent().add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {} · ", app.model_label()), dim()),
+        engine,
+        Span::styled(format!(" · {}", app.mode_label()), dim()),
+    ]);
+    f.render_widget(Paragraph::new(left), area);
+    if let Some((pt, ct, secs)) = app.last_usage {
+        let tps = if secs > 0.0 { ct as f64 / secs } else { 0.0 };
+        let right = Line::from(Span::styled(format!("ctx {:.1}k · {:.0} tok/s ", pt as f64 / 1000.0, tps), dim()));
+        f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
+    }
+}
+
+fn input_box(app: &App, area: Rect, f: &mut Frame) {
+    let th = app.theme;
+    let blk = Frame_::bordered().border_type(BorderType::Rounded).border_style(if app.busy { dim() } else { th.accent() });
+    let inner = blk.inner(area);
+    f.render_widget(blk, area);
+    let iw = inner.width as usize;
+    if app.input.is_empty() {
+        let ph = if app.busy { "working… (esc to stop)" } else { "ask anything…" };
+        f.render_widget(Paragraph::new(Line::from(vec![Span::styled("> ".to_string(), th.accent()), Span::styled(ph.to_string(), dim())])), inner);
+        if app.confirm.is_none() && inner.width > 2 {
+            f.set_cursor_position((inner.x + 2, inner.y));
+        }
+        return;
+    }
+    let before = &app.input[..app.cursor];
+    let crow = before.matches('\n').count();
+    let ccol = 2 + before.rsplit('\n').next().unwrap_or("").width();
+    let rows: Vec<&str> = app.input.split('\n').collect();
+    let first = crow.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let hshift = ccol.saturating_sub(iw.saturating_sub(1));
+    let mut lines = Vec::new();
+    for (r, txt) in rows.iter().enumerate().skip(first).take(inner.height as usize) {
+        let pre = if r == 0 { "> " } else { "  " };
+        let full = format!("{}{}", pre, crate::sanitize::clean(txt));
+        let shown: String = if r == crow { full.chars().skip(hshift).collect() } else { full };
+        lines.push(Line::from(Span::raw(shown)));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+    if app.confirm.is_none() {
+        let x = inner.x + (ccol - hshift).min(iw.saturating_sub(1)) as u16;
+        let y = inner.y + (crow - first) as u16;
+        f.set_cursor_position((x, y));
+    }
+}
+
+fn hint(app: &App, area: Rect, f: &mut Frame) {
+    let mut parts = Vec::new();
+    if app.busy {
+        parts.push(format!("{} {}s", spinner(app), app.busy_t0.elapsed().as_secs()));
+    }
+    parts.push("esc stop · ctrl-t thinking · pgup/pgdn scroll · /help".to_string());
+    if app.top.is_some() {
+        parts.push("↓ more below".to_string());
+    }
+    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("  {}", parts.join(" · ")), dim()))), area);
+}
+
+fn confirm_popup(app: &App, area: Rect, f: &mut Frame) {
+    let Some((summary, _)) = &app.confirm else { return };
+    let w = area.width.saturating_sub(4).min(76);
+    let body: Vec<Line> = crate::sanitize::clean(summary).lines().map(|l| Line::from(l.to_string())).collect();
+    let h = (body.len() as u16 + 4).min(area.height.saturating_sub(2)).max(3);
+    let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.y + (area.height.saturating_sub(h)) / 2, width: w, height: h };
+    let mut lines = body;
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled("[y] approve".to_string(), app.theme.accent().add_modifier(Modifier::BOLD)),
+        Span::raw("   "),
+        Span::styled("[n] cancel".to_string(), dim()),
+    ]));
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Frame_::bordered().border_type(BorderType::Rounded).title(" Approve research notes? [y/N] ").border_style(app.theme.warn())),
+        r,
+    );
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let hdr = Rect { height: 1, ..area };
+    if area.height < 5 || area.width < 12 {
+        header(app, hdr, f);
+        return;
+    }
+    let in_rows = app.input.split('\n').count().clamp(1, 5) as u16;
+    let [top, body, inp, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(in_rows + 2),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    header(app, top, f);
+    let lines = transcript(app, body.width);
+    let vh = body.height as usize;
+    let max_top = lines.len().saturating_sub(vh);
+    app.view_h = vh;
+    app.max_top = max_top;
+    let start = match app.top {
+        Some(t) if t < max_top => t,
+        _ => {
+            app.top = None;
+            max_top
+        }
+    };
+    let shown: Vec<Line> = lines.into_iter().skip(start).take(vh).collect();
+    f.render_widget(Paragraph::new(shown), body);
+    input_box(app, inp, f);
+    hint(app, foot, f);
+    confirm_popup(app, area, f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::{Config, TurnEvent};
+    use crate::ui::app::{Action, Block};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn screen(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let w = buf.area.width as usize;
+        buf.content().chunks(w).map(|row| row.iter().map(|c| c.symbol()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn view_header_and_hint() {
+        let mut app = App::new(Config { model: "qwen4-35b".into(), ..Default::default() });
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        let s = screen(&t);
+        assert!(s.contains("kestrel"), "{}", s);
+        assert!(s.contains("offline ✓"));
+        assert!(s.contains("esc stop"));
+    }
+
+    #[test]
+    fn view_resize_no_panic() {
+        let mut app = App::new(Config::default());
+        app.start_turn("question");
+        app.apply(TurnEvent::Token("some **answer** text that is long enough to wrap around".into()));
+        for (w, h) in [(80, 24), (20, 5), (200, 60), (10, 3)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| draw(f, &mut app)).unwrap();
+            if (w, h) == (20, 5) {
+                assert!(screen(&t).contains("kestrel"));
+            }
+        }
+    }
+
+    #[test]
+    fn view_escape_inert() {
+        let mut app = App::new(Config::default());
+        app.blocks.push(Block::Answer("\x1b]0;pwned\x07ok".into()));
+        app.blocks.push(Block::Log("log \x1b[2Jline".into()));
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        let s = screen(&t);
+        assert!(s.contains("ok") && s.contains("log line"), "{}", s);
+        assert!(!s.contains('\x1b') && !s.contains("pwned"));
+    }
+
+    #[test]
+    fn app_autoscroll_and_manual_scroll() {
+        let mut app = App::new(Config::default());
+        app.start_turn("q");
+        for i in 0..5000 {
+            app.apply(TurnEvent::Token(format!("line{}\n", i)));
+        }
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(screen(&t).contains("line4999"));
+        assert_eq!(app.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)), Action::None);
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        let before = screen(&t);
+        assert!(!before.contains("line4999"));
+        for i in 0..10 {
+            app.apply(TurnEvent::Token(format!("more{}\n", i)));
+        }
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        assert_eq!(screen(&t), before);
+    }
+}
