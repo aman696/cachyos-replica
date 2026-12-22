@@ -387,11 +387,16 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
             return Ok((dec, msg));
         }
     }
-    stage(tx, "answer", format!("Writing cited answer from {} notes", notes_n), StageState::Running);
+    let pages = harness::load_page_texts(&actual_dir, &gate_val);
+    stage(tx, "answer", format!("Reading {} full pages and {} notes", pages.len(), notes_n), StageState::Running);
     let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
-    let mut answer = harness::synthesize_answer(prompt, &notes, history, &mut chat)?;
-    if notes.is_empty() {
+    let (mut answer, sources) = harness::synthesize_answer(prompt, &dec.query, &notes, &pages, history, &mut chat)?;
+    if notes.is_empty() && pages.is_empty() {
         let _ = tx.send(TurnEvent::Token(answer.clone()));
+    }
+    if !sources.is_empty() {
+        let _ = tx.send(TurnEvent::Token(sources.clone()));
+        answer.push_str(&sources);
     }
     stage(tx, "answer", "Answered", StageState::Done);
     if dec.route == "code" {
