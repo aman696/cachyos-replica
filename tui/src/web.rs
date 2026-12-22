@@ -89,6 +89,15 @@ pub fn url_allowed(url: &str) -> Result<(), String> {
     if host == "localhost" || [".localhost", ".local", ".lan", ".internal", ".home", ".cachy", ".onion", ".arpa"].iter().any(|s| host.ends_with(s)) {
         return Err(format!("{} is a local or onion host (not allowed in chat mode)", host));
     }
+    // curl also reads 127.1, 0x7f.0.0.1 and 0177.0.0.1 as IPv4: a host whose last label is a number must be plain a.b.c.d.
+    let last = host.rsplit('.').next().unwrap_or("");
+    let numeric = last.starts_with("0x") || (!last.is_empty() && last.chars().all(|c| c.is_ascii_digit()));
+    if numeric && host.parse::<IpAddr>().is_err() {
+        return Err(format!("{} is not a plain public address", host));
+    }
+    if host.contains(['{', '}', '*', '\\', '%']) {
+        return Err("malformed host name".into());
+    }
     if let Ok(ip) = host.parse::<IpAddr>() {
         if !ip_public(&ip) {
             return Err(format!("{} is not a public address", host));
@@ -134,9 +143,52 @@ fn decode_entity(e: &str) -> Option<char> {
     }
 }
 
+/// Offset just past the next `</name ...>` at or after `from` (`low` is lowercase HTML).
+fn close_tag_end(low: &str, name: &str, mut from: usize) -> Option<usize> {
+    let pat = format!("</{}", name);
+    while let Some(j) = low[from..].find(&pat) {
+        let after = from + j + pat.len();
+        if low[after..].starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace()) {
+            return low[after..].find('>').map(|k| after + k + 1);
+        }
+        from = after;
+    }
+    None
+}
+
+/// End of the element `name` whose content starts at `from`, counting nested elements of the same name.
+fn element_end(low: &str, name: &str, from: usize) -> Option<usize> {
+    let open = format!("<{}", name);
+    let (mut pos, mut depth) = (from, 1usize);
+    loop {
+        let end = close_tag_end(low, name, pos)?;
+        depth += low[pos..end]
+            .match_indices(&open)
+            .filter(|(i, _)| low[pos + i + open.len()..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace()))
+            .count();
+        depth -= 1;
+        if depth == 0 {
+            return Some(end);
+        }
+        pos = end;
+    }
+}
+
 /// HTML to readable text: drops script/style/nav/etc, keeps block structure as lines. Returns (title, text).
 pub fn html_to_text(html: &str) -> (String, String) {
-    const SKIP: [&str; 10] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "form", "iframe", "select"];
+    let (title, text) = extract_text(html, false);
+    if text.chars().count() < 200 {
+        // Forums (Discourse) keep the readable page in <noscript>.
+        let (_, full) = extract_text(html, true);
+        if full.len() > text.len() {
+            return (title, full);
+        }
+    }
+    (title, text)
+}
+
+fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
+    const SKIP: [&str; 9] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "iframe", "select"];
     const BLOCK: [&str; 24] = [
         "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "section", "article", "header",
         "main", "aside", "blockquote", "pre", "table", "dd",
@@ -144,7 +196,8 @@ pub fn html_to_text(html: &str) -> (String, String) {
     let mut out = String::new();
     let mut title = String::new();
     let mut in_title = false;
-    let mut skip_depth: Vec<String> = Vec::new();
+    let low = html.to_ascii_lowercase(); // same byte offsets as `html`
+    let mut unclosed = 0; // elements without an end tag; bounded so a hostile page cannot make this quadratic
     let mut i = 0;
     let b = html.as_bytes();
     let push_text = |out: &mut String, title: &mut String, in_title: bool, t: &str| {
@@ -168,16 +221,19 @@ pub fn html_to_text(html: &str) -> (String, String) {
             let closing = inner.starts_with('/');
             let name: String = inner.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
             i = end + 1;
-            if let Some(top) = skip_depth.last() {
-                if closing && *top == name {
-                    skip_depth.pop();
-                } else if !closing && SKIP.contains(&name.as_str()) && !inner.ends_with('/') {
-                    skip_depth.push(name);
-                }
+            if !closing && matches!(name.as_str(), "script" | "style") {
+                // Their content is not HTML ("a<b" is no tag): only the real end tag ends them.
+                i = close_tag_end(&low, &name, i).unwrap_or(b.len());
                 continue;
             }
-            if !closing && SKIP.contains(&name.as_str()) && !inner.ends_with('/') {
-                skip_depth.push(name);
+            if !closing && SKIP.contains(&name.as_str()) && !(keep_noscript && name == "noscript") && !inner.ends_with('/') {
+                // Never closed: ignore the tag and keep the text, instead of dropping the rest of the page.
+                if unclosed < 20 {
+                    match element_end(&low, &name, i) {
+                        Some(e) => i = e,
+                        None => unclosed += 1,
+                    }
+                }
                 continue;
             }
             if name == "title" {
@@ -190,26 +246,24 @@ pub fn html_to_text(html: &str) -> (String, String) {
             continue;
         }
         let next = html[i..].find('<').map(|j| i + j).unwrap_or(b.len());
-        if skip_depth.is_empty() {
-            let raw = &html[i..next];
-            let mut t = String::with_capacity(raw.len());
-            let mut k = 0;
-            while k < raw.len() {
-                let c = raw[k..].chars().next().unwrap();
-                if c == '&' {
-                    if let Some(semi) = raw[k + 1..].find(';').filter(|&j| j <= 10) {
-                        if let Some(d) = decode_entity(&raw[k + 1..k + 1 + semi]) {
-                            t.push(d);
-                            k += semi + 2;
-                            continue;
-                        }
+        let raw = &html[i..next];
+        let mut t = String::with_capacity(raw.len());
+        let mut k = 0;
+        while k < raw.len() {
+            let c = raw[k..].chars().next().unwrap();
+            if c == '&' {
+                if let Some(semi) = raw[k + 1..].find(';').filter(|&j| j <= 10) {
+                    if let Some(d) = decode_entity(&raw[k + 1..k + 1 + semi]) {
+                        t.push(d);
+                        k += semi + 2;
+                        continue;
                     }
                 }
-                t.push(c);
-                k += c.len_utf8();
             }
-            push_text(&mut out, &mut title, in_title, &t);
+            t.push(c);
+            k += c.len_utf8();
         }
+        push_text(&mut out, &mut title, in_title, &t);
         i = next;
     }
     let lines: Vec<String> = out
@@ -312,7 +366,7 @@ fn socks_up(socks: &str) -> bool {
 fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, String, String, u32), String> {
     const META: &str = "\n\u{1}KESTREL\u{1}";
     let mut child = Command::new("curl")
-        .args(["-sS", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &PAGE_CAP.to_string(), "--compressed"])
+        .args(["-sS", "--globoff", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &PAGE_CAP.to_string(), "--compressed"])
         .args(["--socks5-hostname", socks, "-A", UA])
         .args(["-H", "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8", "-H", "Accept-Language: en-US,en;q=0.7"])
         .args(["-w", &format!("{}%{{content_type}}\t%{{redirect_url}}\t%{{http_code}}", META), "--", url])
@@ -542,6 +596,29 @@ mod tests {
     }
 
     #[test]
+    fn html_text_keeps_page_after_script_and_unclosed_tags() {
+        for h in [
+            "<p>before</p><script>if (a<b) { x(); }</script><p>AFTER</p>",
+            "<p>before</p><SCRIPT>s = '<nav>'; </scripts> 1<2</Script ><p>AFTER</p>",
+            "<p>before</p><nav><a>x</a><p>AFTER</p>",
+        ] {
+            let (_, x) = html_to_text(h);
+            assert!(x.contains("before") && x.contains("AFTER") && !x.contains("x()"), "{} => {}", h, x);
+        }
+        let post = "The November release brings a new kernel. ".repeat(8);
+        assert!(html_to_text(&format!("<body><script>x</script><noscript><p>{}</p></noscript></body>", post)).1.contains("November release"));
+        assert!(!html_to_text(&format!("<body><p>{}</p><noscript>enable js</noscript></body>", post)).1.contains("enable js"));
+        // ASP.NET sites (rbi.org.in) wrap the whole page in one form
+        assert!(html_to_text("<form id=f><p>repo rate</p></form>").1.contains("repo rate"));
+        let (_, x) = html_to_text("<nav>m1<nav>m2</nav>m3<script>'</nav>'</script></nav><p>AFTER</p>");
+        assert!(x.contains("AFTER") && !x.contains("m1") && !x.contains("m2") && !x.contains("m3"), "{}", x);
+        // many unclosed tags stay fast
+        let t = Instant::now();
+        let (_, x) = html_to_text(&format!("{}<p>AFTER</p>", "<nav>".repeat(400_000)));
+        assert!(x.contains("AFTER") && t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn html_text_is_sanitized() {
         let (_, x) = html_to_text("<p>a\u{1b}]0;pwn\u{7}b</p>");
         assert!(!x.contains('\u{1b}'), "{:?}", x);
@@ -555,6 +632,7 @@ mod tests {
             "file:///etc/passwd", "ftp://x.org", "http://localhost/", "http://127.0.0.1:8095/v1", "http://[::1]/", "http://10.0.0.5/",
             "http://192.168.1.1/", "http://169.254.169.254/latest", "http://router.lan/", "http://x.onion/", "http://searxng.cachy/",
             "http://user@evil.com@127.0.0.1/", "http://intranet/", "http://100.64.0.1/", "http://[::ffff:127.0.0.1]/",
+            "http://127.1:8890/", "http://0x7f.0.0.1/", "http://0177.0.0.1/", "http://1.2.3.0x4/", "https://{example.com,127.0.0.1}/",
         ] {
             assert!(url_allowed(bad).is_err(), "{} should be refused", bad);
         }

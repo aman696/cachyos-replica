@@ -29,8 +29,6 @@ fi
 run cachy-unit-cpu4       m5                      $fixture test_unit.py
 run cachy-1.0.0-unit-cpu4 releases/cachy-1.0.0/m5 $fixture test_unit.py
 run net-unit          net                    python3 -I -B test_net.py
-run jsfetch-unit      net                    python3 -I -B test_jsfetch.py
-run repair-unit       m5                     python3 -I -B test_repair.py
 if command -v cargo >/dev/null && [ -f "$root/tui/Cargo.toml" ]; then
   if (cd "$root/tui" && cargo test --offline) >"$tmp/kestrel-tui.log" 2>&1; then
     printf 'PASS  %-24s %s\n' "kestrel-tui" "$(grep -cE '\.\.\. ok$' "$tmp/kestrel-tui.log") checks"

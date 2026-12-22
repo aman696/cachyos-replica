@@ -24,7 +24,7 @@ def check(label, cond, detail=''):
 
 def port_free(p):
     import socket
-    s = socket.socket()
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)      # closed connections of a stopped engine do not count
     try: s.bind(('127.0.0.1', p)); return True
     except OSError: return False
     finally: s.close()

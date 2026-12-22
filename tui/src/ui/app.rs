@@ -232,6 +232,10 @@ impl App {
                 self.meta("Cleared transcript and memory.");
             }
             "mode" => {
+                if arg == "chat" && self.cfg.abliterated {
+                    self.push(Block::Error("Chat mode is for normal Qwen only: the abliterated model never gets access to the laptop.".into()));
+                    return;
+                }
                 if arg == "chat" {
                     self.cfg.chat = true;
                     self.cfg.force_net = None;
@@ -267,12 +271,11 @@ impl App {
             },
             "status" => {
                 let s = format!(
-                    "model={} | mode={} | profile={} | minicheck={} | js-fallback={} | turns={} | MemAvailable={} MiB",
+                    "model={} | mode={} | profile={} | minicheck={} | turns={} | MemAvailable={} MiB",
                     self.model_label(),
                     self.mode_label(),
                     self.cfg.profile.as_deref().unwrap_or("auto"),
                     if self.cfg.use_minicheck { "on" } else { "off" },
-                    if self.cfg.js_fallback { "on" } else { "off" },
                     self.history.len(),
                     mem_available_mib()
                 );
@@ -536,6 +539,9 @@ mod tests {
         assert!(!a.cfg.chat);
         a.run_slash("mode", "chat");
         assert!(a.cfg.chat && a.cfg.force_net.is_none());
+        let mut a = App::new(Config { abliterated: true, ..Default::default() });
+        a.run_slash("mode", "chat");
+        assert!(!a.cfg.chat && matches!(a.blocks.last(), Some(Block::Error(_))));
     }
 
     #[test]

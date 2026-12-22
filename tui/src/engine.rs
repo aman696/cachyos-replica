@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::sync::atomic::AtomicBool;
@@ -380,24 +381,92 @@ pub fn verify_port(port: u16) -> Result<(), String> {
     }
 }
 
+fn mentions_abliterated(cmds: &[Vec<String>]) -> bool {
+    cmds.iter().flatten().any(|a| a.to_ascii_lowercase().contains("abliterated"))
+}
+
+/// The model on `port` must be the kind that was asked for: normal Qwen gets full laptop access in chat mode, so an
+/// abliterated model that happens to be running must not take its place (and the reverse). Strata's command lines
+/// name the model files.
+pub fn check_model(port: u16, want_abliterated: bool) -> Result<(), String> {
+    let pid = find_listener_pid(port).ok_or("the model server is gone")?;
+    let cmds: Vec<Vec<String>> = process_tree(pid).into_iter().filter_map(|p| read_cmdline(p).ok()).collect();
+    model_matches(mentions_abliterated(&cmds), want_abliterated)
+}
+
+fn model_matches(running_abliterated: bool, want_abliterated: bool) -> Result<(), String> {
+    match (running_abliterated, want_abliterated) {
+        (true, false) => Err("the abliterated model is running, but normal Qwen was asked for; use --abliterated to work with it".into()),
+        (false, true) => Err("normal Qwen is running, but the abliterated model was asked for".into()),
+        _ => Ok(()),
+    }
+}
+
+/// SIGTERM the launcher we started and wait: it stops the server and engine itself (up to ~15 s).
+fn stop_child(child: &mut std::process::Child) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe { kill(child.id() as i32, 15) };
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Wait until `ready`. On failure (time out, stop request, launcher exit) the launcher is stopped, never left behind.
+fn wait_started(mut child: std::process::Child, wait_s: u64, stop: &AtomicBool, ready: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(wait_s);
+    let mut next_check = Instant::now();
+    loop {
+        if Instant::now() >= next_check {
+            if ready() {
+                // Reap the launcher in the background when it ends; it keeps running for now.
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            next_check = Instant::now() + Duration::from_millis(1500);
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("run-qwen4.sh ended early ({}); is another Strata run active?", st));
+        }
+        let why = if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            "stopped while Qwen was starting".to_string()
+        } else if Instant::now() >= deadline {
+            format!("timed out waiting {}s for offline Qwen; stopped it again", wait_s)
+        } else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        stop_child(&mut child);
+        return Err(why);
+    }
+}
+
 pub fn ensure_qwen_offline(
     port: u16,
     abliterated: bool,
     restart: bool,
     wait_s: u64,
+    stop: &AtomicBool,
     status: &mut dyn FnMut(&str),
 ) -> Result<bool, String> {
-    match verify_port(port) {
+    match verify_port(port).and_then(|()| check_model(port, abliterated)) {
         Ok(()) => return Ok(false),
         Err(why) => {
             if !why.contains("nothing (owned by this user) listens") {
                 if !restart {
                     return Err(format!(
-                        "engine gate refused running server ({}); pass --restart to restart it offline",
+                        "running server refused ({}); add --restart to switch",
                         why
                     ));
                 }
-                status("Stopping non-offline Qwen server to restart without --web MCP...");
+                status("Stopping the running Qwen server...");
                 let _ = Command::new("bash")
                     .args(["run-qwen4.sh", "--stop"])
                     .current_dir(QWEN_DIR)
@@ -424,7 +493,9 @@ pub fn ensure_qwen_offline(
     cmd.args(["run-qwen4.sh", "--ctx", "131072"])
         .current_dir(QWEN_DIR)
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
+        .process_group(0);
     if abliterated {
         cmd.args(["--runcfg", ABLITERATED_CFG]);
     }
@@ -433,25 +504,12 @@ pub fn ensure_qwen_offline(
     } else {
         "Starting Qwen offline..."
     });
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch run-qwen4.sh: {}", e))?;
-    // Reap child in background thread to prevent zombies while leaving server alive.
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
-    let deadline = Instant::now() + Duration::from_secs(wait_s);
-    while Instant::now() < deadline {
-        if verify_port(port).is_ok() {
-            status("Qwen ready (offline, verified by engine gate).");
-            return Ok(true);
-        }
-        thread::sleep(Duration::from_millis(1500));
-    }
-    Err(format!(
-        "timed out waiting {}s for offline Qwen on 127.0.0.1:{}",
-        wait_s, port
-    ))
+    wait_started(child, wait_s, stop, &mut || verify_port(port).is_ok())?;
+    status("Qwen ready (offline, verified by engine gate).");
+    Ok(true)
 }
 
 pub fn stop_qwen() {
@@ -1004,6 +1062,54 @@ pub(crate) mod testutil {
             }
         });
         port
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    fn launcher(script: &str) -> std::process::Child {
+        Command::new("bash").args(["-c", script]).process_group(0).spawn().unwrap()
+    }
+    fn alive(pid: u32) -> bool {
+        Path::new(&format!("/proc/{}", pid)).exists()
+    }
+
+    #[test]
+    fn failed_start_stops_the_launcher() {
+        let no = AtomicBool::new(false);
+        let c = launcher("sleep 60 & trap 'kill $!; exit 0' TERM; wait");
+        let pid = c.id();
+        assert!(wait_started(c, 1, &no, &mut || false).unwrap_err().contains("timed out"));
+        assert!(!alive(pid));
+        let c = launcher("exec sleep 60");
+        let pid = c.id();
+        let t = Instant::now();
+        assert!(wait_started(c, 60, &AtomicBool::new(true), &mut || false).unwrap_err().contains("stopped"));
+        assert!(!alive(pid) && t.elapsed() < Duration::from_secs(5));
+        let t = Instant::now();
+        assert!(wait_started(launcher("exit 1"), 60, &no, &mut || false).unwrap_err().contains("ended early"));
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn good_start_keeps_the_launcher() {
+        let c = launcher("exec sleep 60");
+        let pid = c.id();
+        wait_started(c, 5, &AtomicBool::new(false), &mut || true).unwrap();
+        assert!(alive(pid));
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+
+    #[test]
+    fn wrong_model_is_refused() {
+        let v = |s: &str| vec![s.split(' ').map(str::to_string).collect::<Vec<_>>()];
+        assert!(mentions_abliterated(&v("strata --native /m/UD-IQ3_XXS-Abliterated/x.gguf")));
+        assert!(!mentions_abliterated(&v("strata --native /m/UD-IQ3_XXS/x.gguf")));
+        assert!(model_matches(true, false).unwrap_err().contains("abliterated model is running"));
+        assert!(model_matches(false, true).unwrap_err().contains("normal Qwen is running"));
+        assert!(model_matches(true, true).is_ok() && model_matches(false, false).is_ok());
     }
 }
 

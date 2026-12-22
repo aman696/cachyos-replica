@@ -149,4 +149,27 @@ with tempfile.TemporaryDirectory() as td:
     ls.close(); hr2.stop_flag = True; hr2.close()
     cs.close(); hr.stop_flag = True; hr.close()
 msrv.shutdown()
+# a client that goes away (or stops reading) with a full queue must not block the reader for every other request
+def _mux_port():
+    a, b = socket.socketpair()
+    q = RG.Port.__new__(RG.Port)
+    q.fd = a.fileno(); q.buf = bytearray(); q.wlock = threading.Lock(); q.qlock = threading.Lock()
+    q.pending = {}; q.next_id = 0; q.dead = False; q._socks = (a, b)
+    threading.Thread(target=q._reader, daemon=True).start()
+    return q, b
+def _second_request_works(leave):
+    q, b = _mux_port()
+    r1, q1 = q.request(b'{}')
+    threading.Thread(target=lambda: [b.sendall(f'CHUNK {r1} 1\nx'.encode()) for _ in range(400)], daemon=True).start()
+    end = time.monotonic() + 5
+    while not q1.full() and time.monotonic() < end: time.sleep(0.01)
+    time.sleep(0.1)                                      # the reader is now waiting for room in q1
+    if leave: q.done(r1)
+    r2, q2 = q.request(b'{}'); b.sendall(f'RSP {r2} 200 text/plain\nEND {r2}\n'.encode())
+    try: return q2.get(timeout=5)[0] == 'RSP'
+    except Exception: return False
+RG.STALL_TIMEOUT = 1
+for name, leave in (('client that left', True), ('client that stopped reading', False)):
+    good = _second_request_works(leave)
+    ok_all &= good; print(('PASS ' if good else 'FAIL ') + f'mux: {name} does not block other requests')
 print('RELAY UNIT:', 'PASS' if ok_all else 'FAIL'); sys.exit(0 if ok_all else 1)

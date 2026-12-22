@@ -6,7 +6,7 @@ MODE=${1:-internet}
 case $MODE in internet|tor) ;; *) echo 'mode must be internet or tor'; exit 2 ;; esac
 cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
 export CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest
-C="nice -n 10 bin/cachy-dev"
+C="nice -n 10 bin/cachy"
 mkdir -p $CACHY_HOME
 m=$(mktemp --suffix .toml)
 printf 'name = "nettest"\nbase = "base-20261216-node"\ncpus = 2\nmemory = "2048M"\nstorage = "1G"\nnetwork = "%s"\n' "$MODE" > $m

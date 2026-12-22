@@ -4,7 +4,7 @@
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 pub const BASH_TIMEOUT: Duration = Duration::from_secs(120);
 const OUT_CAP: usize = 30_000;
 const READ_LINES: usize = 2000;
+const LINE_CAP: usize = 4000;
+/// After the shown part, count at most this many more bytes to report the number of lines.
+const COUNT_CAP: usize = 64 * 1024 * 1024;
 
 pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
@@ -194,29 +197,73 @@ impl Agent {
     }
 }
 
+/// Numbered lines of a text file. Reads in small pieces: a huge file or a huge single line never fills memory
+/// or the model's context.
 fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    if p.is_dir() {
+    let err = |e: std::io::Error| format!("{}: {}", p.display(), e);
+    let meta = std::fs::metadata(p).map_err(err)?;
+    if meta.is_dir() {
         return Err(format!("{} is a folder; use bash ls", p.display()));
     }
-    let raw = std::fs::read(p).map_err(|e| format!("{}: {}", p.display(), e))?;
-    let text = String::from_utf8_lossy(&raw);
-    let from = offset.unwrap_or(1).max(1) as usize;
-    let n = limit.map(|l| l as usize).unwrap_or(READ_LINES).min(READ_LINES);
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", p.display()));
+    }
+    let mut r = BufReader::with_capacity(64 * 1024, std::fs::File::open(p).map_err(err)?);
+    let from = offset.unwrap_or(1).max(1);
+    let n = limit.unwrap_or(READ_LINES as u64).min(READ_LINES as u64);
     let mut out = String::new();
-    let mut shown = 0;
-    for (i, line) in text.lines().enumerate().skip(from - 1).take(n) {
-        if out.len() > OUT_CAP {
-            out.push_str("[... cut; use offset/limit ...]\n");
+    let mut line: Vec<u8> = Vec::new(); // at most LINE_CAP bytes of the current line
+    let (mut no, mut len, mut shown, mut scanned) = (1u64, 0usize, 0u64, 0usize);
+    let (mut full, mut counted_all) = (false, true);
+    loop {
+        let buf = r.fill_buf().map_err(err)?;
+        let eof = buf.is_empty();
+        if eof && len == 0 {
             break;
         }
-        out.push_str(&format!("{}\t{}\n", i + 1, line));
-        shown += 1;
+        let nl = buf.iter().position(|&b| b == b'\n');
+        let part = &buf[..nl.unwrap_or(buf.len())];
+        let wanted = no >= from && shown < n && !full;
+        if wanted {
+            line.extend_from_slice(&part[..part.len().min(LINE_CAP - line.len())]);
+        }
+        len += part.len();
+        let used = part.len() + nl.is_some() as usize;
+        r.consume(used);
+        if nl.is_some() || eof {
+            if wanted {
+                let cut = if len > line.len() { format!(" [... line cut, {} bytes in total ...]", len) } else { String::new() };
+                out.push_str(&format!("{}\t{}{}\n", no, String::from_utf8_lossy(&line).trim_end_matches('\r'), cut));
+                shown += 1;
+                if out.len() > OUT_CAP {
+                    out.push_str("[... cut; use offset/limit ...]\n");
+                    full = true;
+                }
+            }
+            line.clear();
+            len = 0;
+            no += 1;
+            if eof {
+                break;
+            }
+        } else {
+            len = len.max(1); // inside a line
+        }
+        if full || shown >= n {
+            scanned += used;
+            if scanned > COUNT_CAP {
+                counted_all = false;
+                break;
+            }
+        }
     }
-    let total = text.lines().count();
+    let total = no - 1;
     if shown == 0 {
         return Ok(format!("(no lines; file has {} lines)", total));
     }
-    if from - 1 + shown < total {
+    if !counted_all {
+        out.push_str(&format!("[file has more than {} lines]\n", total));
+    } else if from - 1 + shown < total {
         out.push_str(&format!("[file has {} lines]\n", total));
     }
     Ok(sanitize::clean(&out))
@@ -327,6 +374,25 @@ mod tests {
         let (label, _) = a.run(&call("edit", r#"{"path":"sub/a.txt","old":"two","new":"2"}"#), &no);
         assert_eq!(label, "✎ edit sub/a.txt");
         assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "one\n2\nthree\n");
+    }
+
+    #[test]
+    fn read_is_bounded() {
+        let d = tmpdir("bounded");
+        let p = d.join("one-line.json");
+        std::fs::write(&p, "x".repeat(5_000_000)).unwrap();
+        let out = read_file(&p, None, None).unwrap();
+        assert!(out.len() < 5000 && out.contains("5000000 bytes in total"), "{}", out.len());
+        std::fs::write(&p, "abc def\n".repeat(50_000)).unwrap();
+        let out = read_file(&p, None, None).unwrap();
+        assert!(out.len() < OUT_CAP + 200 && out.contains("[file has 50000 lines]"), "{}", out.len());
+        let out = read_file(&p, Some(49_999), None).unwrap();
+        assert_eq!(out, "49999\tabc def\n50000\tabc def\n");
+        std::fs::write(&p, "a\r\n\nlast").unwrap();
+        assert_eq!(read_file(&p, None, None).unwrap(), "1\ta\n2\t\n3\tlast\n");
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(read_file(&p, None, None).unwrap(), "(no lines; file has 0 lines)");
+        assert!(read_file(Path::new("/dev/zero"), None, None).unwrap_err().contains("not a regular file"));
     }
 
     #[test]

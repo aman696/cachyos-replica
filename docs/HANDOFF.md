@@ -44,7 +44,7 @@ host gate that checks everything it brings back, and a builder VM with no networ
 - Storage: big files on `/mnt/shared` (NTFS) **only in uncompressed folders** (`/mnt/shared/AI/vm` is fine);
   integrity records (hashes, trust) stay on the Linux disk. If `/mnt/shared` is missing, fail, never fall back to
   `/home`. 30 GiB cap for layers; never garbage-collect layers used by sessions.
-- `releases/cachy-1.0.0` is frozen. Never edit a release; keep `bin/cachy` (M5) working.
+- `releases/cachy-1.0.0` is frozen. Never edit a release; keep `bin/cachy` (`m5/cachy.py`) working.
 - Never commit `runs/` (real conversations), VM images, credentials, trust JSON or caches.
 - Keep `~/.local/share/baloo`. Deferred by Aman: GPU passthrough, cloud credentials, the 119K relay benchmark.
 - Content limits for search: the child-abuse stop-list is fixed and not configurable; no help with weapons, attack
@@ -88,7 +88,7 @@ tools/agent/MCP/media/static-file flags); the default stays Strata `--offline`.
 
 ```
 host (Linux)                                         guest (KVM, direct kernel boot, no NIC)
- bin/cachy-dev ─ m5/cachy.py ─ qemu ───────────────▶ read-only verified base image + tmpfs overlay
+ bin/cachy ─ m5/cachy.py ─ qemu ───────────────▶ read-only verified base image + tmpfs overlay
    import  ─ staged files, copied in at next boot     /workspace (persistent per session)
    export  ─ framed serial channel (strict, capped) ◀─ out/ files
    relay   ─ virtio-serial ─▶ 127.0.0.1:8095 Qwen     (allowlisted API calls only; MCP/admin refused)
@@ -107,10 +107,10 @@ host (Linux)                                         guest (KVM, direct kernel b
 
 | Area | State |
 |---|---|
-| M2–M5 | Done; **cachy 1.0.0 frozen** (`releases/cachy-1.0.0`, `bin/cachy`) |
+| M2–M5 | Done; **cachy 1.0.0 frozen** (`releases/cachy-1.0.0`) |
 | M6.1–M6.3 | Done (inventory, discovery tracer, reduced images: 13/13 pass) |
 | M6.4 config policy + secret scanner | Done (`m6/policy.py`) |
-| M6.5 content-addressed layers → release 1.1.0 | Done (`m6/layers.py`, `layers =`, `cachy-dev gc-layers`); guest `layer-N` mount not yet tried in a live VM |
+| M6.5 content-addressed layers → release 1.1.0 | Done (`m6/layers.py`, `layers =`, `cachy gc-layers`); guest `layer-N` mount not yet tried in a live VM |
 | Audit 2026-12-20 | Four rounds, 11 findings fixed; KVM regression 11/11 on AC |
 | NET (WARP) + Tor mode | Done, live-tested |
 | Deep search S1–S6 | Done; S6 40/40 runs (plain 6.6 notes/run, short 9.6, 72 onion notes, 0 refused) |
@@ -122,17 +122,17 @@ and cloud agents (only Pi with local Qwen runs in the guests).
 
 ## 8. How to run things
 
-`cachy-help` prints the cheat sheet (sections: vm, qwen, net, search, test, files). `~/cachyos-replica/bin` is on
-fish's PATH.
+Daily use is `kestrel` (normal Qwen on the laptop) and `kestrel --abliterated` (search in the VM). The commands below
+are for work by hand. `~/cachyos-replica/bin` is on fish's PATH.
 
 ```
-cachy-dev create FILE.toml | start NAME [--attach] | exec --timeout N NAME -- 'CMD' | stop | destroy NAME --yes | list
-cachy-dev import NAME DIR --to /workspace/import      # staged; copied into the guest at the NEXT start
-cachy-dev export NAME out/file … --out DIR
+cachy create FILE.toml | start NAME [--attach] | exec --timeout N NAME -- 'CMD' | stop | destroy NAME --yes | list
+cachy import NAME DIR --to /workspace/import      # staged; copied into the guest at the NEXT start
+cachy export NAME out/file … --out DIR
 cachy-research searxng start|stop|status
 cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off]
 cachy-research show NAME ; cachy-research approve NAME ; cachy-research build NAME ; cachy-research prune --days 30
-cachy-dev gc-layers [--budget 30G] [--yes]                                          # free layer space (dry run by default)
+cachy gc-layers [--budget 30G] [--yes]                                          # free layer space (dry run by default)
 python3 search/bench_s6.py OUT --limit=N --profiles=plain,short --driver=script    # evaluation (resumable)
 python3 search/eval/score.py OUT                                                    # answer-key coverage
 make test                                                                           # all host suites
@@ -141,7 +141,7 @@ make test-kvm                                                                   
 ```
 
 Test VMs for ad-hoc probes: `CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest`, base `base-20261216-node`, small
-manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check `cachy-dev list` is empty.
+manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check `cachy list` is empty.
 
 ## 9. Decisions and the reasons behind them
 
@@ -168,7 +168,7 @@ manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check 
 
 - **zsh does not split unquoted variables.** `P="-a -b"; cmd $P` passes ONE argument. Use bash (`bash -c '…'`) or
   arrays. This sent pip downloads to the wrong folder once.
-- `cachy-dev import` into a running VM is only staged for the next boot. To send a script to a running VM, base64 it
+- `cachy import` into a running VM is only staged for the next boot. To send a script to a running VM, base64 it
   inside the `exec` command.
 - `git checkout main` fails while `search/` holds the submodule's files from another branch; and a branch can't be
   checked out in two worktrees. Fast-forward with `git branch -f` or remove the worktree first.

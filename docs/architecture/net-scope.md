@@ -26,6 +26,6 @@ guest (no NIC)                          host                                    
 - 502: upstream failed (WARP down, DNS error, connect error).
 - 504: the host did not answer in 40 s.
 
-**Logs:** `$XDG_RUNTIME_DIR/cachy/<session>/net.log`. `cachy-dev status NAME` shows the connection count, bytes and refusals.
+**Logs:** `$XDG_RUNTIME_DIR/cachy/<session>/net.log`. `cachy status NAME` shows the connection count, bytes and refusals.
 
 Decision record: [ADR 0011](../decisions/0011-network-scope.md).

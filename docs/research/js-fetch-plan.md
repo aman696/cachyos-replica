@@ -1,5 +1,7 @@
 # Plan: Host-Orchestrated Sibling `js-fetch` VM
 
+> **Removed 2026-12-22:** the code for this plan was deleted; none of 144 saved searches used it. Kept as a record.
+
 **Date:** 2026-12-19  
 **Status:** Design plan (not yet built; requires Aman's approval before downloading the browser binary).  
 **Related:** [deepscout/docs/headless-browser-security.md](../../../deepscout/docs/headless-browser-security.md), [ADR 0011](../decisions/0011-network-scope.md), [ADR 0012](../decisions/0012-tor-network-mode.md).

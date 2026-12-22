@@ -1,12 +1,13 @@
 """Guest end of the inference relay: HTTP on 127.0.0.1:8095 -> multiplexed framed messages on virtio-serial port 'relay0'.
 The guest has no network interface; this port is its only path to a model, and the host decides what passes.
 Uses request-ID multiplexing (REQ <id> <len> -> RSP/CHUNK/END <id>) so parallel calls do not block behind PORT.lock."""
-import http.server, json, os, queue, sys, threading
+import http.server, json, os, queue, sys, threading, time
 from pathlib import Path
 
 MAX_REQ = 2 * 2**20
 MAX_CHUNK = 256 * 2**10
 QUEUE_TIMEOUT = 900
+STALL_TIMEOUT = 30              # drop a request whose client took nothing for this long
 
 def find_port():
     for p in Path('/sys/class/virtio-ports').glob('*/name'):
@@ -56,18 +57,18 @@ class Port:
                     try: rid, status, ctype = int(parts[1]), int(parts[2]), parts[3]
                     except ValueError: continue
                     q = self._get(rid)
-                    if q is not None: q.put(('RSP', status, ctype))
+                    if q is not None: self._put(rid, q, ('RSP', status, ctype))
                 elif kind == 'CHUNK' and len(parts) == 3:
                     try: rid, n = int(parts[1]), int(parts[2])
                     except ValueError: continue
                     data = self._exact(n)
                     q = self._get(rid)
-                    if q is not None: q.put(('CHUNK', data))
+                    if q is not None: self._put(rid, q, ('CHUNK', data))
                 elif kind == 'END' and len(parts) == 2:
                     try: rid = int(parts[1])
                     except ValueError: continue
                     q = self._get(rid)
-                    if q is not None: q.put(('END',))
+                    if q is not None: self._put(rid, q, ('END',))
         except Exception as e:
             with self.qlock:
                 self.dead = True
@@ -76,6 +77,21 @@ class Port:
             for q in qs:
                 try: q.put_nowait(('ERR', str(e)))
                 except queue.Full: pass
+    def _put(self, rid, q, item):
+        """Queue one event. The single reader serves all requests, so it never waits forever for one client: it gives up
+        when that request is finished, and drops it when the client took nothing for STALL_TIMEOUT."""
+        end = time.monotonic() + STALL_TIMEOUT
+        while True:
+            try: q.put(item, timeout=0.2); return
+            except queue.Full: pass
+            if self._get(rid) is not q: return
+            if time.monotonic() > end:
+                self.done(rid)
+                try: q.get_nowait()                          # make room, so the handler learns the reply was cut
+                except queue.Empty: pass
+                try: q.put_nowait(('ERR', 'client too slow'))
+                except queue.Full: pass
+                return
     def _get(self, rid):
         with self.qlock:
             return self.pending.get(rid)

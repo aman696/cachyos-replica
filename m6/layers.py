@@ -1,5 +1,5 @@
 """M6.5: Content-addressed layers, incremental generation, invalidation, and LRU garbage collection."""
-import hashlib, json, os, re, time
+import contextlib, fcntl, hashlib, json, os, re, time
 from pathlib import Path
 
 BUILDER_VERSION = 'm6.5-v1'
@@ -63,31 +63,40 @@ class LayerStore:
             return {}
         return json.loads(self.trust_path.read_text())
 
-    def save_trust(self, data):
-        import fcntl
+    @contextlib.contextmanager
+    def _locked(self):
+        """Hold the trust-file lock for a whole load-change-write, so concurrent VM boots, builds and GC never lose a
+        record. Not re-entrant: inside it, write with _write_trust(), not save_trust()."""
         self.trust_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_p = self.trust_path.with_name(self.trust_path.name + '.lock')
-        tmp = self.trust_path.with_name(self.trust_path.name + f'.tmp{os.getpid()}')
-        with open(lock_p, 'a+') as lf:
+        with open(self.trust_path.with_name(self.trust_path.name + '.lock'), 'a+') as lf:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            with open(tmp, 'w') as f:
-                f.write(json.dumps(data, indent=1, sort_keys=True) + '\n')
-                f.flush(); os.fsync(f.fileno())
-            os.replace(tmp, self.trust_path)
+            yield
+
+    def _write_trust(self, data):
+        tmp = self.trust_path.with_name(self.trust_path.name + f'.tmp{os.getpid()}')
+        with open(tmp, 'w') as f:
+            f.write(json.dumps(data, indent=1, sort_keys=True) + '\n')
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, self.trust_path)
+
+    def save_trust(self, data):
+        with self._locked():
+            self._write_trust(data)
 
     def touch(self, refs):
         """Update last_used timestamps for layers attached at VM boot (true LRU for gc-layers)."""
         if not refs:
             return
         now = time.time()
-        trust = self.load_trust()
-        changed = False
-        for r in refs:
-            if r in trust:
-                trust[r]['last_used'] = now
-                changed = True
-        if changed:
-            self.save_trust(trust)
+        with self._locked():
+            trust = self.load_trust()
+            changed = False
+            for r in refs:
+                if r in trust:
+                    trust[r]['last_used'] = now
+                    changed = True
+            if changed:
+                self._write_trust(trust)
 
     def plan(self, groups, mtree_by_layer=None, builder_version=BUILDER_VERSION):
         """Given {layer_name: {pkg: ver-rel}}, return reuse/build plan without rebuilding unchanged layers."""
@@ -115,8 +124,7 @@ class LayerStore:
             for c in iter(lambda: f.read(1 << 20), b''):
                 h.update(c)
         ref = f'{name}@{key}'
-        trust = self.load_trust()
-        trust[ref] = {
+        rec = {
             'name': name,
             'key': key,
             'key_sha256': key_sha256,
@@ -126,7 +134,10 @@ class LayerStore:
             'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             'last_used': time.time(),
         }
-        self.save_trust(trust)
+        with self._locked():
+            trust = self.load_trust()
+            trust[ref] = rec
+            self._write_trust(trust)
         return ref
 
     def manifest_refs(self, planned):
@@ -139,6 +150,10 @@ class LayerStore:
         list means nothing is in use); None is refused so a caller cannot forget to say what is in use."""
         if referenced_refs is None:
             raise ValueError('gc: referenced_refs is required (pass [] if no session uses any layer)')
+        with self._locked():
+            return self._gc_locked(referenced_refs, budget_bytes, dry_run)
+
+    def _gc_locked(self, referenced_refs, budget_bytes, dry_run):
         trust = self.load_trust()
         pinned = set(referenced_refs)
         by_key = {}
@@ -163,5 +178,5 @@ class LayerStore:
                 for r in by_key[key]:
                     trust.pop(r, None)
         if removed and not dry_run:
-            self.save_trust(trust)
+            self._write_trust(trust)
         return {'removed': removed, 'remaining_bytes': total}

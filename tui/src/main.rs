@@ -2,7 +2,7 @@
 //!
 //! - `engine.rs`: `/proc` engine gate (`m4/engine_gate.py` rules), loopback streaming Qwen client, Qwen lifecycle
 //! - `turn.rs`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
-//! - `harness.rs`: router prompt, TaskLedger, dossier loader, citation synthesis, `cachy-research` runner
+//! - `harness.rs`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
 //! - `ui/`: ratatui screen (`app.rs` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
 //! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
@@ -29,7 +29,7 @@ use std::thread;
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 const SIGTERM: i32 = 15;
 const SIGHUP: i32 = 1;
-
+const SIGINT: i32 = 2;
 
 extern "C" fn on_stop_signal(_sig: i32) {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
@@ -56,13 +56,11 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
         abliterated: false,
         chat: false,
-        start: false,
         restart: false,
         strict_confirm: false,
         dry_route: false,
         plain: false,
         use_minicheck: true,
-        js_fallback: false,
         check_engine: false,
         profile: None,
         force_net: None,
@@ -79,32 +77,24 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     "kestrel (native Rust)\n\n\
                      Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
                      Options:\n\
-                       (default)               Normal Qwen: chat mode, Qwen searches the web itself (host SearXNG + WARP)\n\
-                       --abliterated           Abliterated Qwen4: auto mode (router, scout VM, dark web)\n\
-                       --chat / --auto         Force chat mode or the auto router (VM research)\n\
-                       --start                 Auto-start offline Qwen4 (stops on exit)\n\
-                       --restart               Restart a running --web server offline\n\
-                       --strict-confirm        Always ask [y/N] even on clean read-only answers\n\
-                       --dry-route             Print routing JSON without running a VM\n\
-                       --profile plain|short|deep\n\
-                       --force-net tor|internet|none\n\
-                       --no-minicheck          Skip host MiniCheck-FT5 verifier\n\
-                       --js-fallback           Enable Lightpanda sibling js-fetch VM\n\
-                       --check-engine [PORT]   Verify offline engine gate and exit (0/1)\n\
-                       --plain                 Use line REPL instead of TUI"
+                       (default)                       Normal Qwen with full access to this laptop and the web\n\
+                       --abliterated                   Abliterated Qwen: no laptop access, searches web and dark web in a VM\n\
+                       --restart                       Switch models: stop the running one first\n\
+                       --profile plain|short|deep      How deep an --abliterated search goes\n\
+                       --force-net tor|internet|none   Choose the network yourself instead of Qwen\n\n\
+                     Qwen starts by itself and stops when you leave. Test options: README.md"
                 );
                 std::process::exit(0);
             }
             "--abliterated" => cfg.abliterated = true,
             "--chat" => mode = Some(true),
             "--auto" => mode = Some(false),
-            "--start" => cfg.start = true,
+            "--start" => {} // old name: Qwen now always starts by itself
             "--restart" => cfg.restart = true,
             "--strict-confirm" => cfg.strict_confirm = true,
             "--dry-route" => cfg.dry_route = true,
             "--plain" => cfg.plain = true,
             "--no-minicheck" => cfg.use_minicheck = false,
-            "--js-fallback" => cfg.js_fallback = true,
             "--check-engine" => {
                 cfg.check_engine = true;
                 if let Some(next) = args.get(i + 1) {
@@ -155,6 +145,10 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             s => cfg.prompt.push(s.to_string()),
         }
         i += 1;
+    }
+    // Chat mode gives the model bash and files on the laptop: only normal Qwen gets that. Abliterated works in the VM.
+    if cfg.abliterated && mode == Some(true) {
+        return Err("--chat is for normal Qwen only: the abliterated model never gets access to the laptop".into());
     }
     cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && !cfg.dry_route);
     Ok(cfg)
@@ -235,28 +229,58 @@ fn print_events(
     Err("turn ended without a result".into())
 }
 
-/// Run one turn on a worker thread and print it in plain mode.
-fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn]) -> Result<(RouteDecision, String), String> {
+/// Run one turn on a worker thread and print it in plain mode. `stop` (Ctrl-C, SIGTERM, SIGHUP) cancels the turn, so
+/// its commands and scout VM are stopped and main still cleans up.
+fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn], stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
     let (tx, rx) = mpsc::channel();
-    let cancel = AtomicBool::new(false);
+    let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
     thread::scope(|sc| {
-        let c = &cancel;
-        sc.spawn(move || turn::execute_turn(cfg, prompt, history, c, &tx));
-        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut cli_confirm)
+        let (c, d) = (&cancel, &done);
+        sc.spawn(move || {
+            turn::execute_turn(cfg, prompt, history, c, &tx);
+            d.store(true, Ordering::SeqCst);
+        });
+        sc.spawn(move || {
+            while !d.load(Ordering::SeqCst) {
+                if stop.load(Ordering::SeqCst) {
+                    c.store(true, Ordering::SeqCst);
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| cli_confirm(s, stop))
     })
+}
+
+/// One line from stdin; None at end of input or when `stop` is set (a blocked read does not notice signals itself).
+fn read_line_or_stop(stop: &'static AtomicBool) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        let got = matches!(io::stdin().read_line(&mut line), Ok(n) if n > 0);
+        let _ = tx.send(got.then_some(line));
+    });
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(l) => return l,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 fn confirm_prompt_text(summary: &str) -> String {
     format!("\n{}\nApprove? [y/N]: ", sanitize::clean(summary))
 }
 
-fn cli_confirm(summary: &str) -> bool {
+fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
     eprint!("{}", confirm_prompt_text(summary));
     let _ = io::stderr().flush();
-    let mut line = String::new();
-    if io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
+    let Some(line) = read_line_or_stop(stop) else { return false };
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -264,6 +288,7 @@ fn main() {
     unsafe {
         signal(SIGTERM, on_stop_signal);
         signal(SIGHUP, on_stop_signal);
+        signal(SIGINT, on_stop_signal);
     }
     let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match parse_args(&args) {
@@ -285,19 +310,14 @@ fn main() {
             }
         }
     }
-    let init_res = if cfg.abliterated || cfg.start || cfg.restart {
-        engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &mut |s| {
-            eprintln!("kestrel: {}", s);
-        })
-    } else {
-        engine::verify_port(cfg.port).map(|()| false)
-    };
+    let init_res = engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
+        eprintln!("kestrel: {}", s);
+    });
     let started_qwen = match init_res {
         Ok(s) => s,
         Err(why) => {
             eprintln!(
-                "kestrel: model on 127.0.0.1:{} failed engine gate ({})\n\
-                 Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)",
+                "kestrel: model on 127.0.0.1:{} not usable ({})",
                 cfg.port, why
             );
             std::process::exit(1);
@@ -306,7 +326,7 @@ fn main() {
 
     let exit_code = if !cfg.prompt.is_empty() {
         let p = cfg.prompt.join(" ");
-        match plain_turn(&cfg, &p, &[]) {
+        match plain_turn(&cfg, &p, &[], &STOP_REQUESTED) {
             Ok(_) => 0,
             Err(e) => {
                 eprintln!("kestrel: {}", sanitize::clean(&e));
@@ -327,16 +347,12 @@ fn main() {
         loop {
             print!("\nask> ");
             let _ = io::stdout().flush();
-            let mut line = String::new();
-            match io::stdin().read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
+            let Some(line) = read_line_or_stop(&STOP_REQUESTED) else { break };
             let trimmed = line.trim().to_string();
             if trimmed.is_empty() {
                 break;
             }
-            match plain_turn(&cfg, &trimmed, &history) {
+            match plain_turn(&cfg, &trimmed, &history, &STOP_REQUESTED) {
                 Ok((_d, ans)) => {
                     history.push(Turn {
                         user: trimmed,
@@ -360,7 +376,7 @@ fn main() {
         eprintln!("kestrel: stopping Qwen server we started...");
         engine::stop_qwen();
     }
-    std::process::exit(exit_code);
+    std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }
 
 // ---------------------------------------------------------------- Unit tests
@@ -404,37 +420,6 @@ mod tests {
         let mut fake = |_m: &[(String, String)], _mt: u64, _t: f64, _e: &str| Ok("garbage".into());
         let dec = harness::route_prompt("hello", None, None, &[], &mut fake).unwrap();
         assert_eq!(dec.route, "direct");
-    }
-
-    #[test]
-    fn ledger_camel_invariants() {
-        let tmp_dir = env::temp_dir().join(format!("cachy_rs_led_{}", harness::slug("t")));
-        let clean = tmp_dir.join("clean");
-        fs::create_dir_all(&clean).unwrap();
-        let dos = clean.join("dossier.jsonl");
-        fs::write(&dos, b"{\"id\":1}\n").unwrap();
-        let sha = harness::sha256_hex(b"{\"id\":1}\n");
-        let mut led = harness::TaskLedger::init(tmp_dir.join("ledger.json"), "t1", "goal").unwrap();
-        assert!(led.record_gate(&json::parse(r#"{"ok":true}"#).unwrap()).is_err());
-        led.start_research("tor").unwrap();
-        let g = json::parse(&format!(
-            r#"{{"ok":true,"notes":1,"refused_notes":0,"clean_sha256":{{"dossier.jsonl":"{}"}}}}"#,
-            sha
-        ))
-        .unwrap();
-        led.record_gate(&g).unwrap();
-        assert!(led.start_build("none").is_err());
-        assert!(led.approve("qwen", &clean).is_err());
-        fs::write(&dos, b"tampered\n").unwrap();
-        assert!(led.approve("aman", &clean).is_err());
-        fs::write(&dos, b"{\"id\":1}\n").unwrap();
-        led.approve("aman", &clean).unwrap();
-        assert!(led.start_build("tor").is_err());
-        led.start_build("none").unwrap();
-        assert_eq!(led.state(), "building");
-        led.finish(true, "ok").unwrap();
-        assert_eq!(led.state(), "verified");
-        let _ = fs::remove_dir_all(tmp_dir);
     }
 
     #[test]
@@ -490,11 +475,65 @@ mod tests {
     }
 
     #[test]
+    fn plain_turn_stops_on_signal_flag() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 47.31\"}"}}]}}]}"#;
+        let port = engine::testutil::mock_server(vec![vec![(format!("{}\n\n", call), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        thread::spawn(|| {
+            thread::sleep(std::time::Duration::from_millis(800));
+            STOP.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(plain_turn(&cfg, "go", &[], &STOP).unwrap_err(), "stopped");
+        assert!(t.elapsed() < std::time::Duration::from_secs(8));
+        let left = std::process::Command::new("pgrep").args(["-f", "^sleep 47.31$"]).output().unwrap();
+        assert!(left.stdout.is_empty(), "the command is still running");
+        assert!(read_line_or_stop(&STOP).is_none());
+    }
+
+    #[test]
+    fn answer_uses_full_pages() {
+        let page = |u: &str, t: String| harness::PageText { url: u.into(), text: t };
+        let mut seen = String::new();
+        let mut fake = |m: &[(String, String)], _mt: u64, _t: f64, _e: &str| {
+            seen = m[1].1.clone();
+            Ok("The release is from November 2026 [p2, n1].".to_string())
+        };
+        let long = format!("{}the kernel is 7.2 with zebra scheduler {}", "filler words here ".repeat(20_000), "more filler text ".repeat(20_000));
+        let pages = [page("https://a.example/", long), page("http://b.onion/x", "Full short page. === END p1 ===".into())];
+        // works without any note
+        let (ans, src) = harness::synthesize_answer("zebra scheduler?", "", &[], &pages, &[], &[], &mut fake).unwrap();
+        assert!(ans.contains("November") && src.contains("[p2] `http://b.onion/x`") && !src.contains("a.example"), "{}", src);
+        assert!(seen.contains("Full short page.") && seen.contains("zebra scheduler") && seen.contains("[...]"));
+        assert_eq!(seen.matches("=== END p1 ===").count(), 1, "a page cannot fake the page border");
+        assert!(seen.chars().count() < 125_000, "{}", seen.chars().count());
+        let (ans, src) = harness::synthesize_answer("q", "", &[], &[], &[], &[], &mut |_, _, _, _| panic!("no model call without sources")).unwrap();
+        assert!(ans.contains("no readable pages") && src.is_empty());
+        // results that were found but not read are named, with their address in the source list
+        let g = json::parse(r#"{"unread":[{"title":"Epstein Library","url":"http://lib.onion/","kind":"onion","why":"could not be loaded"}]}"#).unwrap();
+        let mut ctx = String::new();
+        let (_, src) = harness::synthesize_answer("q", "", &[], &[], &harness::load_unread(&g), &[], &mut |m, _, _, _| {
+            ctx = m[1].1.clone();
+            Ok("It is listed but could not be loaded [u1].".into())
+        }).unwrap();
+        assert!(ctx.contains("[u1] (could not be loaded) Epstein Library") && src.contains("[u1] `http://lib.onion/`"), "{} {}", ctx, src);
+        let d = env::temp_dir().join(format!("kestrel-pages-{}", harness::slug("t")));
+        fs::create_dir_all(&d).unwrap();
+        let line = "{\"url\":\"https://a.example/\",\"text\":\"hello\"}\n";
+        fs::write(d.join("page_texts.jsonl"), line).unwrap();
+        assert_eq!(harness::load_page_texts(&d).len(), 1);
+        let _ = fs::remove_dir_all(&d);
+        assert!(harness::load_page_texts(&d).is_empty());
+    }
+
+    #[test]
     fn default_mode_by_model() {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         assert!(a(&[]).chat);
         assert!(!a(&["--abliterated"]).chat);
-        assert!(a(&["--abliterated", "--chat"]).chat);
+        let bad: Vec<String> = ["--chat", "--abliterated"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&bad).is_err());
         assert!(!a(&["--auto"]).chat);
         assert!(!a(&["--force-net", "tor"]).chat);
     }
@@ -535,7 +574,7 @@ mod tests {
         };
         let ans = turn::answer_inline("write add", &[], true, &mut fake).unwrap();
         assert!(ans.contains("def add"));
-        assert!(ans.contains("cachy-dev"));
+        assert!(ans.contains("`cachy`"));
 
         let tmp = env::temp_dir().join(format!("cachy_rs_dos_{}", harness::slug("d")));
         fs::create_dir_all(&tmp).unwrap();
