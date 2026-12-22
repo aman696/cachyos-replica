@@ -122,7 +122,8 @@ and cloud agents (only Pi with local Qwen runs in the guests).
 
 ## 8. How to run things
 
-Daily use is `kestrel` (normal Qwen on the laptop) and `kestrel --abliterated` (search in the VM). The commands below
+Daily use is `kestrel` (normal Qwen on the laptop) and `kestrel --abliterated` (search in the VM). Since 2026-12-22 the mode
+sets the limits, not the model (his decision): `--abliterated --chat` is allowed, and the dark web is VM-only for both. The commands below
 are for work by hand. `~/cachyos-replica/bin` is on fish's PATH.
 
 ```

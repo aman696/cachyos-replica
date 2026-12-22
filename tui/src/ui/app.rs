@@ -9,7 +9,6 @@ use std::time::Instant;
 
 pub const MAX_BLOCKS: usize = 200;
 pub const MAX_THINKING: usize = 64 * 1024;
-pub const MAX_HISTORY: usize = 12;
 
 #[derive(Debug)]
 pub enum Block {
@@ -206,13 +205,10 @@ impl App {
                 }
                 self.last_route = route.route.clone();
                 self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
-                if !self.cfg.chat && self.history.len() > MAX_HISTORY {
-                    self.history.remove(0);
-                }
             }
             TurnEvent::Compacted { turns, summary } => {
                 crate::compact::apply(&mut self.history, turns, &summary);
-                self.meta(format!("Context was getting full: {} earlier turns are now a summary. The whole chat stays saved; /memory shows where.", turns));
+                self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
             TurnEvent::Idle => {
                 self.end_running_stages(StageState::Done);
@@ -232,11 +228,10 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Commands:\n  /open     open the last result again\n  /mode chat|auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /compact  summarise the older part of this chat now\n  /memory   saved notes; /memory show NAME, /memory forget NAME\n  /clear    start a new chat (saved memory stays)\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Two modes, for both models:\n  laptop (chat)   full access to this laptop and the web; never the dark web\n  VM (auto, direct, web, dark)   research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep VM research goes; choosing one leaves laptop mode\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
-            "open" => self.push(Block::Error("/open is for normal Qwen only: nothing the abliterated model makes is opened on the laptop.".into())),
-            "compact" if self.cfg.chat => self.meta("This chat is too short to compact."),
-            "compact" => self.push(Block::Error("/compact is for chat mode with normal Qwen.".into())),
+            "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
+            "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
             "clear" => {
                 if let Some(m) = &mut self.cfg.memory {
@@ -249,14 +244,20 @@ impl App {
                 self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
             }
             "mode" => {
-                if arg == "chat" && self.cfg.abliterated {
-                    self.push(Block::Error("Chat mode is for normal Qwen only: the abliterated model never gets access to the laptop.".into()));
-                    return;
-                }
                 if arg == "chat" {
+                    // Text from VM research must not reach a model that can run commands here.
+                    let fresh = !self.cfg.chat && !self.history.is_empty();
+                    if fresh {
+                        self.history.clear();
+                    }
                     self.cfg.chat = true;
                     self.cfg.force_net = None;
-                    self.meta("Mode set to: chat (Qwen + web tools on this laptop)");
+                    let note = if fresh { ". New chat: research from the VM does not come along" } else { "" };
+                    self.meta(format!("Mode set to: chat (full access to this laptop, web, no dark web){}", note));
+                    return;
+                }
+                if arg == "dark" && self.cfg.chat {
+                    self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
                     return;
                 }
                 let v = match arg {
@@ -282,7 +283,8 @@ impl App {
                 }
                 "plain" | "short" | "deep" => {
                     self.cfg.profile = Some(arg.into());
-                    self.meta(format!("Profile set to: {}", arg));
+                    let left = if std::mem::take(&mut self.cfg.chat) { ". Left laptop mode: research runs in the VM (/mode chat goes back)" } else { "" };
+                    self.meta(format!("Profile set to: {}{}", arg, left));
                 }
                 _ => self.push(Block::Error("Usage: /profile auto|plain|short|deep".into())),
             },
@@ -303,8 +305,8 @@ impl App {
     }
 
     fn memory(&mut self, arg: &str) {
-        let Some(m) = &self.cfg.memory else {
-            return self.push(Block::Error("Memory is for normal Qwen only; the abliterated model saves nothing.".into()));
+        let Some(m) = self.cfg.mem() else {
+            return self.push(Block::Error("Memory works in laptop mode only (/mode chat); VM modes save nothing.".into()));
         };
         let res = match arg.split_once(' ').unwrap_or((arg, "")) {
             ("", _) => {
@@ -398,10 +400,10 @@ impl App {
                 self.set_input(String::new());
                 if let Some(rest) = text.strip_prefix('/') {
                     let (cmd, arg) = rest.split_once(' ').unwrap_or((rest, ""));
-                    if cmd.eq_ignore_ascii_case("open") && !self.cfg.abliterated {
+                    if cmd.eq_ignore_ascii_case("open") && self.cfg.chat {
                         return Action::OpenLast;
                     }
-                    if cmd.eq_ignore_ascii_case("compact") && self.cfg.chat && self.history.len() > crate::compact::KEEP_TURNS {
+                    if cmd.eq_ignore_ascii_case("compact") && self.history.len() > crate::compact::KEEP_TURNS {
                         return Action::Compact;
                     }
                     self.run_slash(cmd, arg.trim());
@@ -586,7 +588,7 @@ mod tests {
         a.set_input("/open".into());
         assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::OpenLast);
         assert!(!a.blocks.iter().any(|b| matches!(b, Block::Error(_))), "{:?}", a.blocks);
-        let mut a = App::new(Config { abliterated: true, ..Default::default() });
+        let mut a = App::new(Config::default()); // VM mode
         a.set_input("/open".into());
         assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::None);
         assert!(matches!(a.blocks.last(), Some(Block::Error(_))));
@@ -628,11 +630,6 @@ mod tests {
         assert!(last(&a).contains("Uses helix."), "{}", last(&a));
         enter(&mut a, "/memory forget editor");
         assert!(a.cfg.memory.as_ref().unwrap().list().is_empty());
-        let mut a = App::new(Config { abliterated: true, ..Default::default() });
-        for c in ["/memory", "/compact"] {
-            assert_eq!(enter(&mut a, c), Action::None);
-            assert!(matches!(a.blocks.last(), Some(Block::Error(_))), "{}", last(&a));
-        }
     }
 
     #[test]
@@ -644,9 +641,72 @@ mod tests {
         assert!(!a.cfg.chat);
         a.run_slash("mode", "chat");
         assert!(a.cfg.chat && a.cfg.force_net.is_none());
-        let mut a = App::new(Config { abliterated: true, ..Default::default() });
-        a.run_slash("mode", "chat");
-        assert!(!a.cfg.chat && matches!(a.blocks.last(), Some(Block::Error(_))));
+    }
+
+    fn enter(a: &mut App, t: &str) -> Action {
+        a.set_input(t.into());
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    }
+    fn is_error(a: &App) -> bool {
+        matches!(a.blocks.last(), Some(Block::Error(_)))
+    }
+    fn app(abliterated: bool, chat: bool, tag: &str) -> App {
+        let d = std::env::temp_dir().join(format!("kestrel-zone-{}-{}-{}", tag, abliterated, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut a = App::new(Config { abliterated, chat, memory: Some(crate::memory::Memory::open(d)), ..Default::default() });
+        a.history = vec![Turn { user: "q".into(), assistant: "from the dark web".into() }; 3];
+        a
+    }
+
+    #[test]
+    fn laptop_mode_has_every_command_but_the_dark_web() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "laptop");
+            assert_eq!(enter(&mut a, "/open"), Action::OpenLast);
+            assert_eq!(enter(&mut a, "/compact"), Action::Compact);
+            enter(&mut a, "/memory");
+            assert!(!is_error(&a), "{:?}", a.blocks.last());
+            enter(&mut a, "/mode dark");
+            assert!(is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none(), "{:?}", a.blocks.last());
+        }
+    }
+
+    #[test]
+    fn vm_mode_has_compact_but_nothing_of_the_laptop() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, false, "vm");
+            enter(&mut a, "/mode dark");
+            assert_eq!(a.mode_label(), "dark");
+            assert_eq!(enter(&mut a, "/compact"), Action::Compact);
+            for c in ["/open", "/memory", "/memory show x"] {
+                assert_eq!(enter(&mut a, c), Action::None);
+                assert!(is_error(&a), "{}", c);
+            }
+        }
+    }
+
+    #[test]
+    fn research_text_does_not_follow_into_laptop_mode() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, false, "cross");
+            enter(&mut a, "/mode chat");
+            assert!(a.cfg.chat && a.history.is_empty(), "the VM chat ends here");
+            a.history = vec![Turn { user: "q".into(), assistant: "a".into() }];
+            enter(&mut a, "/mode chat");
+            assert_eq!(a.history.len(), 1, "already on the laptop: nothing is lost");
+        }
+    }
+
+    #[test]
+    fn profile_deep_leaves_laptop_mode() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "deep");
+            enter(&mut a, "/profile auto");
+            assert!(a.cfg.chat);
+            enter(&mut a, "/profile deep");
+            assert!(!a.cfg.chat && a.cfg.profile.as_deref() == Some("deep"));
+            assert_eq!(a.mode_label(), "auto");
+        }
     }
 
     #[test]

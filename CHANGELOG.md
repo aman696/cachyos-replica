@@ -7,6 +7,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel: the mode, not the model, decides what a session may touch. Both models can use laptop mode (`--abliterated --chat`, `/mode chat`) and VM research (`--profile`, `--net`, `/mode auto|web|dark`). Laptop mode refuses the dark web (`/mode dark`, `--chat --net tor`, Tor commands in `bash`); VM modes have no laptop tools, `/open` or `/memory`. Going from VM to laptop mode starts a new chat.
+- kestrel: `/compact` and automatic compacting work in every mode. VM modes now summarise older turns instead of forgetting them.
 - Closing the terminal window now ends kestrel and stops Qwen and everything it started (it used to hang, with Qwen still on the GPU).
 - kestrel shows the real writing speed (the engine's own timing; prompt reading no longer counts) and one running timer, under the input box.
 - Fewer commands (2026-12-22): daily use is `kestrel` and `kestrel --abliterated`. Qwen starts by itself (`--start` is accepted and does nothing). `bin/cachy` is now the development launcher (was `cachy-dev`); the frozen 1.0.0 stays in `releases/`.
@@ -87,7 +89,8 @@ Released versions are never edited after tagging; corrections go in a later entr
   providers, is accepted only through other evidence (`selected`) or an explicit `prefer`; otherwise it is refused and reported.
 
 ### Fixed
-- Two clean modes (2026-12-22): chat mode with laptop access is for normal Qwen only; `--abliterated --chat` and `/mode chat` are refused. kestrel reads pages wrapped in one `<form>` (rbi.org.in) or kept in `<noscript>` (Discourse). deepscout: redirects are followed again (broken since 1e62e8d), HTTP errors are not page text, and the stop-list no longer blocks news, government, NGO and Wikipedia pages for the legal term.
+- kestrel: long files no longer get cut off. A reply may be 24,576 tokens (was 8,192, of which thinking could take 6,144), and Qwen is told when a call arrived incomplete. Servers started in brackets in `bash` are sent to `open_result` too.
+- Two clean modes (2026-12-22): chat mode with laptop access was for normal Qwen only (changed later the same day, see Changed). kestrel reads pages wrapped in one `<form>` (rbi.org.in) or kept in `<noscript>` (Discourse). deepscout: redirects are followed again (broken since 1e62e8d), HTTP errors are not page text, and the stop-list no longer blocks news, government, NGO and Wikipedia pages for the legal term.
 - Audit fixes (2026-12-22). kestrel: page text no longer ends at `a<b` inside a script or at an unclosed `<nav>`; `read` is bounded for huge files and lines; old tool output is dropped from long chats before the context fills; Ctrl-C/SIGTERM/SIGHUP in plain mode stop the running command and clean up; a failed Qwen start stops the launcher it started; a running model of the other kind (abliterated/normal) is refused unless `--restart`; `127.1`-style and `{a,b}` hosts are refused. `m4/relay_guest.py`: a client that leaves or stops reading no longer blocks all model requests in the VM. `m6/layers.py`: load-change-write of `layers.json` is locked, so a VM boot cannot erase a record from a parallel build. CI fetches the kestrel crates before the offline build.
 - CI: cachy unit suites need ≥ 3 cores and are skipped with a reason on the 2-core runner.
 - `bin/cachy-1.0` symlink pointed at a missing path.

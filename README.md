@@ -18,7 +18,7 @@ Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen
 | Model | Optional relay: guest `127.0.0.1:8095` → virtio-serial → host relay with allowlist, schema checks and a fail-closed engine MCP gate (Strata `--offline`; opt-in loopback-only `llama-server` with `CACHY_ALLOW_LLAMA_SERVER=1`) |
 | `cachy` | Manage VMs by hand: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy, gc-layers. Manifest keys: `network = "none" \| "internet" \| "tor"`, `services`, `layers` |
 | Search | kestrel runs this for you. By hand: `cachy-research run / show / approve / build / prune`, `cachy-research searxng start\|stop\|status` |
-| kestrel | `kestrel`: normal Qwen as a full-access agent on the laptop (`bash`/`read`/`write`/`edit` with no confirmation, web through our SearXNG and WARP; finished pages, games, images and documents open on the screen with `open_result`, `/open` shows the last one again; it remembers across sessions (`/memory`; notes and all chats are plain files in `~/.local/share/kestrel`) and compacts long chats by itself (`/compact`); install once with `scripts/install-searxng-host.sh`). `kestrel --abliterated`: no laptop access; a router picks a direct answer or a web/dark-web search in the scout VM, and the answer is written from the full pages plus the checked notes. Qwen starts by itself and stops when you leave; `--restart` switches models. Rust, `tui/` |
+| kestrel | Two modes, for normal and abliterated Qwen alike. **Laptop mode** (`kestrel`, `kestrel --abliterated --chat`): full-access agent (`bash`/`read`/`write`/`edit` with no confirmation, web through our SearXNG and WARP; install once with `scripts/install-searxng-host.sh`), `open_result` and `/open` show finished pages, games and documents, `/memory` (notes and all chats are plain files in `~/.local/share/kestrel`); never the dark web. **VM mode** (`kestrel --abliterated`, `--profile plain\|short\|deep`, `--net tor\|internet\|none`, `/mode auto\|web\|dark`): a router picks a direct answer or web/dark-web research in the scout VM, answered from the full pages plus the checked notes; no laptop tools, `/open` or `/memory`. Going from VM to laptop mode starts a new chat, so research text never reaches the laptop tools. `/compact` works in both. Qwen starts by itself and stops when you leave; `--restart` switches models. Rust, `tui/` |
 
 ## Quick start
 
@@ -27,13 +27,15 @@ Requirements and setup: [docs/installation](docs/installation/README.md). Full g
 ```bash
 bin/kestrel                               # normal Qwen on the laptop
 bin/kestrel --abliterated                 # web and dark web search in a VM
+bin/kestrel --abliterated --chat          # abliterated Qwen on the laptop, no dark web
+bin/kestrel --profile deep                # normal Qwen, deep research in a VM
 
 bin/cachy create m5/examples/c-dev.toml
 bin/cachy start c-dev && bin/cachy shell c-dev
 bin/cachy stop c-dev
 ```
 
-kestrel options for testing, not shown in `--help`: `--plain` (no TUI), `--chat`/`--auto`, `--dry-route`, `--strict-confirm`, `--no-minicheck`, `--compact-at TOKENS`, `--check-engine [PORT]`.
+kestrel options for testing, not shown in `--help`: `--plain` (no TUI), `--auto`, `--dry-route`, `--strict-confirm`, `--no-minicheck`, `--compact-at TOKENS`, `--check-engine [PORT]`.
 
 ## Tests
 

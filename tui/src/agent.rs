@@ -13,6 +13,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const BASH_TIMEOUT: Duration = Duration::from_secs(120);
+const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode; it runs only in the VM. Tell the user: /mode auto, then /mode dark";
 const OUT_CAP: usize = 30_000;
 const READ_LINES: usize = 2000;
 const LINE_CAP: usize = 4000;
@@ -117,6 +118,7 @@ impl Agent {
         let (label, res) = match call.name.as_str() {
             "bash" => match s("command").filter(|c| !c.trim().is_empty()) {
                 None => ("$ (no command)".to_string(), Err("bash needs {\"command\": \"...\"}".to_string())),
+                Some(c) if uses_tor(&c) => (format!("$ {}", short(&c, 80)), Err(NO_TOR.into())),
                 Some(c) if starts_server(&c) => (
                     format!("$ {}", short(&c, 80)),
                     Err("not started: bash would wait for this server. Use open_result: with \"path\" = the folder that has index.html, or with \"command\" and \"url\"".into()),
@@ -144,6 +146,7 @@ impl Agent {
                 (label, res)
             }
             "open_result" => match self.open_target(&args) {
+                Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),
                 Ok(t) => (opener::label(&t), opener::OPENER.lock().unwrap().open(&t, cancel)),
                 Err(e) => ("▶ open".to_string(), Err(e)),
             },
@@ -214,6 +217,17 @@ impl Agent {
             (None, None) => Err(text),
         }
     }
+}
+
+/// The dark web is for the VM only. This catches the usual ways to it from a shell; a script Qwen writes could still
+/// open the Tor port, so the system prompt forbids it too.
+fn uses_tor(cmd: &str) -> bool {
+    let low = cmd.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let fetches = ["curl", "wget", "http", "https"].iter().any(|w| words.contains(w));
+    words.iter().any(|w| matches!(*w, "9050" | "9150" | "torsocks" | "torify" | "torbrowser"))
+        || words.windows(2).any(|w| w == ["net", "tor"] || (w[1] == "onion" && matches!(w[0].len(), 16 | 56)))
+        || (fetches && low.contains(".onion"))
 }
 
 /// The usual local web servers. In bash they would block until the time limit, or be left running after kestrel.
@@ -402,6 +416,31 @@ mod tests {
         let t = Instant::now();
         let (label, out) = Agent::new(tmpdir("server")).run(&call("bash", r#"{"command":"python3 -m http.server 0"}"#), &AtomicBool::new(false));
         assert!(t.elapsed() < Duration::from_secs(1) && label.ends_with('✗') && out.contains("open_result"), "{}", out);
+    }
+
+    #[test]
+    fn laptop_commands_never_use_tor() {
+        let onion = "a2".repeat(28);
+        let bad = [
+            "curl --socks5-hostname 127.0.0.1:9050 https://example.org".to_string(),
+            "torsocks wget x".into(),
+            "cachy-research run x 'q' --net tor".into(),
+            "~/cachyos-replica/bin/kestrel --net=tor hi".into(),
+            "kestrel --force-net  tor hi".into(),
+            format!("echo {}.onion", onion),
+            "curl http://short.onion/".into(),
+        ];
+        for c in &bad {
+            assert!(uses_tor(c), "{}", c);
+        }
+        for c in ["git log --oneline | grep factor", "grep -rn '.onion' src", "cachy-research run x 'q' --net internet", "ls 19050"] {
+            assert!(!uses_tor(c), "{}", c);
+        }
+        for tool in ["bash", "open_result"] {
+            let args = format!(r#"{{"command":"{}"}}"#, bad[0]);
+            let (label, out) = Agent::new(tmpdir("tor")).run(&call(tool, &args), &AtomicBool::new(false));
+            assert!(label.ends_with('✗') && out.contains("dark web"), "{} {}", label, out);
+        }
     }
 
     #[test]

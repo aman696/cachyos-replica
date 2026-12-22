@@ -83,11 +83,13 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     "kestrel (native Rust)\n\n\
                      Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
                      Options:\n\
-                       (default)                       Normal Qwen with full access to this laptop and the web\n\
-                       --abliterated                   Abliterated Qwen: no laptop access, searches web and dark web in a VM\n\
-                       --restart                       Switch models: stop the running one first\n\
-                       --profile plain|short|deep      How deep an --abliterated search goes\n\
-                       --force-net tor|internet|none   Choose the network yourself instead of Qwen\n\n\
+                       (default)                       Laptop mode: Qwen with full access to this laptop and the web\n\
+                       --abliterated                   Abliterated Qwen, in VM mode: no laptop access\n\
+                       --abliterated --chat            Abliterated Qwen in laptop mode\n\
+                       --profile plain|short|deep      Research in the VM, and how deep (both models)\n\
+                       --net tor|internet|none         VM mode with this network (both models)\n\
+                       --restart                       Switch models: stop the running one first\n\n\
+                     The dark web (tor) runs only in the VM, never in laptop mode (--chat).\n\
                      Qwen starts by itself and stops when you leave. Test options: README.md"
                 );
                 std::process::exit(0);
@@ -136,16 +138,16 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.profile = Some(v.to_string());
             }
-            "--force-net" => {
+            "--net" | "--force-net" => {
                 i += 1;
-                let v = args.get(i).ok_or("--force-net needs tor|internet|none")?;
+                let v = args.get(i).ok_or("--net needs tor|internet|none")?;
                 if !matches!(v.as_str(), "tor" | "internet" | "none") {
                     return Err(format!("invalid --force-net: {}", v));
                 }
                 cfg.force_net = Some(v.clone());
             }
-            s if s.starts_with("--force-net=") => {
-                let v = &s["--force-net=".len()..];
+            s if s.starts_with("--net=") || s.starts_with("--force-net=") => {
+                let v = s.split_once('=').unwrap().1;
                 if !matches!(v, "tor" | "internet" | "none") {
                     return Err(format!("invalid --force-net: {}", v));
                 }
@@ -156,11 +158,17 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         }
         i += 1;
     }
-    // Chat mode gives the model bash and files on the laptop: only normal Qwen gets that. Abliterated works in the VM.
-    if cfg.abliterated && mode == Some(true) {
-        return Err("--chat is for normal Qwen only: the abliterated model never gets access to the laptop".into());
+    // Laptop mode (bash, files, memory) and VM research never mix, whichever model runs.
+    if mode == Some(true) && cfg.force_net.as_deref() == Some("tor") {
+        return Err(format!("{}; leave out --chat", turn::NO_DARK));
     }
-    cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && !cfg.dry_route);
+    if mode == Some(true) && cfg.profile.is_some() {
+        return Err("--profile is for research in the VM; leave out --chat".into());
+    }
+    cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && cfg.profile.is_none() && !cfg.dry_route);
+    if cfg.chat {
+        cfg.force_net = None;
+    }
     Ok(cfg)
 }
 
@@ -342,10 +350,10 @@ fn main() {
         }
     };
 
-    // Only normal Qwen has a memory; nothing from the abliterated model is saved.
+    // Only laptop mode uses it (Config::mem).
     let mut cfg = cfg;
     let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    if let (false, Some(d)) = (cfg.abliterated, data) {
+    if let Some(d) = data {
         cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
     }
     LazyLock::force(&opener::OPENER); // the session starts now
@@ -389,9 +397,6 @@ fn main() {
                         user: trimmed,
                         assistant: ans,
                     });
-                    if !cfg.chat && history.len() > 12 {
-                        history.remove(0);
-                    }
                 }
                 Err(e) => eprintln!("kestrel: {}", sanitize::clean(&e)),
             }
@@ -574,10 +579,29 @@ mod tests {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         assert!(a(&[]).chat);
         assert!(!a(&["--abliterated"]).chat);
-        let bad: Vec<String> = ["--chat", "--abliterated"].iter().map(|s| s.to_string()).collect();
-        assert!(parse_args(&bad).is_err());
         assert!(!a(&["--auto"]).chat);
-        assert!(!a(&["--force-net", "tor"]).chat);
+        assert!(!a(&["--force-net", "tor"]).chat && !a(&["--net", "tor"]).chat && !a(&["--net=internet"]).chat);
+    }
+
+    #[test]
+    fn laptop_mode_is_a_choice_for_both_models_but_never_with_tor() {
+        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let c = p(&["--abliterated", "--chat"]).unwrap();
+        assert!(c.chat && c.abliterated);
+        for v in [["--chat", "--net", "tor"], ["--net", "tor", "--chat"], ["--chat", "--force-net", "tor"]] {
+            assert!(p(&v).err().unwrap().contains("dark web"), "{:?}", v);
+            assert!(p(&[&["--abliterated"], &v[..]].concat()).is_err(), "{:?}", v);
+        }
+    }
+
+    #[test]
+    fn deep_research_for_both_models() {
+        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for v in [&["--profile", "deep"][..], &["--abliterated", "--profile=deep"]] {
+            let c = p(v).unwrap();
+            assert!(!c.chat && c.profile.as_deref() == Some("deep"), "{:?}", v);
+        }
+        assert!(p(&["--chat", "--profile", "deep"]).is_err(), "research never runs in laptop mode");
     }
 
     #[test]

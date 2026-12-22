@@ -73,16 +73,26 @@ pub fn slug(prefix: &str) -> String {
     s.chars().take(16).collect()
 }
 
+/// The last turns, shortened to `user` and `assistant` characters. The summary of a compacted chat always comes along,
+/// whole.
+pub fn recent(history: &[Turn], user: usize, assistant: usize) -> Vec<(String, String)> {
+    let start = history.len().saturating_sub(MAX_HISTORY_TURNS);
+    let is_summary = |h: &Turn| h.user == crate::compact::MARK;
+    history
+        .iter()
+        .enumerate()
+        .filter(|(i, h)| *i >= start || (*i == 0 && is_summary(h)))
+        .map(|(_, h)| (h.user.chars().take(user).collect(), h.assistant.chars().take(if is_summary(h) { 12_000 } else { assistant }).collect()))
+        .collect()
+}
+
 pub fn format_history(history: &[Turn]) -> String {
     if history.is_empty() {
         return String::new();
     }
-    let start = history.len().saturating_sub(MAX_HISTORY_TURNS);
-    history[start..]
+    recent(history, 400, 600)
         .iter()
-        .map(|h| {
-            let u: String = h.user.chars().take(400).collect();
-            let a: String = h.assistant.chars().take(600).collect();
+        .map(|(u, a)| {
             format!("User: {}\nAssistant: {}", u, a)
         })
         .collect::<Vec<_>>()

@@ -8,7 +8,7 @@ use crate::json::Val;
 /// Tokens in use (engine's count) that start compacting; about 70% of the 131,072-token context.
 pub const COMPACT_AT: usize = 90_000;
 pub const KEEP_TURNS: usize = 2;
-const MARK: &str = "[Summary of the earlier part of this chat]";
+pub const MARK: &str = "[Summary of the earlier part of this chat]";
 pub const ASK: &str = "Pause the task. The older part of this chat is about to be removed; write the summary that replaces it, for yourself. \
     Use these headings: Goal; Facts and exact details (names, numbers, paths, commands, wishes of the user, including small ones mentioned only once); \
     Decisions; Files changed; Done; Still to do. Keep everything from an earlier summary that still matters. Only what is in the chat, no guesses. \
