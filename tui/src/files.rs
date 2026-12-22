@@ -145,7 +145,10 @@ pub fn grep(base: &Path, shown: &str, text: &str, filter: Option<&str>, ignore_c
         }
         let Ok(h) = fs::File::open(&f) else { continue };
         for (i, l) in BufReader::new(h).split(b'\n').map_while(Result::ok).enumerate() {
-            if l.contains(&0) || cancel.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("stopped by user".into());
+            }
+            if l.contains(&0) {
                 break; // not a text file
             }
             let l = String::from_utf8_lossy(&l);
@@ -212,6 +215,7 @@ mod tests {
         assert!(g(Some("*.rs"), true).contains("a.rs:2:Hello (there") && !g(Some("*.rs"), true).contains("b.txt"));
         assert!(!g(None, true).contains("bin:"));
         assert!(grep(&d.join("b.txt"), "b.txt", "hello", None, false, &no).unwrap().contains("b.txt:1:"), "one file");
+        assert!(grep(&d.join("b.txt"), "b.txt", "hello", None, false, &AtomicBool::new(true)).is_err(), "Esc stops it");
         assert!(grep(&d, "", "zzz", None, false, &no).unwrap().contains("No matches"));
     }
 }

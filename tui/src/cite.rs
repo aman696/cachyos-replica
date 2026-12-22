@@ -11,15 +11,16 @@ pub fn unread(answer: &str, read: &[String], known: &str) -> Vec<String> {
     let (mut out, mut marked) = (Vec::new(), false);
     for line in answer.lines() {
         let head = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if head.starts_with("not read") {
+        let label = head.strip_prefix("not read").map(|r| r.trim_start_matches(['*', '_', ' ']));
+        if label.is_some_and(|r| r.is_empty() || r.starts_with(':')) {
             marked = true;
-        } else if head.starts_with("sources") {
+        } else if head.starts_with("sources") || line.starts_with('#') {
             marked = false;
         }
         if !marked {
             for u in urls(line) {
                 let k = key(&u);
-                if !fine.contains(&k) && !["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].iter().any(|h| k.starts_with(h)) {
+                if !fine.contains(&k) && !local(&k) {
                     fine.push(k); // each one once
                     out.push(u);
                 }
@@ -55,6 +56,13 @@ pub fn urls(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// `k` (from `key`) is on this computer: the whole host counts, so not localhost.evil.com or localhost:80@evil.com.
+fn local(k: &str) -> bool {
+    let host = k.split(['/', '?']).next().unwrap_or(k);
+    let host = host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map_or(host, |x| x.0);
+    ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].contains(&host)
 }
 
 /// The same page, written differently: http or https, www., a #part and a last slash make no difference.
@@ -104,6 +112,25 @@ mod tests {
         assert_eq!(un(bad, &read), ["https://a.com/one", "https://b.org/two?id=3", "https://lwn.net/Articles/2"]);
         assert_eq!(un("https://a.com/x?id=1", &["https://a.com/x?id=2"]).len(), 1);
         assert_eq!(un("http:// https://. é https://é.com/ü", &[]), ["https://é.com/ü"]);
+    }
+
+    #[test]
+    fn only_this_computer_is_local() {
+        assert!(un("http://localhost http://LOCALHOST:3000/a http://127.0.0.1?x=1 http://127.0.0.1:80 http://[::1]:80/ http://[::1]/a http://0.0.0.0:1", &[]).is_empty());
+        for bad in ["http://localhost.evil.com/", "http://127.0.0.1.nip.io/x", "http://localhost:80@evil.com/", "http://localhost@evil.com", "http://127.0.0.11/"] {
+            assert_eq!(un(bad, &[]).len(), 1, "{}", bad);
+        }
+    }
+
+    #[test]
+    fn only_a_heading_marks_links_as_not_read() {
+        for l in ["Not ready for production.", "Not reading from disk:", "Not read yet by many people", "- not readable: x"] {
+            assert_eq!(un(&format!("{}\nhttps://a.com/1", l), &[]).len(), 1, "{}", l);
+        }
+        for l in ["Not read", "Not read:", "## Not read", "**Not read:**", "**Not read**:", "_Not read_", "- Not read: https://b.com/2"] {
+            assert!(un(&format!("{}\nhttps://a.com/1", l), &[]).is_empty(), "{}", l);
+        }
+        assert_eq!(un("## Not read\n- https://a.com/1\n\n## Conclusion\nhttps://c.com/3", &[]), ["https://c.com/3"]);
     }
 
     #[test]

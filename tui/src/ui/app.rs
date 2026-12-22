@@ -389,17 +389,16 @@ impl App {
         let Some(m) = &mut self.cfg.memory else { return self.push(Block::Error("There is no memory folder to resume from.".into())) };
         if arg.is_empty() {
             let chats = m.chats();
-            self.listed = chats.iter().take(10).map(|c| c.name.clone()).collect();
+            self.listed = chats.iter().map(|c| c.name.clone()).collect();
             let list: String = chats
                 .iter()
-                .take(10)
                 .enumerate()
                 .map(|(i, c)| format!("{}  {}  {} turns  {}\n", i + 1, c.time, c.turns, c.first.chars().take(80).collect::<String>()))
                 .collect();
             return self.meta(if list.is_empty() { "No saved chats yet.".into() } else { format!("Saved chats (UTC), newest first:\n{}Go on with one: /resume NUMBER", list) });
         }
         if self.listed.is_empty() {
-            self.listed = m.chats().into_iter().take(10).map(|c| c.name).collect();
+            self.listed = m.chats().into_iter().map(|c| c.name).collect();
         }
         let name = match arg.parse::<usize>() {
             Ok(n) => n.checked_sub(1).and_then(|i| self.listed.get(i)).cloned().unwrap_or(arg.to_string()),

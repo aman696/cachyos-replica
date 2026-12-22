@@ -193,6 +193,7 @@ impl Agent {
     }
 
     fn grep(&self, pattern: &str, path: &str, filter: Option<&str>, ignore_case: bool, cancel: &AtomicBool) -> Result<String, String> {
+        let path = Some(path.trim_end_matches('/')).filter(|p| !p.is_empty()).unwrap_or(path); // "/" stays
         let base = self.path(path);
         if !base.exists() {
             return Err(format!("{} does not exist", base.display()));
@@ -487,6 +488,10 @@ mod tests {
         let out = run(r#"{"pattern":"needle","case_insensitive":true,"glob":"*.rs"}"#).1;
         assert!(out.contains("src/a.rs:2:") && !out.contains("b.txt"), "{}", out);
         assert!(run(r#"{"pattern":"needle","path":"b.txt"}"#).1.contains("b.txt:1:"));
+        for p in ["src", "src/", "src//", "./src/"] {
+            let out = run(&format!(r#"{{"pattern":"Needle","path":"{}"}}"#, p)).1;
+            assert!(out.contains("src/a.rs:2:") && !out.contains("src//a.rs"), "{}: {}", p, out);
+        }
         assert!(run(r#"{"pattern":"$(touch hacked) 'quote'"}"#).0.contains("grep"));
         assert!(!d.join("hacked").exists(), "a pattern is never run");
         assert!(run(r#"{"pattern":"zzzz"}"#).1.contains("No matches"));

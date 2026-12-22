@@ -29,6 +29,9 @@ pub struct Memory {
     pub index: String,
 }
 
+/// Chats shown by `/resume`.
+const CHATS_LISTED: usize = 10;
+
 /// A saved chat, for `/resume`.
 #[derive(Debug, PartialEq)]
 pub struct Chat {
@@ -89,30 +92,36 @@ impl Memory {
         self.refresh();
     }
 
-    /// Saved chats without the open one, newest first.
+    /// The newest saved chats without the open one, newest first. Only the listed files are read.
     pub fn chats(&self) -> Vec<Chat> {
-        let mut v: Vec<(SystemTime, Chat)> = read_dir(&self.root.join("chats"))
+        let mut v: Vec<(SystemTime, String)> = fs::read_dir(self.root.join("chats"))
             .into_iter()
-            .filter_map(|(p, text)| {
-                let name = p.file_name()?.to_str()?.strip_suffix(".jsonl")?.to_string();
-                let turns = chat_turns(&text);
-                let first = sanitize::clean(&turns.first()?.user).split_whitespace().collect::<Vec<_>>().join(" ");
-                let t = fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
-                Some((t, Chat { name, time: iso_utc(t).replace('T', " ")[..16].to_string(), first, turns: turns.len() }))
-            })
-            .filter(|(_, c)| self.chat.strip_suffix(".jsonl") != Some(&c.name))
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), e.file_name().to_str()?.strip_suffix(".jsonl")?.to_string())))
             .collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.name.cmp(&a.1.name)));
-        v.into_iter().map(|x| x.1).collect()
+        v.sort_by(|a, b| b.cmp(a));
+        v.into_iter()
+            .filter_map(|(t, name)| {
+                let turns = self.saved(&name).ok()?;
+                let first = sanitize::clean(&turns[0].user).split_whitespace().collect::<Vec<_>>().join(" ");
+                Some(Chat { name, time: iso_utc(t).replace('T', " ")[..16].to_string(), first, turns: turns.len() })
+            })
+            .take(CHATS_LISTED)
+            .collect()
+    }
+
+    /// The turns of one saved chat (never empty), not of the open one.
+    fn saved(&self, name: &str) -> Result<Vec<Turn>, String> {
+        let file = format!("{}.jsonl", name);
+        let text = if name.contains('/') || file == self.chat { None } else { fs::read(self.root.join("chats").join(file)).ok() };
+        let turns = chat_turns(&String::from_utf8_lossy(&text.unwrap_or_default()));
+        if turns.is_empty() { Err(format!("no saved chat named {}", cut(&sanitize::clean(name), 60))) } else { Ok(turns) }
     }
 
     /// Go on with a saved chat: its newest turns that fit, and how many older ones were left out.
     pub fn resume(&mut self, name: &str) -> Result<(Vec<Turn>, usize), String> {
-        // only names from the list, so a name never leads out of the folder
-        let c = self.chats().into_iter().find(|c| c.name == name).ok_or(format!("no saved chat named {}", cut(&sanitize::clean(name), 60)))?;
-        let file = format!("{}.jsonl", c.name);
-        let text = fs::read(self.root.join("chats").join(&file)).map_err(|e| format!("{}: {}", file, e))?;
-        let mut turns = chat_turns(&String::from_utf8_lossy(&text));
+        let mut turns = self.saved(name)?;
         let mut size = 0;
         let fit = turns.iter().rev().take_while(|t| {
             size += t.user.len() + t.assistant.len();
@@ -120,7 +129,7 @@ impl Memory {
         });
         let old = turns.len() - fit.count().max(1);
         turns.drain(..old);
-        self.chat = file;
+        self.chat = format!("{}.jsonl", name);
         self.refresh();
         Ok((turns, old))
     }
@@ -438,6 +447,22 @@ mod tests {
         for bad in ["../memory/x", "", "nope", "broken"] {
             assert!(m.resume(bad).is_err(), "{}", bad);
         }
+    }
+
+    #[test]
+    fn only_the_newest_chats_are_listed() {
+        let mut m = mem("manychats");
+        for i in 0..13 {
+            m.chat = format!("c{:02}.jsonl", i);
+            m.save_turn("q", "a", &[]).unwrap();
+            let f = fs::File::open(m.root.join("chats").join(&m.chat)).unwrap();
+            f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1000 + i)).unwrap();
+        }
+        fs::write(m.root.join("chats/broken.jsonl"), "{nonsense\n").unwrap(); // the newest file
+        let names: Vec<String> = m.chats().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, (2..12).rev().map(|i| format!("c{:02}", i)).collect::<Vec<_>>());
+        assert!(m.resume("c12").is_err(), "the open chat");
+        assert_eq!(m.resume("c00").unwrap().0.len(), 1, "older ones by name");
     }
 
     #[test]
