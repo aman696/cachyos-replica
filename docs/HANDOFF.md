@@ -122,8 +122,8 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
   security and visual design; high only for proofs and hard maths. Never off with links, sums, file paths, deep research, or
   the abliterated model in laptop mode.
-- **Computer use (`mcp/`, `--computer-use`):** laptop mode only, also for the servers in `mcp.toml`. Once web text is in the
-  chat, each changing action asks first. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
+- **Computer use (`mcp/`, `turn/plan.rs`):** on by default (`--no-computer-use`), laptop mode only, also for the servers in
+  `mcp.toml`. Once web text is in the chat, Qwen needs one yes for its plan; risky buttons and terminals ask by themselves. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
   Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
@@ -134,7 +134,7 @@ host (Linux)                                         guest (KVM, direct kernel b
 
 ## 7. How to run things
 
-Daily: `kestrel`, `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel watch`; options `--low-ram`, `--computer-use`. The full
+Daily: `kestrel`, `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel watch`; options `--low-ram`, `--no-computer-use`. The full
 list, test options and all environment variables are in the [README](../README.md). After a code change, rebuild with
 `cargo build --release --offline --manifest-path tui/Cargo.toml`: `bin/kestrel` runs the release build. By hand:
 

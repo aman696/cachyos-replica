@@ -23,6 +23,6 @@ Example manifests: `vm/examples/`.
 | Reach another session's service | `services = ["searxng"]` → `http://searxng.cachy/` inside the guest |
 | Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent\|hybrid] [--extras on\|off] [--model ID]`, then `cachy-research show NAME` (or read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`), `cachy-research approve NAME`, `cachy-research build NAME`; old job files: `cachy-research prune --days 30 [--dry-run]` |
 | SearXNG VM | `cachy-research searxng start\|stop\|status` |
-| Daily use | `kestrel`, `kestrel deep`, `kestrel dark` (abliterated model, Tor VM), `kestrel abl` (abliterated model, laptop mode), `kestrel watch`; options `--low-ram`, `--computer-use` (see `kestrel --help`) |
+| Daily use | `kestrel`, `kestrel deep`, `kestrel dark` (abliterated model, Tor VM), `kestrel abl` (abliterated model, laptop mode), `kestrel watch`; options `--low-ram`, `--no-computer-use` (see `kestrel --help`) |
 
 kestrel starts and stops Qwen by itself. For `cachy-research` by hand, start it first (`qwen --no-web` or `qwen --abliterated --no-web`) and stop it afterwards with `qwen --stop`.

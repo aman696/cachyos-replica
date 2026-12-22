@@ -164,6 +164,11 @@ impl Drop for Mcp {
     }
 }
 
+/// Is the built-in server's program there?
+pub fn gui_installed() -> bool {
+    on_path(PRESET).is_some()
+}
+
 fn preset(command: String) -> Spec {
     let tools = PRESET_READS.iter().chain(&PRESET_ACTS).map(|t| t.to_string()).collect();
     Spec { name: PRESET.into(), command, args: PRESET_ARGS.map(String::from).to_vec(), env: Vec::new(), tools: Some(tools), preset: true }

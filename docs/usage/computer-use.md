@@ -1,11 +1,15 @@
 # Desktop control and other MCP tools
 
-With `--computer-use`, Qwen gets extra tools from local programs that speak MCP (Model Context Protocol). Two kinds:
+In laptop mode Qwen gets extra tools from local programs that speak MCP (Model Context Protocol). Two kinds:
 
 1. **`computer-use-linux`**, built in by name: it lets Qwen see and use desktop windows.
 2. **Your own servers** from `mcp.toml`.
 
-Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
+**On by default** in laptop mode (`kestrel`, `kestrel deep`, `kestrel abl`), if `computer-use-linux` is installed and there is a desktop. Qwen uses it only when a task needs it. Turn it off with `kestrel --no-computer-use`; then nothing in `mcp.toml` is started either. `--computer-use` still works and also says what is missing.
+
+It never runs in the VM modes: `/mode auto|direct|web|dark` turn it off and stop its programs, `/mode chat` turns it on again. `kestrel dark`, `--net` and `--auto` refuse `--computer-use`.
+
+**What this means:** in every laptop chat Qwen can read the titles and texts of your open windows without asking. The model runs on this laptop, but what it read can end up in a web search or a saved chat. Use `--no-computer-use` when private windows are open.
 
 **State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. It also clicked a calculation in the calculator, typed the result into an editor and opened a page in a new browser tab, in one go (68 s). Not tested: other desktops.
 

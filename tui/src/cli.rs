@@ -36,7 +36,7 @@ Options:
   --model NAME                      Another model, in every mode it fits; in a chat: /model NAME
   --profile plain|short|deep        How deep research goes
   --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
-  --computer-use                    Qwen may use desktop windows (laptop mode only)
+  --no-computer-use                 Laptop mode without desktop windows (they are on by default)
   --low-ram                         Start Qwen with less RAM (no effect on llama-server models)
   --restart                         When another model runs already: stop it first
   --abliterated                     Abliterated Qwen in the VM; with --chat in laptop mode
@@ -65,6 +65,13 @@ struct Asked {
     abliterated: bool,
     model: Option<String>,
     mode: Option<bool>, // Some(true)=--chat, Some(false)=--auto
+    gui: Option<bool>,  // --computer-use, --no-computer-use
+}
+
+/// Is computer use on without being asked for? Only where it can work.
+fn gui_available() -> bool {
+    let set = |k: &str| env::var_os(k).is_some_and(|v| !v.is_empty());
+    !cfg!(test) && (set("WAYLAND_DISPLAY") || set("DISPLAY")) && crate::mcp::gui_installed()
 }
 
 fn default_config() -> Config {
@@ -92,6 +99,7 @@ fn default_config() -> Config {
         compact_at: 0,
         asked_compact_at: 0,
         computer_use: false,
+        gui_in_chat: false,
         low_ram: false,
     }
 }
@@ -150,7 +158,8 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
                 asked.auto = true;
             }
             "--low-ram" => cfg.low_ram = true,
-            "--computer-use" => cfg.computer_use = true,
+            "--computer-use" => asked.gui = Some(true),
+            "--no-computer-use" => asked.gui = Some(false),
             "--start" => {} // old name: Qwen now always starts by itself
             "--restart" => cfg.restart = true,
             "--strict-confirm" => cfg.strict_confirm = true,
@@ -228,7 +237,7 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
 fn check_command(command: Option<&str>, cfg: &Config, asked: &Asked) -> Result<(), String> {
     match command {
         Some("dark") => {
-            let bad = [(asked.chat, "--chat"), (asked.other_net, "--net internet or none"), (cfg.computer_use, "--computer-use")];
+            let bad = [(asked.chat, "--chat"), (asked.other_net, "--net internet or none"), (asked.gui == Some(true), "--computer-use")];
             if let Some((_, o)) = bad.iter().find(|b| b.0) {
                 return Err(format!("kestrel dark is dark web research in the VM, without laptop access; leave out {}", o));
             }
@@ -290,9 +299,11 @@ fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>) -> 
     cfg.chat = asked.mode.unwrap_or(!asked.abliterated && web && !cfg.dry_route);
     if cfg.chat {
         cfg.force_net = None;
-    } else if cfg.computer_use {
+    } else if asked.gui == Some(true) {
         return Err("--computer-use works in laptop mode only; leave out --net, --auto and --dry-route, and use --abliterated only with --chat".into());
     }
+    cfg.gui_in_chat = asked.gui.unwrap_or_else(gui_available);
+    cfg.computer_use = cfg.chat && cfg.gui_in_chat;
     choose_model(command, &mut cfg, &asked, find)?;
     Ok(cfg)
 }
@@ -417,6 +428,10 @@ mod tests {
             let c = parse(v).unwrap();
             assert!(c.computer_use && c.chat, "{:?}", v);
         }
+        for v in [&["--no-computer-use"][..], &["dark", "--no-computer-use"], &["--auto", "--no-computer-use"], &["--computer-use", "--no-computer-use"]] {
+            let c = parse(v).unwrap();
+            assert!(!c.computer_use && !c.gui_in_chat, "{:?}", v);
+        }
         for v in [&["--net", "tor"][..], &["--net=none"], &["--auto"], &["--dry-route"], &["--abliterated"]] {
             for v in [[&["--computer-use"], v].concat(), [v, &["--computer-use"]].concat()] {
                 assert!(parse(&v).err().unwrap().contains("laptop mode only"), "{:?}", v);
@@ -497,7 +512,7 @@ mod tests {
         for c in ["deep", "dark", "abl", "models", "watch"] {
             assert!(HELP.find(&format!("\n  kestrel {} ", c)).unwrap() < options, "{}", c);
         }
-        assert!(HELP.contains("--low-ram") && HELP.contains("--computer-use") && HELP.lines().all(|l| l.chars().count() <= 100));
+        assert!(HELP.contains("--low-ram") && HELP.contains("--no-computer-use") && HELP.lines().all(|l| l.chars().count() <= 100));
     }
 
     #[test]

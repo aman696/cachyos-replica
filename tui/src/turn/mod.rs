@@ -64,6 +64,8 @@ pub struct Config {
     pub project: String,
     /// Laptop mode only: offer the GUI tools of `computer-use-linux` (mcp.rs).
     pub computer_use: bool,
+    /// Is it on in laptop mode? `computer_use` follows the mode, this stays.
+    pub gui_in_chat: bool,
     /// Start Qwen with the launcher's low-RAM profile.
     pub low_ram: bool,
 }
