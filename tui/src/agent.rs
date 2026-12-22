@@ -470,10 +470,10 @@ fn scope_end(unit: &str) -> ScopeEnd {
 
 /// What to tell the model when memory (or a lost systemd) explains the end of the command.
 fn memory_note(end: ScopeEnd, mem: &str, code: &Result<i32, String>, silent: bool) -> Option<String> {
-    let advice = "use fewer parallel jobs, or ask the user to raise KESTREL_BASH_MEM";
+    let advice = "use fewer parallel jobs, keep big files out of /tmp (files there count as memory), or ask the user to raise KESTREL_BASH_MEM";
     match (end, code) {
         (_, Err(_)) => None, // stopped by the user or by the time limit
-        (ScopeEnd::OverLimit, _) => Some(format!("killed: over the {} memory limit of kestrel; {}", mem, advice)),
+        (ScopeEnd::OverLimit, _) => Some(format!("the whole command was killed: over the {} memory limit of kestrel; {}", mem, advice)),
         (ScopeEnd::SystemOom, _) => Some("killed: the computer ran out of memory; use fewer parallel jobs".into()),
         (ScopeEnd::Unknown, Ok(-1 | 137 | 143)) => Some(format!("killed by a signal, possibly over the {} memory limit of kestrel; if so, {}", mem, advice)),
         (ScopeEnd::Unknown, Ok(1)) if silent => {
@@ -492,6 +492,19 @@ fn uses_tor(cmd: &str) -> bool {
     words.iter().any(|w| matches!(*w, "9050" | "9150" | "torsocks" | "torify" | "torbrowser"))
         || words.windows(2).any(|w| w == ["net", "tor"] || (w[1] == "onion" && matches!(w[0].len(), 16 | 56)))
         || (fetches && low.contains(".onion"))
+        || starts_dark_kestrel(&low)
+}
+
+/// `kestrel dark`, or the abliterated VM mode, whose router may pick the dark web by itself.
+fn starts_dark_kestrel(low: &str) -> bool {
+    low.split(['&', ';', '|', '\n', '(', ')']).any(|part| {
+        let mut words = part.split_whitespace().map(|w| w.trim_matches(['"', '\'', '`']));
+        if !words.any(|w| w == "kestrel" || w.ends_with("/kestrel")) {
+            return false;
+        }
+        let rest: Vec<&str> = words.collect();
+        rest.first() == Some(&"dark") || (rest.contains(&"--abliterated") && !rest.contains(&"--chat"))
+    })
 }
 
 /// The usual local web servers. In bash they would block until the time limit, or be left running after kestrel.
@@ -764,8 +777,8 @@ mod tests {
     #[test]
     fn memory_notes_claim_only_what_is_known() {
         let note = |end, code| memory_note(end, "4G", &code, true).unwrap_or_default();
-        assert!(note(ScopeEnd::OverLimit, Ok(137)).starts_with("killed: over the 4G memory limit of kestrel; use fewer"));
-        assert!(note(ScopeEnd::OverLimit, Ok(0)).starts_with("killed: over"));
+        assert!(note(ScopeEnd::OverLimit, Ok(137)).starts_with("the whole command was killed: over the 4G memory limit of kestrel; use fewer"));
+        assert!(note(ScopeEnd::OverLimit, Ok(0)).starts_with("the whole command was killed: over"));
         assert!(note(ScopeEnd::SystemOom, Ok(-1)).contains("computer ran out"));
         assert!(note(ScopeEnd::Unknown, Ok(-1)).contains("possibly"));
         assert!(note(ScopeEnd::Unknown, Ok(1)).contains("may not have started"));
@@ -795,7 +808,7 @@ mod tests {
         let hog = "head -c 300000000 /dev/zero | tail -c 299999999 >/dev/null";
         for cmd in [format!("echo begin; {}; sleep 5", hog), format!("echo begin; ({}) || true", hog)] {
             let out = sh(&a, &cmd).unwrap_err();
-            assert!(out.starts_with("begin") && out.contains("[killed: over the 64M memory limit of kestrel;"), "{}", out);
+            assert!(out.starts_with("begin") && out.contains("[the whole command was killed: over the 64M memory limit of kestrel;"), "{}", out);
         }
         // other ends are not blamed on memory
         assert_eq!(sh(&a, "kill -9 $$").unwrap_err(), "(no output)\n[exit code signal]");
@@ -875,11 +888,16 @@ mod tests {
             "kestrel --force-net  tor hi".into(),
             format!("echo {}.onion", onion),
             "curl http://short.onion/".into(),
+            "kestrel dark 'who runs x'".into(),
+            "cd /tmp && ~/cachyos-replica/bin/kestrel dark --plain hi".into(),
+            "bash -c \"kestrel dark hi\"".into(),
+            "kestrel --plain --abliterated hi".into(),
         ];
         for c in &bad {
             assert!(uses_tor(c), "{}", c);
         }
-        for c in ["git log --oneline | grep factor", "grep -rn '.onion' src", "cachy-research run x 'q' --net internet", "ls 19050"] {
+        for c in ["git log --oneline | grep factor", "grep -rn '.onion' src", "cachy-research run x 'q' --net internet", "ls 19050",
+            "kestrel abl --plain hi", "kestrel --abliterated --chat hi", "cd kestrel && grep -rn dark src", "ls ~/kestrel; echo dark"] {
             assert!(!uses_tor(c), "{}", c);
         }
         for tool in ["bash", "open_result"] {

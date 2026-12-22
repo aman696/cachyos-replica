@@ -245,9 +245,26 @@ fn hash(s: &str) -> u64 {
 /// leads to more questions.)
 const GUI_ACTS: [&str; 6] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key"];
 
-/// May this result hold text from the web? Always with servers from mcp.toml; else if it shows a link, as a browser does.
+/// May this result hold text from strangers? Always with servers from mcp.toml; else if the screen shows a link, a web or
+/// mail address, or a program that shows such text (browsers often leave out the "https://").
 fn may_be_web(tool: &str, result: &str) -> bool {
-    (mcp::is_mutating(tool) && !GUI_ACTS.contains(&tool)) || has_link(result)
+    (mcp::is_mutating(tool) && !GUI_ACTS.contains(&tool)) || has_link(result) || shows_strangers_text(result)
+}
+
+fn shows_strangers_text(screen: &str) -> bool {
+    const APPS: [&str; 28] = [
+        "firefox", "zen", "chrome", "chromium", "brave", "librewolf", "vivaldi", "opera", "edge", "epiphany", "falkon", "qutebrowser", "browser",
+        "thunderbird", "evolution", "geary", "kmail", "mail", "inbox", "discord", "telegram", "slack", "signal", "element", "whatsapp", "teams",
+        "matrix", "reddit",
+    ];
+    const ENDS: [&str; 22] = [
+        "com", "org", "net", "edu", "gov", "io", "dev", "app", "ai", "co", "me", "info", "in", "uk", "de", "eu", "us", "xyz", "site", "online", "blog", "page",
+    ];
+    let low = screen.to_lowercase();
+    low.split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-').any(|w| {
+        let w = w.trim_matches(['.', '-']);
+        APPS.contains(&w) || w.rsplit_once('.').is_some_and(|(host, end)| !host.is_empty() && ENDS.contains(&end))
+    })
 }
 
 fn has_link(s: &str) -> bool {
@@ -385,7 +402,9 @@ pub const CHAT_MAX_STEPS: usize = 40;
 
 /// The same call with the same result this often in one turn: the next one is not run.
 const SAME_MAX: u32 = 3;
-const REPEATED: &str = "Error: not run. You already made exactly this call and got the same result 3 times, so you are repeating yourself. \
+/// The same for calls that are often repeated on purpose: keys and clicks, waiting for something, measuring times.
+const SAME_MAX_LOOSE: u32 = 10;
+const REPEATED: &str = "Error: not run. You already made exactly this call and got the same result every time, so you are repeating yourself. \
     Try something different, or conclude: answer now and say what is still open. To wait for something, wait inside one command (sleep).";
 /// Most reminders per turn after an empty reply.
 const EMPTY_MAX: u32 = 2;
@@ -395,6 +414,8 @@ const EMPTY_MAX: u32 = 2;
 struct LoopGuard {
     /// (tool, arguments) -> its last result, and how often in a row that came.
     seen: HashMap<(String, String), (u64, u32)>,
+    /// Hash of the last good result of a command, times included; 0 if only the times changed.
+    timed: HashMap<(String, String), u64>,
 }
 
 impl LoopGuard {
@@ -404,12 +425,23 @@ impl LoopGuard {
     }
 
     fn blocks(&self, c: &engine::ToolCall) -> bool {
-        self.seen.get(&Self::key(c)).is_some_and(|s| s.1 >= SAME_MAX)
+        self.seen.get(&Self::key(c)).is_some_and(|s| s.1 >= self.limit(c))
+    }
+
+    fn limit(&self, c: &engine::ToolCall) -> u32 {
+        let waits = c.name == "bash" && c.arguments.contains("sleep");
+        if waits || GUI_ACTS.contains(&c.name.as_str()) || self.timed.get(&Self::key(c)) == Some(&0) { SAME_MAX_LOOSE } else { SAME_MAX }
     }
 
     fn note(&mut self, c: &engine::ToolCall, result: &str) {
         let key = Self::key(c);
         let h = hash(&steady(result, c.name == "bash"));
+        // 0: two good results of a command differed only in their times
+        let raw = hash(result).max(1);
+        if c.name == "bash" && !result.starts_with("Error") {
+            let only_times = self.seen.get(&key).is_some_and(|s| s.0 == h);
+            self.timed.entry(key.clone()).and_modify(|r| *r = if only_times && *r != raw { 0 } else { raw }).or_insert(raw);
+        }
         if let Some(s) = self.seen.get_mut(&key) {
             // open answers the second time only that the page is there: nothing new
             if s.0 == h || (c.name == "open" && result.starts_with("Already open as ")) {
@@ -785,7 +817,7 @@ pub fn run_chat(
             }
             let (label, result) = if guard.blocks(c) {
                 let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-                (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, SAME_MAX), REPEATED.into())
+                (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, guard.limit(c)), REPEATED.into())
             } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
                 let out = tools(c, cancel);
                 guard.note(c, &out.1);
@@ -1519,6 +1551,35 @@ mod tests {
         assert_eq!((n, res.unwrap().1.as_str()), (3, "I am stuck."));
         assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("↻ bash") && a.contains("not run again"))).count(), 2);
         assert!(!log.lock().unwrap()[3].contains("repeating yourself") && log.lock().unwrap()[4].contains("repeating yourself"), "Qwen is told");
+    }
+
+    #[test]
+    fn keys_waiting_and_timing_may_be_repeated_more_often() {
+        let key = call("press_key", r#"{"key":"Tab"}"#);
+        let wait = call("bash", r#"{"command":"sleep 100; tail -1 build.log"}"#);
+        let bench = call("bash", r#"{"command":"./bench"}"#);
+        let mut g = LoopGuard::default();
+        for i in 0..SAME_MAX_LOOSE {
+            for (c, r) in [(&key, "ok".to_string()), (&wait, format!("[{}00 s]", i)), (&bench, format!("took 1.{}s", i))] {
+                assert!(!g.blocks(c), "{} {}", i, c.arguments);
+                g.note(c, &r);
+            }
+        }
+        for _ in 0..SAME_MAX_LOOSE {
+            g.note(&key, "ok");
+        }
+        assert!(g.blocks(&key), "but not forever");
+    }
+
+    #[test]
+    fn text_of_strangers_on_the_screen() {
+        for s in ["Mozilla Firefox - page - text: click 4", "address evil.org/page", "Thunderbird: Inbox", "mail from a@b.example.com", "see https://x.y"] {
+            assert!(may_be_web("get_app_state", s), "{}", s);
+        }
+        for s in ["Kate: main.rs, notes.txt", "Settings > Display 1.5", "Dolphin: Documents"] {
+            assert!(!may_be_web("get_app_state", s), "{}", s);
+        }
+        assert!(may_be_web("other_tool", "ok") && !may_be_web("click", "ok"));
     }
 
     #[test]

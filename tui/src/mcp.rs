@@ -342,6 +342,8 @@ struct Server {
     next_id: u64,
     /// Why it cannot be used any more.
     dead: Option<String>,
+    /// A request was given up, so its answer may still come.
+    late: bool,
     preset: bool,
 }
 
@@ -369,7 +371,7 @@ impl Server {
             }
         });
         std::thread::spawn(move || read_lines(stdout, tx));
-        let mut s = Server { child, input: Some(input), output, next_id: 1, dead: None, preset: spec.preset };
+        let mut s = Server { child, input: Some(input), output, next_id: 1, dead: None, late: false, preset: spec.preset };
         let list = s.handshake(limit, cancel).map_err(|e| match e {
             Fail::Stopped => "stopped by user".to_string(),
             Fail::Timeout => format!("no answer within {} s while starting", limit.as_secs()),
@@ -438,7 +440,9 @@ impl Server {
                             return res.map_err(Fail::Other);
                         }
                     }
-                    Ok(Msg::TooLong) => return Err(Fail::Other(format!("the server's answer is larger than {} MiB", LINE_CAP >> 20))),
+                    // it carries no number: after a request that timed out it is most likely the late answer to that one
+                    Ok(Msg::TooLong) if std::mem::take(&mut self.late) => {}
+                    Ok(Msg::TooLong) => return Err(Fail::Other(format!("the server's answer is larger than {} MiB; the action may still have happened", LINE_CAP >> 20))),
                     Ok(Msg::End) | Err(RecvTimeoutError::Disconnected) => {
                         let d = format!("the server has ended ({}); its tools are gone until kestrel is restarted", self.stop());
                         self.dead = Some(d.clone());
@@ -448,6 +452,7 @@ impl Server {
                 }
                 continue;
             };
+            self.late = true;
             let reason = if matches!(why, Fail::Stopped) { "stopped by user" } else { "timed out" };
             let params = obj([("requestId", Val::Num(id as f64)), ("reason", text(reason))]);
             let _ = self.send(obj([("method", text("notifications/cancelled")), ("params", params)]));
@@ -994,7 +999,7 @@ if MODE == "stubborn": time.sleep(300)
     fn add(name: &str, list: Vec<Val>) -> (Mcp, Vec<String>) {
         let mut m = Mcp { servers: Vec::new(), tools: Vec::new(), limits: LIMITS };
         let child = Command::new("true").process_group(0).spawn().unwrap();
-        m.servers.push(Server { child, input: None, output: mpsc::sync_channel(1).1, next_id: 1, dead: None, preset: false });
+        m.servers.push(Server { child, input: None, output: mpsc::sync_channel(1).1, next_id: 1, dead: None, late: false, preset: false });
         let p = m.add_tools(&Spec { name: name.into(), ..Spec::default() }, &list, &mut 0);
         (m, p)
     }

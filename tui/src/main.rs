@@ -433,19 +433,15 @@ fn main() {
             }
         }
     }
-    let init_res = engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.low_ram, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
-        eprintln!("kestrel: {}", s);
+    let mut qwen = engine::EngineUse::new(cfg.port, engine::qwen_dir(), env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+    let init_res = qwen.attach(cfg.abliterated, cfg.low_ram, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
+        note(s);
     });
-    let started_qwen = match init_res {
-        Ok(s) => s,
-        Err(why) => {
-            eprintln!(
-                "kestrel: model on 127.0.0.1:{} not usable ({})",
-                cfg.port, why
-            );
-            std::process::exit(1);
-        }
-    };
+    if let Err(why) = init_res {
+        note(&format!("model on 127.0.0.1:{} not usable ({})", cfg.port, why));
+        qwen.finish(&mut note);
+        std::process::exit(1);
+    }
 
     // Only laptop mode uses it (Config::mem).
     let mut cfg = cfg;
@@ -511,10 +507,7 @@ fn main() {
         web::searxng_host(&find_repo_root(), "stop");
     }
     harness::stop_search_vm(&find_repo_root());
-    if started_qwen {
-        note("stopping Qwen server we started...");
-        engine::stop_qwen();
-    }
+    qwen.finish(&mut note);
     std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }
 

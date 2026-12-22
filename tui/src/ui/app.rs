@@ -317,10 +317,14 @@ impl App {
                 };
                 match v {
                     Some(n) => {
-                        self.cfg.chat = false;
-                        self.undo.clear();
+                        // What was read on the laptop must not end up in a search query or in the VM.
+                        let was_chat = std::mem::replace(&mut self.cfg.chat, false);
+                        let note = if was_chat && !self.history.is_empty() { ". New chat: what was said in laptop mode does not come along" } else { "" };
+                        if was_chat {
+                            self.new_chat();
+                        }
                         self.cfg.force_net = n.map(str::to_string);
-                        self.meta(format!("Mode set to: {}", arg));
+                        self.meta(format!("Mode set to: {}{}", arg, note));
                     }
                     None => self.push(Block::Error("Usage: /mode chat|auto|direct|web|dark".into())),
                 }
@@ -734,6 +738,20 @@ mod tests {
         b.cursor = b.input.len();
         assert_eq!(b.on_key(key(KeyCode::Enter)), Action::None);
         assert_eq!(b.cfg.force_net.as_deref(), Some("tor"));
+    }
+
+    #[test]
+    fn laptop_chat_does_not_go_into_the_vm() {
+        for mode in ["auto", "direct", "dark-from-auto"] {
+            let mut a = app(false, true, &format!("leave{}", mode));
+            a.history.push(Turn { user: "read my notes".into(), assistant: "PRIVATE".into() });
+            enter(&mut a, if mode == "direct" { "/mode direct" } else { "/mode auto" });
+            assert!(a.history.is_empty() && !a.cfg.chat, "{}", mode);
+            // between VM modes the chat goes on
+            a.history.push(Turn { user: "q".into(), assistant: "a".into() });
+            enter(&mut a, "/mode dark");
+            assert_eq!(a.history.len(), 1);
+        }
     }
 
     #[test]

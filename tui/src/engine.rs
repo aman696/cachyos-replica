@@ -7,6 +7,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -488,75 +490,199 @@ fn launch_args(abliterated: bool, low_ram: bool) -> Vec<&'static str> {
     args
 }
 
-pub fn ensure_qwen_offline(
-    port: u16,
-    abliterated: bool,
-    low_ram: bool,
-    restart: bool,
-    wait_s: u64,
-    stop: &AtomicBool,
-    status: &mut dyn FnMut(&str),
-) -> Result<bool, String> {
-    match verify_port(port).and_then(|()| check_model(port, abliterated)).and_then(|()| check_low_ram(port, low_ram)) {
-        Ok(()) => return Ok(false),
-        Err(why) => {
-            if !why.contains("nothing (owned by this user) listens") {
-                if !restart {
-                    return Err(format!(
-                        "running server refused ({}); add --restart to switch",
-                        why
-                    ));
-                }
-                status("Stopping the running Qwen server...");
-                let _ = Command::new("bash")
-                    .args(["run-qwen4.sh", "--stop"])
-                    .current_dir(qwen_dir())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                let mut stopped = false;
-                for _ in 0..20 {
-                    if let Err(e) = verify_port(port) {
-                        if e.contains("nothing (owned by this user) listens") {
-                            stopped = true;
-                            break;
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(500));
-                }
-                if !stopped {
-                    return Err(format!("existing server on port {} did not stop cleanly", port));
-                }
-            }
-        }
-    }
-    let mut cmd = Command::new("bash");
-    cmd.args(launch_args(abliterated, low_ram))
-        .current_dir(qwen_dir())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
-        .process_group(0);
-    status(if abliterated {
-        "Starting abliterated Qwen offline..."
-    } else {
-        "Starting Qwen offline..."
-    });
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch run-qwen4.sh: {}", e))?;
-    wait_started(child, wait_s, stop, &mut || verify_port(port).is_ok())?;
-    status("Qwen ready (offline, verified by engine gate).");
-    Ok(true)
-}
-
-pub fn stop_qwen() {
+fn stop_qwen(dir: &Path) {
     let _ = Command::new("bash")
         .args(["run-qwen4.sh", "--stop"])
-        .current_dir(qwen_dir())
+        .current_dir(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+const LOCK_SH: i32 = 1;
+const LOCK_EX: i32 = 2;
+
+/// Never waits. When a held lock cannot be changed to `kind`, it is lost.
+fn try_lock(f: &fs::File, kind: i32) -> bool {
+    extern "C" {
+        fn flock(fd: i32, op: i32) -> i32;
+    }
+    const LOCK_NB: i32 = 4;
+    unsafe { flock(f.as_raw_fd(), kind | LOCK_NB) == 0 }
+}
+
+/// Start time of a process in clock ticks since boot: with the PID it names one process, also after the PID is reused.
+fn start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// This kestrel's share in the Qwen on `port`. The last kestrel to leave stops Qwen, if a kestrel started it.
+/// Two files in $XDG_RUNTIME_DIR, never deleted (the locks go with the process, also when it is killed):
+/// - `.users`: locked shared by every kestrel that uses Qwen, exclusive by the one that stops it. Its text is
+///   "PID START" of the launcher that a kestrel started, the process `run-qwen4.sh --stop` ends.
+/// - `.start`: locked while a kestrel looks for Qwen and starts it, so that only one does.
+///
+/// Without that folder each kestrel only stops what it started itself.
+pub struct EngineUse {
+    port: u16,
+    dir: PathBuf,
+    /// (.start, .users)
+    files: Option<(fs::File, fs::File)>,
+    started: Option<(u32, u64)>,
+}
+
+impl EngineUse {
+    pub fn new(port: u16, dir: PathBuf, runtime: Option<PathBuf>) -> Self {
+        let open = |kind: &str| {
+            let path = runtime.as_ref().filter(|d| d.is_absolute())?.join(format!("kestrel-engine-{}.{}", port, kind));
+            fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()
+        };
+        let files = open("start").zip(open("users"));
+        EngineUse { port, dir, files, started: None }
+    }
+
+    /// Use the running Qwen or start it. Call `finish` at the end, also after an error.
+    pub fn attach(
+        &mut self,
+        abliterated: bool,
+        low_ram: bool,
+        restart: bool,
+        wait_s: u64,
+        stop: &AtomicBool,
+        status: &mut dyn FnMut(&str),
+    ) -> Result<bool, String> {
+        if let Some((start, users)) = &self.files {
+            // Another one may be starting Qwen (wait_s) or stopping it (15 s).
+            let end = Instant::now() + Duration::from_secs(wait_s + 30);
+            wait_lock(start, LOCK_EX, end, stop, status)?;
+            wait_lock(users, LOCK_SH, end, stop, status)?;
+        }
+        let res = self.ensure(abliterated, low_ram, restart, wait_s, stop, status);
+        if let Some((start, users)) = &self.files {
+            if res.is_ok() {
+                try_lock(users, LOCK_SH); // --restart made it exclusive; nobody can come between while we hold .start
+            }
+            const LOCK_UN: i32 = 8;
+            try_lock(start, LOCK_UN);
+        }
+        res
+    }
+
+    /// Stop Qwen if this is the last kestrel that uses it and a kestrel started it.
+    pub fn finish(self, status: &mut dyn FnMut(&str)) {
+        if self.must_stop() {
+            status("stopping Qwen server that kestrel started...");
+            stop_qwen(&self.dir);
+        }
+        // Only now the lock goes: a kestrel that starts meanwhile waits until Qwen is gone.
+    }
+
+    fn only_user(&self) -> bool {
+        self.files.as_ref().is_none_or(|(_, users)| try_lock(users, LOCK_EX))
+    }
+
+    fn must_stop(&self) -> bool {
+        // When two leave at once, each gives up its shared lock before it asks, so the later one gets the lock.
+        self.only_user() && self.started.into_iter().chain(self.marker()).any(|(pid, t)| start_time(pid) == Some(t))
+    }
+
+    fn marker(&self) -> Option<(u32, u64)> {
+        let mut buf = [0u8; 64];
+        let n = self.files.as_ref()?.1.read_at(&mut buf, 0).ok()?;
+        let (pid, t) = std::str::from_utf8(&buf[..n]).ok()?.trim_end().split_once(' ')?;
+        Some((pid.parse().ok()?, t.parse().ok()?))
+    }
+
+    fn mark_started(&mut self, pid: u32) {
+        self.started = start_time(pid).map(|t| (pid, t));
+        if let (Some((_, users)), Some((pid, t))) = (&self.files, self.started) {
+            let _ = users.set_len(0).and_then(|()| users.write_all_at(format!("{} {}\n", pid, t).as_bytes(), 0));
+        }
+    }
+
+    fn ensure(
+        &mut self,
+        abliterated: bool,
+        low_ram: bool,
+        restart: bool,
+        wait_s: u64,
+        stop: &AtomicBool,
+        status: &mut dyn FnMut(&str),
+    ) -> Result<bool, String> {
+        let port = self.port;
+        match verify_port(port).and_then(|()| check_model(port, abliterated)).and_then(|()| check_low_ram(port, low_ram)) {
+            Ok(()) => return Ok(false),
+            Err(why) => {
+                if !why.contains("nothing (owned by this user) listens") {
+                    if !restart {
+                        return Err(format!(
+                            "running server refused ({}); add --restart to switch",
+                            why
+                        ));
+                    }
+                    if !self.only_user() {
+                        return Err(format!(
+                            "running server refused ({}), and --restart is not possible: another kestrel is using it (a window or a watch run); close that one first",
+                            why
+                        ));
+                    }
+                    status("Stopping the running Qwen server...");
+                    stop_qwen(&self.dir);
+                    let mut stopped = false;
+                    for _ in 0..20 {
+                        if let Err(e) = verify_port(port) {
+                            if e.contains("nothing (owned by this user) listens") {
+                                stopped = true;
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                    if !stopped {
+                        return Err(format!("existing server on port {} did not stop cleanly", port));
+                    }
+                }
+            }
+        }
+        let mut cmd = Command::new("bash");
+        cmd.args(launch_args(abliterated, low_ram))
+            .current_dir(&self.dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
+            .process_group(0);
+        status(if abliterated {
+            "Starting abliterated Qwen offline..."
+        } else {
+            "Starting Qwen offline..."
+        });
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to launch run-qwen4.sh: {}", e))?;
+        self.mark_started(child.id());
+        wait_started(child, wait_s, stop, &mut || verify_port(port).is_ok())?;
+        status("Qwen ready (offline, verified by engine gate).");
+        Ok(true)
+    }
+}
+
+fn wait_lock(f: &fs::File, kind: i32, end: Instant, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let mut told = false;
+    while !try_lock(f, kind) {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("stopped while waiting for another kestrel".into());
+        }
+        if Instant::now() >= end {
+            return Err("another kestrel is still starting or stopping Qwen; try again later".into());
+        }
+        if !told {
+            status("Waiting: another kestrel is starting or stopping Qwen...");
+            told = true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Non-streamed convenience wrapper (router and other non-UI callers): collects the streamed answer.
@@ -1216,7 +1342,7 @@ mod start_tests {
     fn low_ram_passes_the_gate_and_is_checked_on_a_running_server() {
         let dir = env::temp_dir().join(format!("kestrel-lowram-{}", std::process::id()));
         let never = AtomicBool::new(false);
-        let ensure = |port, low_ram| ensure_qwen_offline(port, false, low_ram, false, 1, &never, &mut |_| {});
+        let ensure = |port, low_ram| EngineUse::new(port, dir.clone(), None).attach(false, low_ram, false, 1, &never, &mut |_| {});
 
         let (mut c, port) = fake_engine(&dir, "--resident-budget-gib 6");
         let got = (verify_port(port), ensure(port, true), ensure(port, false));
@@ -1234,6 +1360,120 @@ mod start_tests {
         let got = ensure(port, true);
         stop_child(&mut c);
         assert!(got.unwrap_err().contains("forbidden args"), "the gate is as strict as before");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A folder with a stand-in for run-qwen4.sh, and a free port that its server uses.
+    fn fake_qwen(name: &str) -> (PathBuf, u16) {
+        let dir = env::temp_dir().join(format!("kestrel-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("serve")).unwrap();
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let py = format!("import socket, time\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(('127.0.0.1', {}))\ns.listen()\ntime.sleep(120)\n", port);
+        fs::write(dir.join("serve/server.py"), py).unwrap();
+        let sh = "if [ \"$1\" = --stop ]; then p=$(cat pid) && kill $p; while kill -0 $p 2>/dev/null; do sleep 0.05; done; exit; fi\n\
+                  echo $$ > pid; echo x >> starts\ntrap 'kill $!; wait; exit' TERM\npython3 serve/server.py --offline --host 127.0.0.1 \"$@\" & wait\n";
+        fs::write(dir.join("run-qwen4.sh"), sh).unwrap();
+        (dir, port)
+    }
+    fn attach(u: &mut EngineUse, abliterated: bool, restart: bool) -> Result<bool, String> {
+        u.attach(abliterated, false, restart, 20, &AtomicBool::new(false), &mut |_| {})
+    }
+    fn up(port: u16) -> bool {
+        find_listener_pid(port).is_some()
+    }
+
+    #[test]
+    fn the_last_kestrel_stops_the_engine() {
+        let (dir, port) = fake_qwen("last");
+        let new = || EngineUse::new(port, dir.clone(), Some(dir.clone()));
+        let quiet = &mut |_: &str| {};
+
+        // Both start at once: one starts Qwen, the other waits and uses it.
+        let (mut a, mut b) = (new(), new());
+        let (ra, rb) = thread::scope(|s| {
+            let t = s.spawn(|| attach(&mut a, false, false));
+            (attach(&mut b, false, false), t.join().unwrap())
+        });
+        assert_eq!(ra.unwrap() as u8 + rb.unwrap() as u8, 1);
+        assert_eq!(fs::read_to_string(dir.join("starts")).unwrap(), "x\n");
+        let (starter, other) = if a.started.is_some() { (a, b) } else { (b, a) };
+        // No other model under the feet of the second one, and a refused kestrel stops nothing.
+        let mut c = new();
+        let e = attach(&mut c, true, true).unwrap_err();
+        assert!(e.contains("another kestrel is using it"), "{}", e);
+        c.finish(quiet);
+        starter.finish(quiet);
+        assert!(up(port), "still used");
+        other.finish(quiet);
+        assert!(!up(port), "the last one stops it");
+
+        // The starter is killed (its locks go, nothing is stopped): the next one stops Qwen.
+        let mut a = new();
+        assert_eq!(attach(&mut a, false, false), Ok(true));
+        drop(a);
+        let mut b = new();
+        assert_eq!(attach(&mut b, false, false), Ok(false));
+        // Alone it may switch models. Others can then use the new one.
+        let mut b2 = new();
+        b.finish(quiet);
+        assert!(!up(port));
+        assert_eq!(attach(&mut b2, false, false), Ok(true));
+        assert!(attach(&mut b2, true, false).unwrap_err().contains("add --restart"));
+        assert_eq!(attach(&mut b2, true, true), Ok(true));
+        let mut c = new();
+        assert_eq!(attach(&mut c, true, false), Ok(false));
+        b2.finish(quiet);
+        assert!(up(port));
+        c.finish(quiet);
+        assert!(!up(port));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_engine_started_by_hand_is_not_stopped() {
+        let (dir, port) = fake_qwen("hand");
+        let mut hand = Command::new("bash").arg("run-qwen4.sh").current_dir(&dir).process_group(0).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while verify_port(port).is_err() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let pid = hand.id();
+        let stale = format!("{} {}\n", pid, start_time(pid).unwrap() + 1); // the PID was reused
+        let mut got = Vec::new();
+        for marker in ["", "x", "1\n", &stale] {
+            fs::write(dir.join(format!("kestrel-engine-{}.users", port)), marker).unwrap();
+            let mut u = EngineUse::new(port, dir.clone(), Some(dir.clone()));
+            got.push((attach(&mut u, false, false), u.must_stop()));
+        }
+        // No runtime folder: only the kestrel that started Qwen stops it.
+        let mut u = EngineUse::new(port, dir.clone(), None);
+        got.push((attach(&mut u, false, false), u.must_stop()));
+        stop_child(&mut hand);
+        assert_eq!(got, vec![(Ok(false), false); 5]);
+        assert_eq!(attach(&mut u, false, false), Ok(true));
+        assert!(u.must_stop());
+        u.finish(&mut |_| {});
+        assert!(!up(port));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_kestrel_waits_while_qwen_is_being_stopped() {
+        let (dir, port) = fake_qwen("wait");
+        let new = || EngineUse::new(port, dir.clone(), Some(dir.clone()));
+        let leaving = new();
+        assert!(leaving.only_user());
+        let (stop, mut said) = (AtomicBool::new(false), Vec::new());
+        let e = new().attach(false, false, false, 20, &stop, &mut |s| {
+            said.push(s.to_string());
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert!(e.unwrap_err().contains("stopped while waiting"));
+        assert!(said.len() == 1 && said[0].starts_with("Waiting"));
+        assert!(!dir.join("starts").exists());
+        drop(leaving);
+        assert!(new().only_user());
         let _ = fs::remove_dir_all(dir);
     }
 }
