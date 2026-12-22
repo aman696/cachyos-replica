@@ -32,6 +32,15 @@ pub fn stop_mcp() {
     drop(old); // waits for the servers, without the lock
 }
 
+/// The servers' tools, and `plan` if there are windows to act on.
+fn offered(m: &Mcp) -> Vec<json::Val> {
+    let mut defs = m.tool_defs();
+    if super::consent::GUI_ACTS.iter().any(|t| m.is_tool(t)) {
+        defs.push(super::plan::tool_def());
+    }
+    defs
+}
+
 /// The MCP servers, for one turn.
 pub(super) struct Lent {
     pub(super) mcp: Option<Mcp>,
@@ -68,7 +77,7 @@ impl Lent {
     }
 
     pub(super) fn defs(&self) -> Vec<json::Val> {
-        self.mcp.as_ref().map_or(Vec::new(), Mcp::tool_defs)
+        self.mcp.as_ref().map_or(Vec::new(), offered)
     }
 }
 
@@ -84,7 +93,7 @@ impl Drop for Lent {
 
 /// The tools of the last turn, for `/compact`. Servers that do not run yet are not started.
 pub(super) fn running_defs(cfg: &Config) -> Vec<json::Val> {
-    if gui_allowed(cfg) { lock(&MCP).mcp.as_ref().map_or(Vec::new(), Mcp::tool_defs) } else { Vec::new() }
+    if gui_allowed(cfg) { lock(&MCP).mcp.as_ref().map_or(Vec::new(), offered) } else { Vec::new() }
 }
 
 #[cfg(test)]
@@ -154,7 +163,7 @@ mod tests {
         let (c, _) = cfg(vec![done("a", 0)]);
         let (tx, _rx) = mpsc::channel();
         let lent = Lent::get(&c, &AtomicBool::new(false), &tx).unwrap();
-        assert_eq!(lent.defs().len(), 3);
+        assert_eq!(lent.defs().len(), 4, "with plan");
         stop_mcp();
         drop(lent);
         assert!(lock(&MCP).mcp.is_none() && log().matches("end mcp").count() == 2, "{}", log());

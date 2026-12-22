@@ -7,7 +7,7 @@ With `--computer-use`, Qwen gets extra tools from local programs that speak MCP 
 
 Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
 
-**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. It also clicked a calculation in the calculator, typed the result into an editor and opened a page in a new browser tab, in one go (68 s, 10 questions). Not tested: other desktops.
+**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. It also clicked a calculation in the calculator, typed the result into an editor and opened a page in a new browser tab, in one go (68 s). Not tested: other desktops.
 
 ## Install computer-use-linux
 
@@ -45,7 +45,19 @@ Other tools of the program are not offered. Qwen gets text only: screenshots are
 
 ## When kestrel asks you
 
-Once text from the web may be in the chat, every changing action needs your yes, because a web page could be behind it. This holds until you start a new chat. It begins when:
+**One question for the whole task.** Before Qwen acts it shows a plan: all steps, and the apps it will use. One `y` covers everything in those apps until its answer is finished; your next message needs a new plan. `n` means that nothing is done.
+
+It still asks by itself before:
+
+- a click on a button named like buying, paying, ordering, deleting, removing, sending, publishing or installing;
+- typing into a terminal, where text can run commands;
+- a tool of your own servers (`mcp.toml`), once web text may be in the chat.
+
+For an app that is not in the plan, Qwen has to show a new plan. The yes covers **all** windows of an app, also those that were open before.
+
+**The risk of one yes:** a web page that Qwen reads on the way could talk it into other steps in the same app, and you are not asked again. So watch it work when a browser is part of the plan; Esc stops it. The list of button names is short and mostly English, and Enter can send a form without a button.
+
+If Qwen acts without a plan, kestrel refuses twice and reminds it; after that it asks for each action. This is enforced once text from the web may be in the chat, until you start a new chat. It begins when:
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
 - a window's text shows a link, a web or mail address, or the name of a browser, mail or chat program. The list of open windows counts too, so with a browser open Qwen asks from the start;
@@ -53,7 +65,7 @@ Once text from the web may be in the chat, every changing action needs your yes,
 - `recall` returned an older chat with a link;
 - the chat was resumed with `/resume`.
 
-The question shows the tool and its arguments; what is cut is marked. `y` allows this one action and works only after 0.7 seconds, so that a key you were typing does not count. `n`, Enter and Esc mean no.
+A single question shows the tool and its arguments; what is cut is marked. `y` works only after 0.7 seconds, so that a key you were typing does not count. `n`, Enter and Esc mean no.
 
 **What this does not cover:**
 

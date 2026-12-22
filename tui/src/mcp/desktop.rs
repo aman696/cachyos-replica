@@ -21,8 +21,8 @@ const FILE_CAP: u64 = 4 * 1024 * 1024;
 /// What is kept from the last calls.
 #[derive(Default)]
 pub(super) struct Desk {
-    /// Window id -> program and title, for the user's question.
-    windows: BTreeMap<u64, String>,
+    /// Window id -> program and title.
+    windows: BTreeMap<u64, (String, String)>,
     /// The last window that was read, and what was in it.
     last: Option<(u64, Vec<Item>)>,
     /// All text the last call read from the screen, as it came.
@@ -72,8 +72,26 @@ impl Mcp {
     }
 
     /// Program and title of the window a call is about, if known.
-    pub fn window_of(&self, args: &str) -> Option<&str> {
-        self.desk.windows.get(&json::parse(args).ok()?.get("window_id")?.as_u64()?).map(String::as_str)
+    pub fn window_of(&self, args: &str) -> Option<String> {
+        self.known_window(args).map(|(app, title)| format!("{} \"{}\"", app, title))
+    }
+
+    /// The program alone.
+    pub fn app_of(&self, args: &str) -> Option<&str> {
+        self.known_window(args).map(|w| w.0.as_str())
+    }
+
+    /// Ask again which windows there are: the id of a closed window can come back for another program.
+    pub fn refresh_windows(&mut self, cancel: &AtomicBool) {
+        let Some(server) = self.servers.iter().position(|s| s.preset) else { return };
+        if let Ok(res) = self.request(server, "list_windows", obj([]), cancel) {
+            self.learn_windows(&raw_text(&res));
+        }
+    }
+
+    fn known_window(&self, args: &str) -> Option<&(String, String)> {
+        let id = json::parse(args).ok()?.get("window_id").and_then(window_id)?;
+        self.desk.windows.get(&id)
     }
 
     pub(super) fn desktop_call(&mut self, server: usize, tool: &str, args: &BTreeMap<String, Val>, cancel: &AtomicBool) -> Result<String, String> {
@@ -87,7 +105,7 @@ impl Mcp {
             self.learn_windows(&raw_text(&res));
             return if failed(&res) { Err(out) } else { Ok(out) };
         }
-        let id = args.get("window_id").and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())).ok_or("window_id is missing: take it from list_windows")?;
+        let id = args.get("window_id").and_then(window_id).ok_or("window_id is missing: take it from list_windows")?;
         let word = |k: &str| args.get(k).map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string));
         if tool == "get_app_state" {
             let now = self.read_window(server, id, cancel)?;
@@ -165,7 +183,9 @@ impl Mcp {
 
     fn learn_windows(&mut self, raw: &str) {
         let Ok(v) = json::parse(raw) else { return };
-        for w in v.get("windows").and_then(Val::as_arr).unwrap_or(&[]) {
+        let Some(all) = v.get("windows").and_then(Val::as_arr) else { return };
+        self.desk.windows.clear();
+        for w in all {
             if let Some(id) = w.get("window_id").and_then(Val::as_u64) {
                 self.learn_window(id, w);
             }
@@ -174,8 +194,13 @@ impl Mcp {
 
     fn learn_window(&mut self, id: u64, w: &Val) {
         let part = |k: &str| clip(w.get_str(k).unwrap_or(""), 80);
-        self.desk.windows.insert(id, format!("{} \"{}\"", part("app_id"), part("title")));
+        self.desk.windows.insert(id, (part("app_id"), part("title")));
     }
+}
+
+/// Models sometimes send the number as text.
+fn window_id(v: &Val) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
 }
 
 fn failed(res: &Val) -> bool {
@@ -219,7 +244,7 @@ mod tests {
             assert!(out.starts_with(&format!("click: done on button \"{}\".", k)) && out.contains(&format!("text box #1: \"{}\"", &"1234"[..=i])), "{}", out);
             assert!(label.contains(&format!("\"target\":\"{}\"", k)) && !out.contains("index"), "{}", label);
         }
-        assert_eq!(m.window_of(r#"{"window_id":7}"#), Some("org.calc \"Calc\""));
+        assert_eq!(m.window_of(r#"{"window_id":7}"#), Some("org.calc \"Calc\"".into()));
         assert!(m.screen_text().contains("org.calc") && m.window_of(r#"{"window_id":8}"#).is_none());
         // typing reports its effect too
         assert!(call(&mut m, "type_text", r#"{"window_id":7,"text":"56"}"#).1.contains("text box #1: \"123456\""));
@@ -270,6 +295,16 @@ mod tests {
         let _ = app.wait();
         println!("window list: {} characters; {:?}", size, ok);
         assert!(ok.iter().all(|x| x.0), "{:?}", ok);
+    }
+
+    #[test]
+    fn a_reused_window_id_belongs_to_its_new_program() {
+        let mut m = calc();
+        m.learn_windows(r#"{"windows":[{"window_id":7,"app_id":"org.calc"},{"window_id":8,"app_id":"zen"}]}"#);
+        m.learn_windows(r#"{"windows":[{"window_id":7,"app_id":"foot"}]}"#);
+        assert_eq!((m.app_of(r#"{"window_id":7}"#), m.app_of(r#"{"window_id":"8"}"#)), (Some("foot"), None));
+        m.learn_windows("no list");
+        assert_eq!(m.app_of(r#"{"window_id":"7"}"#), Some("foot"));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! A turn in laptop mode: runs the tools Qwen calls (laptop, web, memory, computer use) and saves the chat.
 
 use super::chat::run_chat;
-use super::consent::{confirmed, describe_action, has_link, may_be_web, ACTS, RUNS_DOWNLOAD, WEB_SEEN};
+use super::consent::{confirmed, describe_action, has_link, may_be_web, ACTS, GUI_ACTS, RUNS_DOWNLOAD, WEB_SEEN};
 use super::gui::Lent;
+use super::plan::{self, Plan, Verdict};
 use super::{deep, lock, Config, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize};
@@ -34,6 +35,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     };
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
+    let mut plan = Plan::default();
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, cancel| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
@@ -53,14 +55,31 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     agent.run(c, cancel)
                 }
             }
+            (_, Some(_)) if c.name == plan::NAME => match plan.propose(c) {
+                Ok((question, apps)) => plan.answered(confirmed(tx, question, cancel), apps),
+                Err(why) => ("☰ plan ✗".into(), why),
+            },
             (_, Some(m)) if m.is_tool(&c.name) => {
-                if (from_web || chat_web) && mcp::is_mutating(&c.name) && !confirmed(tx, describe_action(ACTS, c, m.window_of(&c.arguments)), cancel) {
-                    (format!("⚙ {}: declined ✗", sanitize::clean(&c.name)), DECLINED.into())
-                } else {
-                    let out = m.run(c, cancel);
-                    // also what the short result leaves out
-                    from_web |= may_be_web(&c.name, &out.1) || may_be_web(&c.name, m.screen_text());
-                    out
+                let verdict = match (from_web || chat_web) && mcp::is_mutating(&c.name) {
+                    false => Verdict::Go,
+                    true if GUI_ACTS.contains(&c.name.as_str()) => {
+                        m.refresh_windows(cancel);
+                        plan.check(c, m.app_of(&c.arguments))
+                    }
+                    true => Verdict::Ask(ACTS),
+                };
+                let name = sanitize::clean(&c.name);
+                match verdict {
+                    Verdict::Refuse(why) => (format!("⚙ {}: not done, not in an approved plan ✗", name), why),
+                    Verdict::Ask(why) if !confirmed(tx, describe_action(why, c, m.window_of(&c.arguments).as_deref()), cancel) => {
+                        (format!("⚙ {}: declined ✗", name), DECLINED.into())
+                    }
+                    _ => {
+                        let out = m.run(c, cancel);
+                        // also what the short result leaves out
+                        from_web |= may_be_web(&c.name, &out.1) || may_be_web(&c.name, m.screen_text());
+                        out
+                    }
                 }
             }
             _ => {

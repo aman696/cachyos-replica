@@ -7,6 +7,7 @@ mod context;
 mod gui;
 mod guard;
 mod laptop;
+mod plan;
 mod prompt;
 mod research;
 #[cfg(test)]

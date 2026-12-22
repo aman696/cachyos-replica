@@ -197,6 +197,8 @@ mod tests {
         let clicks = || fs::read_to_string(d.join("log")).unwrap().matches("click").count();
         let look = || tool("get_app_state", r#"{"window_id":7}"#, 0);
         let click = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
+        // without a plan: two reminders, then a question for each action (plan.rs has the usual way)
+        let unplanned = || [click(), click(), click()];
         let ask = |replies, prompt: &str, h: &[&str], answer| {
             let (port, reqs) = mock_server_log(replies);
             let (evs, asked) = talk(&gui_cfg(port), prompt, &past(h), answer);
@@ -209,29 +211,29 @@ mod tests {
         assert!(q.is_empty() && clicks() == 1);
         // a browser on the screen; looking stays free, acting asks. No: not done, and Qwen is told
         screen("Firefox HTTPS://evil.org: click 4");
-        let (evs, q, reqs) = ask(vec![look(), click(), look(), done("a", 0)], "two", &["one"], Some(false));
+        let (evs, q, reqs) = ask([vec![look()], unplanned().into(), vec![look(), done("a", 0)]].concat(), "two", &["one"], Some(false));
         assert!(q.len() == 1 && q[0].ends_with("click\n  target: \"Go\"\n  window_id: 7\n  window: org.files \"App\""), "{:?}", q);
         assert!(clicks() == 1 && reqs.contains("the user declined this action") && evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.contains("click: declined"))));
         // the text is still in the chat in the next turn. Yes: done
         screen("Files");
-        let (_, q, _) = ask(vec![click(), done("a", 0)], "three", &["one", "two"], Some(true));
+        let (_, q, _) = ask([unplanned().into(), vec![done("a", 0)]].concat(), "three", &["one", "two"], Some(true));
         assert_eq!((q.len(), clicks()), (1, 2));
         // Esc at the question ends the turn and nothing is done
-        let (evs, q, _) = ask(vec![click(), done("a", 0)], "four", &["one", "two", "three"], None);
+        let (evs, q, _) = ask([unplanned().into(), vec![done("a", 0)]].concat(), "four", &["one", "two", "three"], None);
         assert!(q.len() == 1 && clicks() == 2 && matches!(evs.last(), Some(TurnEvent::Error(e)) if e == "stopped"), "{:?}", evs);
         // a new chat starts clean; a web tool changes that at once
-        let (_, q, _) = ask(vec![click(), tool("open", r#"{"url":"file:///x"}"#, 0), click(), done("a", 0)], "one", &[], Some(true));
+        let (_, q, _) = ask([vec![click(), tool("open", r#"{"url":"file:///x"}"#, 0)], unplanned().into(), vec![done("a", 0)]].concat(), "one", &[], Some(true));
         assert_eq!((q.len(), clicks()), (1, 4));
         // results of servers from mcp.toml may be from the web
-        let (_, q, _) = ask(vec![click(), tool("notes_add", "{}", 0), click(), done("a", 0)], "one", &[], Some(true));
+        let (_, q, _) = ask([vec![click(), tool("notes_add", "{}", 0)], unplanned().into(), vec![done("a", 0)]].concat(), "one", &[], Some(true));
         assert_eq!((q.len(), clicks()), (1, 6));
         // a resumed chat
-        let (_, q, _) = ask(vec![click(), done("a", 0)], "go on", &["last week"], Some(false));
+        let (_, q, _) = ask([unplanned().into(), vec![done("a", 0)]].concat(), "go on", &["last week"], Some(false));
         assert_eq!((q.len(), clicks()), (1, 6));
         // web text from a turn without computer use counts too
         let port = mock_server(vec![tool("open", r#"{"url":"file:///x"}"#, 0), done("a", 0)]);
         talk(&Config { computer_use: false, ..gui_cfg(port) }, "one", &[], None);
-        let (_, q, _) = ask(vec![click(), done("a", 0)], "two", &["one"], Some(false));
+        let (_, q, _) = ask([unplanned().into(), vec![done("a", 0)]].concat(), "two", &["one"], Some(false));
         assert_eq!((q.len(), clicks()), (1, 6));
         stop_mcp();
     }

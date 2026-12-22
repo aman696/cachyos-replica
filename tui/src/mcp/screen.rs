@@ -173,7 +173,7 @@ pub(super) fn pick<'a>(items: &'a [Item], target: &str, nth: Option<u64>, edit: 
     }
     let is = |i: &Item, low: bool| {
         let same = |a: &str, b: &str| if low { a.to_lowercase() == b.to_lowercase() } else { a == b };
-        (!i.name.is_empty() && (same(&i.name, bare) || same(&i.name, &want))) || same(&i.title(), &want)
+        (!i.name.is_empty() && (same(&i.name, bare) || same(&i.name, &want))) || same(&i.title(), &want) || same(&plain(&i.line(), NAME_CAP + 50), &want)
     };
     let mut found: Vec<&Item> = items.iter().filter(|i| is(i, false)).collect();
     if found.is_empty() {
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn elements_are_found_by_name_only() {
         let t = tree(CALC);
-        for (target, index) in [("3", 7), ("\"3\"", 7), ("button \"3\"", 7), ("C", 6), ("c", 6), ("x", 11), ("( )", 12), ("Button \"c\"", 6)] {
+        for (target, index) in [("3", 7), ("\"3\"", 7), ("button \"3\"", 7), ("C", 6), ("c", 6), ("x", 11), ("( )", 12), ("Button \"c\"", 6), ("button \"C\" (Clear Display)", 6)] {
             assert_eq!(pick(&t, target, None, false).unwrap().index, index, "{}", target);
         }
         assert_eq!(pick(&t, "text box #2", None, true).unwrap().index, 5);
