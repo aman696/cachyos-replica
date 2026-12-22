@@ -13,9 +13,10 @@ const LIST_MAX: usize = 250;
 const NEW_MAX: usize = 20;
 const GONE_MAX: usize = 8;
 
-/// One line without characters nobody can see: the model could not repeat them.
+/// One line without characters nobody can see (the model could not repeat them) and without the marks browsers put where
+/// another element stands.
 fn plain(s: &str, n: usize) -> String {
-    let hidden = |c: char| matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff);
+    let hidden = |c: char| matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xfffc);
     clip(&s.replace(hidden, ""), n)
 }
 
@@ -31,7 +32,9 @@ pub(super) struct Item {
     inside: String,
     detail: String,
     acts: bool,
-    editable: bool,
+    pub(super) editable: bool,
+    /// Plain text of a page: the element around it. Pieces with the same one are joined.
+    text_in: Option<u64>,
 }
 
 impl Item {
@@ -57,9 +60,10 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let Some(index) = num(node, "index") else { continue };
         let (role, name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
-        // "win.close" and the like are shortcuts of the whole window, not something this element does
+        // not something this element does: "win.close" and the like are shortcuts of the whole window, and browsers offer
+        // "clickAncestor" on all text
         let acts = node.get("actions").and_then(Val::as_arr).is_some_and(|a| {
-            a.iter().filter_map(|x| x.as_str().or_else(|| x.get_str("name"))).any(|x| !x.contains('.'))
+            a.iter().filter_map(|x| x.as_str().or_else(|| x.get_str("name"))).any(|x| !x.contains('.') && x != "clickAncestor")
         });
         let editable = has("editable") && !has("read-only");
         let mut around = Vec::new();
@@ -77,8 +81,17 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         }
         let secret = role.contains("password");
         let content = node.get("text").and_then(|t| t.get_str("content")).filter(|_| !secret).map(|t| plain(t, TEXT_CAP)).unwrap_or_default();
-        let field = editable || node.get("supports_editable_text").and_then(Val::as_bool) == Some(true);
+        // (browsers say of all text that it supports editing)
+        let field = editable || matches!(role.as_str(), "text box" | "entry");
         if matches!(role.as_str(), "application" | "window") || (name.is_empty() && content.is_empty() && !field && !acts) {
+            continue;
+        }
+        if name.is_empty() && !field && !acts && !secret {
+            let parent = num(node, "parent_index");
+            match out.last_mut().filter(|i| i.text_in.is_some() && i.text_in == parent && i.label.len() < TEXT_CAP) {
+                Some(i) => i.label = format!("{} {}\"", &i.label[..i.label.len() - 1], content),
+                None => out.push(Item { index, role: "text".into(), label: format!("\"{}\"", content), text_in: parent, ..Item::default() }),
+            }
             continue;
         }
         let label = if name.is_empty() {
@@ -115,7 +128,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
         shown.insert(index, out.len());
-        out.push(Item { index, role, label, name, inside, detail, acts, editable });
+        out.push(Item { index, role, label, name, inside, detail, acts, editable, text_in: None });
     }
     out
 }
@@ -245,6 +258,19 @@ mod tests {
         assert!(e.contains("1: button \"Close\" in \"Left\"") && e.contains("2: button \"Close\" in \"Right\"") && !e.contains("3:"), "{}", e);
         assert_eq!(pick(&t, "Close", Some(2), false).unwrap().index, 4);
         assert!(pick(&t, "Close", Some(0), false).is_err() && pick(&t, "Close", Some(3), false).is_err());
+    }
+
+    #[test]
+    fn the_words_of_a_web_page_are_one_line() {
+        let word = |i: u32, w: &str| format!(r#"{{"index":{},"parent_index":2,"role":"section","actions":["clickAncestor"],"supports_editable_text":true,"text":{{"content":"{}"}}}}"#, i, w);
+        let t = tree(&format!(
+            r#"[{{"index":2,"role":"section","supports_editable_text":true,"text":{{"content":"\ufffc \ufffc"}}}},{},{},
+            {{"index":5,"role":"entry","name":"type here","states":["editable","enabled"],"actions":["activate"]}},
+            {{"index":6,"parent_index":5,"role":"section","text":{{"content":"Time left:"}}}}]"#,
+            word(3, "check"), word(4, "farm")
+        ));
+        assert_eq!(listing(&t, ""), "text \"check farm\"\nentry \"type here\": \"\"\ntext \"Time left:\"");
+        assert!(pick(&t, "type here", None, false).unwrap().editable && pick(&t, "check", None, false).is_err());
     }
 
     #[test]

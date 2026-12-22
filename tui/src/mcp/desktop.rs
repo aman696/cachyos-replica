@@ -14,6 +14,8 @@ use std::time::Duration;
 
 /// Time for a window to show the effect of an action.
 const SETTLE: Duration = Duration::from_millis(250);
+/// Elements of a window that are read; web pages have thousands.
+const NODES: f64 = 6000.0;
 const FILE_CAP: u64 = 4 * 1024 * 1024;
 
 /// What is kept from the last calls.
@@ -104,17 +106,21 @@ impl Mcp {
             }
         }
         let mut done = format!("{}: done.", tool);
+        let mut remote = tool;
         if matches!(tool, "click" | "set_value" | "perform_action") {
             let target = word("target").ok_or("target is missing: the name of the element as get_app_state shows it")?;
             let nth = args.get("nth").filter(|v| !matches!(v, Val::Null)).map(|v| v.as_u64().ok_or("nth must be a whole number from 1")).transpose()?;
             let now = self.read_window(server, id, cancel)?;
             let item = pick(&now.items, &target, nth, tool == "set_value")?;
             done = format!("{}: done on {}.", tool, item.title());
+            if tool == "click" && item.editable {
+                remote = "perform_action"; // a click into a field would need the mouse; its own action gives it the focus
+            }
             send.insert("element_index".into(), Val::Num(item.index as f64));
             send.insert("snapshot_id".into(), now.snapshot);
             self.desk.last = Some((id, now.items));
         }
-        let res = self.request(server, tool, Val::Obj(send), cancel)?;
+        let res = self.request(server, remote, Val::Obj(send), cancel)?;
         let raw = raw_text(&res);
         let said = json::parse(&raw).ok();
         if failed(&res) || said.as_ref().and_then(|v| v.get("ok")).and_then(Val::as_bool) == Some(false) {
@@ -138,7 +144,7 @@ impl Mcp {
     }
 
     fn read_window(&mut self, server: usize, id: u64, cancel: &AtomicBool) -> Result<Reading, String> {
-        let args = obj([("window_id", Val::Num(id as f64)), (SHOT_ON, Val::Bool(false))]);
+        let args = obj([("window_id", Val::Num(id as f64)), (SHOT_ON, Val::Bool(false)), ("max_nodes", Val::Num(NODES))]);
         let res = self.request(server, "get_app_state", args, cancel)?;
         let raw = raw_text(&res);
         self.desk.raw.push_str(&raw);
