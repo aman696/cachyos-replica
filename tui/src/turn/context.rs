@@ -116,7 +116,7 @@ const SUMMARY_THINK: u64 = 1500;
 pub(super) fn summary_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], cut: usize) -> String {
     let mut ask = msgs[..cut].to_vec();
     ask.push(engine::msg("user", compact::ASK));
-    let defs = cfg.chat.then(|| chat_tool_defs(cfg.mem().is_some(), mcp));
+    let defs = if cfg.chat { chat_tool_defs(cfg, mcp) } else { None };
     // laptop mode: the same tools and level as in the chat, or the engine would read everything again
     let effort = if cfg.chat { think.effort() } else { "" };
     let budget = (effort != "off").then_some(SUMMARY_THINK);

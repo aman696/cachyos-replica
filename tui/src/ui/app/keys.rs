@@ -19,7 +19,14 @@ impl App {
             KeyCode::Char('y') | KeyCode::Char('Y') if self.confirm_t0.elapsed() >= CONFIRM_PAUSE => true,
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => false,
             KeyCode::Char('c') if ctrl => false,
-            _ => {
+            k => {
+                match k {
+                    KeyCode::Down => self.confirm_scroll += 1,
+                    KeyCode::PageDown => self.confirm_scroll += 8,
+                    KeyCode::Up => self.confirm_scroll = self.confirm_scroll.saturating_sub(1),
+                    KeyCode::PageUp => self.confirm_scroll = self.confirm_scroll.saturating_sub(8),
+                    _ => {}
+                }
                 self.confirm_t0 = Instant::now();
                 return Action::None;
             }
@@ -55,6 +62,9 @@ impl App {
             }
             if cmd.eq_ignore_ascii_case("model") {
                 return self.model(arg.trim());
+            }
+            if cmd.eq_ignore_ascii_case("schedule") {
+                return self.schedule(arg.trim());
             }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };

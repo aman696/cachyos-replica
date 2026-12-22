@@ -1,6 +1,6 @@
 //! Computer use: the MCP servers live between turns and are lent to one laptop turn at a time.
 
-use super::{lock, stage, Config, StageState, TurnEvent};
+use super::{lock, stage, Config, StageState, ToolScope, TurnEvent};
 use crate::json;
 use crate::mcp::Mcp;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 pub(super) fn gui_allowed(cfg: &Config) -> bool {
-    cfg.computer_use && cfg.chat && cfg.force_net.as_deref() != Some("tor")
+    cfg.computer_use && cfg.chat && cfg.tools == ToolScope::Full && cfg.force_net.as_deref() != Some("tor")
 }
 
 /// The MCP servers between turns. A turn takes them out and gives them back at its end, so this lock is only ever held

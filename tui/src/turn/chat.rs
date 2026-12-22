@@ -2,6 +2,7 @@
 
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
+use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::{deep, Config, TurnEvent};
@@ -193,9 +194,9 @@ pub(super) fn run_chat(
     let mut msgs = chat_msgs(cfg, history);
     let turn_start = msgs.len(); // where the current prompt is
     msgs.push(engine::msg("user", &user_text(cfg, prompt)));
-    let defs = chat_tool_defs(cfg.mem().is_some(), mcp);
+    let defs = chat_tool_defs(cfg, mcp);
     let mcp_tokens = compact::est_tokens(mcp); // can be many, and the engine has not counted them at first
-    let think = cfg.think.resolve(prompt, history, deep(cfg), cfg.abliterated && cfg.chat);
+    let think = cfg.think.resolve(own_words(cfg, prompt), history, deep(cfg), cfg.abliterated && cfg.chat);
     if cfg.think == Think::Auto && think != Think::Low {
         let _ = tx.send(TurnEvent::Log(format!("thinking: {}", think.name())));
     }
@@ -233,7 +234,7 @@ pub(super) fn run_chat(
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found."));
         }
         turn.make_room()?;
-        let body = chat_request(cfg, think, &turn.msgs, if last { None } else { Some(&defs) });
+        let body = chat_request(cfg, think, &turn.msgs, if last { None } else { defs.as_ref() });
         let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
         if calls.is_empty() {
             let Some(text) = turn.check_reply(&text, last, unread)? else { continue };

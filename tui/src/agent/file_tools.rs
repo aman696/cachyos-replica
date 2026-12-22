@@ -13,14 +13,28 @@ const LINE_CAP: usize = 4000;
 /// After the shown part, count at most this many more bytes to report the number of lines.
 const COUNT_CAP: usize = 64 * 1024 * 1024;
 
+/// An absolute pattern without a path: the last folder without wildcards, and the pattern below it.
+pub(super) fn glob_start(pattern: &str, path: &str) -> Option<(String, String)> {
+    if !path.is_empty() || !pattern.starts_with(['/', '~']) {
+        return None;
+    }
+    let wild = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+    let i = pattern[..wild].rfind('/')?;
+    Some((pattern[..i.max(1)].to_string(), format!("./{}", &pattern[i + 1..])))
+}
+
+/// The options that decide which files ripgrep opens. The check for private files lists them with the same ones.
+pub(super) fn rg_file_args(filter: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--no-config".to_string(), "--hidden".to_string()];
+    args.extend(filter.filter(|g| !g.trim().is_empty()).map(|g| format!("--glob={}", g)));
+    args.extend(files::SKIP.map(|d| format!("--glob=!{}", d)));
+    args
+}
+
 impl Agent {
     pub(super) fn glob(&self, pattern: &str, path: &str, cancel: &AtomicBool) -> Result<String, String> {
-        // an absolute pattern: search from its last folder without wildcards
-        if path.is_empty() && pattern.starts_with(['/', '~']) {
-            let wild = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
-            if let Some(i) = pattern[..wild].rfind('/') {
-                return self.glob(&format!("./{}", &pattern[i + 1..]), &pattern[..i.max(1)], cancel);
-            }
+        if let Some((dir, rest)) = glob_start(pattern, path) {
+            return self.glob(&rest, &dir, cancel);
         }
         files::glob(&self.path(path), path, pattern, cancel)
     }
@@ -34,15 +48,12 @@ impl Agent {
         // the pattern is an argument and never part of the script
         let mut cmd = Command::new("bash");
         cmd.args(["-c", &format!("rg \"$@\" 2>&1 | head -n {}; exit ${{PIPESTATUS[0]}}", files::GREP_MAX + 1), "rg"]);
-        cmd.args(["--no-config", "--no-heading", "--line-number", "--with-filename", "--color=never", "--hidden", "--sort=path"]);
+        cmd.args(["--no-heading", "--line-number", "--with-filename", "--color=never", "--sort=path"]);
         cmd.args(["--max-columns=300", "--max-columns-preview"]);
         if ignore_case {
             cmd.arg("--ignore-case");
         }
-        if let Some(g) = filter.filter(|g| !g.trim().is_empty()) {
-            cmd.arg(format!("--glob={}", g));
-        }
-        cmd.args(files::SKIP.map(|d| format!("--glob=!{}", d)));
+        cmd.args(rg_file_args(filter));
         cmd.arg(format!("--regexp={}", pattern)).arg("--").arg(if path.is_empty() { Path::new("./") } else { &base });
         let (text, code) = self.run_command(cmd, cancel, None);
         let mut lines: Vec<String> = text.lines().map(|l| l.strip_prefix("./").unwrap_or(l).to_string()).collect();

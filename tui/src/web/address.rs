@@ -1,5 +1,6 @@
-//! Which addresses the web tools may open: public http(s) hosts only.
+//! Which addresses the web tools may open (public http(s) hosts only), and links made absolute.
 
+use super::html::decode_entities;
 use std::net::IpAddr;
 
 /// http/https only; no local, private or onion hosts.
@@ -23,6 +24,10 @@ pub(super) fn url_allowed(url: &str) -> Result<(), String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
         return Err("URL has no host".into());
+    }
+    // curl turns look-alike signs into plain ones: 127。0。0。1 would be this laptop
+    if !host.is_ascii() {
+        return Err("the host name has non-ASCII letters; use its xn-- form".into());
     }
     if host == "localhost" || [".localhost", ".local", ".lan", ".internal", ".home", ".cachy", ".onion", ".arpa"].iter().any(|s| host.ends_with(s)) {
         return Err(format!("{} is a local or onion host (not allowed in chat mode)", host));
@@ -60,6 +65,104 @@ fn ip_public(ip: &IpAddr) -> bool {
     }
 }
 
+/// `href` as an absolute http(s) address without its #part, the way browsers read it. None: it leads to no other page.
+pub(super) fn resolve(base: &str, href: &str) -> Option<String> {
+    if href.len() > 2000 {
+        return None;
+    }
+    let h: String = decode_entities(href).trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let h = h.split('#').next().unwrap_or("");
+    if h.is_empty() || h.chars().any(|c| c.is_control() || c == '\u{fffd}') {
+        return None;
+    }
+    let (path, query) = h.split_once('?').map_or((h, None), |(p, q)| (p, Some(q)));
+    let path = path.replace('\\', "/");
+    let (base_scheme, base_rest) = base.split_once("://")?;
+    let base_rest = base_rest.split('#').next().unwrap_or("");
+    let (base_rest, base_query) = base_rest.split_once('?').map_or((base_rest, None), |(p, q)| (p, Some(q)));
+    let (base_auth, base_path) = base_rest.split_at(base_rest.find('/').unwrap_or(base_rest.len()));
+
+    let scheme = path.split_once(':').filter(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let (scheme, rest) = match scheme {
+        Some((s, r)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => (s.to_ascii_lowercase(), r),
+        Some(_) => return None, // javascript:, mailto:, data: ...
+        None => (base_scheme.to_string(), path.as_str()),
+    };
+    let (auth, full, query) = if rest.starts_with("//") {
+        let r = rest.trim_start_matches('/');
+        let (a, p) = r.split_at(r.find('/').unwrap_or(r.len()));
+        (a, p.to_string(), query)
+    } else if rest.len() != path.len() {
+        return None; // "https:page": too odd to guess
+    } else if rest.is_empty() {
+        (base_auth, base_path.to_string(), query.or(base_query))
+    } else if rest.starts_with('/') {
+        (base_auth, rest.to_string(), query)
+    } else {
+        (base_auth, format!("{}/{}", base_path.rsplit_once('/').map_or("", |x| x.0), rest), query)
+    };
+    let mut out = format!("{}://{}{}", scheme, authority(auth, &scheme)?, encode(&no_dots(&full)));
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(&encode(q));
+    }
+    Some(out)
+}
+
+/// Lowercase host, with the port if it is not the usual one. Only plain ASCII hosts: others can turn into a local
+/// address or look like another site. User info is refused, not removed.
+fn authority(auth: &str, scheme: &str) -> Option<String> {
+    let a = auth.to_ascii_lowercase();
+    if a.is_empty() || !a.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)) {
+        return None;
+    }
+    let (h, port) = match a.rsplit_once(':') {
+        Some((h, p)) if !p.contains(']') => (h, p),
+        _ => return Some(a),
+    };
+    if port.is_empty() {
+        return Some(h.to_string());
+    }
+    match port.parse::<u16>().ok()? {
+        80 if scheme == "http" => Some(h.to_string()),
+        443 if scheme == "https" => Some(h.to_string()),
+        n => Some(format!("{}:{}", h, n)),
+    }
+}
+
+/// Path without `.` and `..`; it always starts with a slash.
+fn no_dots(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut parts = path.strip_prefix('/').unwrap_or(path).split('/').peekable();
+    while let Some(p) = parts.next() {
+        let plain = p.to_ascii_lowercase().replace("%2e", ".");
+        if plain == ".." {
+            out.pop();
+        }
+        if plain != "." && plain != ".." {
+            out.push(p);
+        } else if parts.peek().is_none() {
+            out.push(""); // "a/.." is the folder: keep its last slash
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// Percent-encode what may not stand in an address.
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_graphic() && !b"\"<>`{}|^\\".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +179,13 @@ mod tests {
         ] {
             assert!(url_allowed(bad).is_err(), "{} should be refused", bad);
         }
+    }
+
+    #[test]
+    fn look_alike_hosts_are_refused() {
+        for u in ["http://127。0。0。1/", "http://１２７.0.0.1/", "https://ⓛocalhost.local/", "https://münchen.de/"] {
+            assert!(url_allowed(u).is_err(), "{}", u);
+        }
+        assert!(url_allowed("https://xn--mnchen-3ya.de/").is_ok());
     }
 }

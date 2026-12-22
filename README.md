@@ -18,6 +18,7 @@ Paths, images and the model launcher are set up for the owner's laptop. On anoth
 | `kestrel dark` | Dark web research over Tor, in the VM. Always the abliterated model |
 | `kestrel abl` | Abliterated Qwen in laptop mode |
 | `kestrel watch` | Digest of new feed items, releases and search results ([guide](docs/usage/watch.md)) |
+| `kestrel schedule` | Prompts that run by themselves at set times, read-only ([guide](docs/usage/schedules.md)) |
 | `kestrel "question"` | One answer in the terminal, then exit |
 
 A command counts only as the first word. For a prompt that starts with one: `kestrel -- dark matter?`
@@ -30,6 +31,7 @@ A command counts only as the first word. For a prompt that starts with one: `kes
 | `--restart` | Stops a running Qwen first. Needed to start with another model than the running one, or to turn on `--low-ram` |
 | `--profile plain\|short\|deep` | How deep research goes |
 | `--think auto\|off\|low\|normal\|high` | How much Qwen thinks in laptop mode (default `auto`) |
+| `--tools full\|readonly\|web\|none` | What Qwen may use in laptop mode (default `full`). `readonly`: web and reading files; `web`: web only, plus looking up saved notes |
 | `--abliterated` | Abliterated Qwen in the VM; with `--chat` in laptop mode |
 | `--net tor` | Dark web research in the VM with the chosen model, so normal Qwen unless you add `--abliterated` |
 
@@ -46,6 +48,7 @@ Inside kestrel:
 | `/resume` | Lists saved chats; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
 | `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one (L) |
+| `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
 (L) = laptop mode only. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line.
@@ -72,6 +75,7 @@ Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`,
 - **For web questions prefer the normal model.** The abliterated one is easier to fool ([test results](docs/HANDOFF.md#injection-test-in-kestrel)).
 - `bash` commands have a memory limit (4 GiB) and a time limit (120 s). They protect against runaway commands, not against attacks.
 - **The dark web runs only in the VM.** There Qwen has no laptop tools, files or memory. A host check (`search/gate.py`) inspects every result.
+- **Scheduled tasks can only read.** Nobody watches them, so they get no shell, no file changes and no desktop. Their timer is off until you turn it on. Their results come from web text and can be wrong.
 - **Qwen can see and use your desktop windows** (`--no-computer-use` turns this off). Once web text is in the chat, it must show a plan first and needs your yes; pay, delete, send and install buttons and terminals ask again.
 
 More: [SECURITY.md](SECURITY.md).
@@ -86,7 +90,7 @@ More: [SECURITY.md](SECURITY.md).
 | `net/` | Network filter for VMs (WARP or Tor), service channel |
 | `search/` | deepscout: research VM, host gate (submodule) |
 | `bin/` | Commands: `kestrel`, `cachy`, `cachy-research`, `searxng-host` |
-| `scripts/` | `kestrel-watch`, tests, lint, SearXNG install |
+| `scripts/` | `kestrel-watch`, `kestrel-schedule`, tests, lint, SearXNG install |
 | `docs/` | [Usage](docs/usage/README.md), [installation](docs/installation/README.md), [architecture](docs/architecture/README.md), [decisions](docs/decisions/README.md), [handoff](docs/HANDOFF.md) |
 | `trust/` | Hashes of trusted VM images (the real records are not in git) |
 
@@ -105,7 +109,7 @@ You need none of these for daily use. An empty default means "not set".
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
 | `KESTREL_GUI_INDICATOR` | `1` | `0` turns off the mark on the screen while Qwen uses a window |
-| `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` only |
+| `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` and `kestrel schedule` only. The kestrel screen does not use it, so with it set the two do not share scheduled tasks |
 | `XDG_DATA_HOME` | `~/.local/share` | kestrel keeps its data in `kestrel/` below it |
 | `NO_COLOR` | | Any value turns colours off |
 

@@ -202,6 +202,16 @@ mod tests {
     }
 
     #[test]
+    fn js_page_gives_its_rendered_links() {
+        let html = r"<p>Rendered<\/p><a href=item\/1>One<\/a>";
+        let f = Fake::new("links", &reply("https://app.example.com/new/home", 200, html));
+        let mut w = f.web(&SHELL.replace("<body>", "<body><a href=/old></a>"));
+        let (_, res) = open_app(&mut w);
+        assert!(res.ends_with("[1 link found on this page; use links to list or filter them]"), "{}", res);
+        assert!(w.knows_url("https://app.example.com/new/item/1") && !w.knows_url("http://app.example.com/old"));
+    }
+
+    #[test]
     fn js_fallback_only_when_needed() {
         let f = Fake::new("gate", &reply("http://app.example.com/", 200, "<p>JS<\\/p>"));
         let long = format!("<script>x</script><p>{}</p>", "real text here ".repeat(30));

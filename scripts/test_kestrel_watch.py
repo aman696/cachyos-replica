@@ -219,6 +219,7 @@ d = fresh(ONE); code, out = run('--on-battery'); check('--on-battery runs', 'Ite
 d = fresh(ONE); code, out = run('--no-summary'); check('--no-summary runs on battery', 'Item 1' in text(d), out)
 power('1'); eng = listener(); keep, busy.ENGINE = busy.ENGINE, eng.getsockname()
 untouched('Qwen in use: left alone', 0, 'already in use')
+untouched('Qwen in use: kestrel-schedule is told so', 4, 'already in use', '--skip-code')
 busy.ENGINE = keep; eng.close()
 (busy.PROC / '77').mkdir(); (busy.PROC / '77/comm').write_text('python3\n'); (busy.PROC / '77/cmdline').write_bytes(b'python3\0-I\0/x/scripts/qwen4_linux.py\0')
 untouched('Qwen starting: left alone', 0, 'already in use')

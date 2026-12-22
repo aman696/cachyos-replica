@@ -4,12 +4,12 @@ use super::{arg, Web};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TIME_RANGES: [&str; 4] = ["day", "week", "month", "year"];
 const CATEGORIES: [&str; 4] = ["general", "news", "it", "science"];
@@ -49,14 +49,28 @@ pub(super) fn parse_searx(body: &str, max_hits: usize) -> Result<Vec<Hit>, Strin
 }
 
 /// Plain HTTP/1.0 GET to a loopback port (SearXNG).
-fn http_get_local(port: u16, path: &str, timeout: Duration) -> Result<String, String> {
+fn http_get_local(port: u16, path: &str, timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
     let addr = ("127.0.0.1", port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no addr")?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| format!("search engine not running on 127.0.0.1:{}", port))?;
-    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
     let req = format!("GET {} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAccept: application/json\r\n\r\n", path, port);
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    s.take(8 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| format!("search read failed: {}", e))?;
+    let (end, mut part) = (Instant::now() + timeout, [0; 16 * 1024]);
+    while buf.len() < 8 * 1024 * 1024 {
+        match s.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&part[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(e) => return Err(format!("search read failed: {}", e)),
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        if Instant::now() >= end {
+            return Err("search read failed: it took too long".into());
+        }
+    }
     let txt = String::from_utf8_lossy(&buf);
     let (head, body) = txt.split_once("\r\n\r\n").ok_or("bad HTTP reply from search engine")?;
     if !head.lines().next().unwrap_or("").contains(" 200") {
@@ -87,6 +101,27 @@ pub fn searxng_host(root: &Path, action: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Start SearXNG and wait for it, at most until `cancel`.
+fn start_searxng(root: &Path, port: u16, cancel: &AtomicBool) {
+    let start = Command::new(root.join("bin/searxng-host")).arg("start").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = start else { return };
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s.success() && port_up(port),
+            Ok(None) if cancel.load(Ordering::SeqCst) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break true; // it can be on its way already, so it is stopped at exit
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(_) => break false,
+        }
+    };
+    if ok {
+        SEARX_STARTED.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Optional argument that must be exactly one of `allowed`. Absent, null and "" mean not given.
 fn choice(call: &ToolCall, k: &str, allowed: &[&'static str]) -> Result<Option<&'static str>, String> {
     let args = json::parse(&call.arguments).unwrap_or(Val::Null);
@@ -105,7 +140,7 @@ fn choice(call: &ToolCall, k: &str, allowed: &[&'static str]) -> Result<Option<&
 
 impl Web {
     /// The `search` tool: (activity line, result text).
-    pub(super) fn search(&self, call: &ToolCall) -> (String, String) {
+    pub(super) fn search(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
         let Some(q) = arg(call, "q") else { return ("⌕ search (no query)".into(), "Error: search needs {\"q\": \"...\"}.".into()) };
         let q: String = sanitize::clean(&q).chars().take(200).collect();
         let mut label = format!("⌕ search \"{}\"", q);
@@ -122,12 +157,10 @@ impl Web {
         }
         if !port_up(self.search_port) {
             if let Some(root) = &self.repo_root {
-                if searxng_host(root, "start") && port_up(self.search_port) {
-                    SEARX_STARTED.store(true, Ordering::SeqCst);
-                }
+                start_searxng(root, self.search_port, cancel);
             }
         }
-        let res = http_get_local(self.search_port, &path, Duration::from_secs(20)).and_then(|b| parse_searx(&b, self.limits().hits));
+        let res = http_get_local(self.search_port, &path, Duration::from_secs(20), cancel).and_then(|b| parse_searx(&b, self.limits().hits));
         match res {
             Ok(h) if h.is_empty() => (label, format!("No results for \"{}\".", q)),
             Ok(h) => {
@@ -135,6 +168,7 @@ impl Web {
                 for (i, x) in h.iter().enumerate() {
                     s.push_str(&format!("{}. {} — {}\n   {}\n", i + 1, x.title, x.url, x.snippet));
                 }
+                self.remember_found(h.into_iter().map(|x| x.url));
                 (label, s)
             }
             Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),

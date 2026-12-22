@@ -14,7 +14,7 @@ from .untrusted import Problem, clean, say
 
 SEARXNG_HOST = str(Path(__file__).resolve().parent.parent.parent / 'bin/searxng-host')
 NOTIFY = 'notify-send'
-OK, FAILED, BAD_CONFIG, NO_WARP = 0, 1, 2, 3
+OK, FAILED, BAD_CONFIG, NO_WARP, SKIPPED = 0, 1, 2, 3, 4   # SKIPPED only with --skip-code, for kestrel-schedule
 
 
 def read_watches(watches, state):
@@ -108,10 +108,10 @@ def run(args, folder):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             say('another run is still going; nothing done')
-            return OK
+            return SKIPPED if args.skip_code else OK
     if model and (why := not_now(args)):
         say(f'{why}; nothing done, the next run catches up (or use --no-summary for a plain list)')
-        return OK
+        return SKIPPED if args.skip_code else OK
     if not port_up(fetching.WARP):
         say(f'WARP is not running (no proxy on {fetching.WARP[0]}:{fetching.WARP[1]}); nothing is fetched without it')
         return NO_WARP
@@ -130,7 +130,7 @@ def run(args, folder):
             # reading the feeds took a while
             if why := not_now(args):
                 say(f'{why}; nothing done, the next run catches up')
-                return OK
+                return SKIPPED if args.skip_code else OK
             some, rest = new[:settings['max_items']], new[settings['max_items']:]
             why = summarise(some, args)
             if why:
@@ -160,6 +160,7 @@ def main(argv=None):
     one.add_argument('--dry-run', action='store_true', help='show new items only: no Qwen, nothing saved')
     p.add_argument('--no-summary', action='store_true', help='list titles and links without Qwen (also works on battery)')
     p.add_argument('--on-battery', action='store_true', help='run on battery power too')
+    p.add_argument('--skip-code', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--notify', action='store_true', help='show a desktop notification when there is something new')
     args = p.parse_args(argv)
     for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, lambda n, _: sys.exit(128 + n))   # so that what was started is stopped again

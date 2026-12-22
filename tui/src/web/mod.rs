@@ -1,11 +1,12 @@
 //! Web tools for chat mode: `search` (host SearXNG on loopback), `open` (fetch a page through WARP with curl and turn
-//! it into text) and `find` (best passages from opened pages). Qwen decides when to call them.
+//! it into text), `find` (best passages from opened pages) and `links` (where opened pages lead). Qwen decides when to call them.
 //! Everything returned to the model is sanitized, size-capped text from untrusted pages.
 
 mod address;
 mod fetch;
 mod html;
 mod javascript;
+mod links;
 mod pages;
 mod search;
 #[cfg(test)]
@@ -25,6 +26,9 @@ use std::time::Duration;
 
 pub const SEARXNG_PORT: u16 = 8890;
 pub const WARP_SOCKS: &str = "127.0.0.1:40000";
+
+/// Search result addresses remembered for `knows_url`.
+const MAX_FOUND: usize = 500;
 
 /// How much one turn may collect.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,7 +52,8 @@ pub fn tool_defs() -> Val {
         r#"[
  {"type":"function","function":{"name":"search","description":"Search the web (surface web, via our SearXNG). Returns titles, URLs and snippets.","parameters":{"type":"object","properties":{"q":{"type":"string","description":"search query"},"time_range":{"type":"string","enum":["day","week","month","year"]},"categories":{"type":"string","enum":["general","news","it","science"]}},"required":["q"]}}},
  {"type":"function","function":{"name":"open","description":"Open a web page (http/https URL, usually from search results) and read its text. Returns a page id like P1 and the start of the text.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
- {"type":"function","function":{"name":"find","description":"Find the passages most relevant to a query inside opened pages (all, or one page id).","parameters":{"type":"object","properties":{"q":{"type":"string"},"page":{"type":"string","description":"optional page id, e.g. P2"}},"required":["q"]}}}
+ {"type":"function","function":{"name":"find","description":"Find the passages most relevant to a query inside opened pages (all, or one page id).","parameters":{"type":"object","properties":{"q":{"type":"string"},"page":{"type":"string","description":"optional page id, e.g. P2"}},"required":["q"]}}},
+ {"type":"function","function":{"name":"links","description":"List the links of opened pages, to go on from a page to the ones it links to. Open a link to read it.","parameters":{"type":"object","properties":{"page":{"type":"string","description":"optional page id, e.g. P2"},"find":{"type":"string","description":"optional: only links with these words in their text or address"}}}}}
 ]"#,
     )
     .expect("static tool defs")
@@ -61,6 +66,8 @@ pub struct Web {
     pub pages: Pages,
     /// Addresses of all pages opened in this turn, before and after redirects.
     pub read: Vec<String>,
+    /// Addresses from the search results of this turn, the newest `MAX_FOUND`.
+    pub found: Vec<String>,
     /// A search or an open was tried.
     pub used: bool,
     /// Repo root with `bin/searxng-host`; used to start SearXNG the first time it is needed.
@@ -80,6 +87,7 @@ impl Default for Web {
             socks: WARP_SOCKS.into(),
             pages: Pages::default(),
             read: Vec::new(),
+            found: Vec::new(),
             used: false,
             repo_root: None,
             deep: false,
@@ -103,11 +111,32 @@ fn short_url(u: &str) -> String {
 }
 
 impl Web {
+    /// Did exactly this address come from a search result of this turn, a link of a page still held, or an opened page?
+    /// Then opening it tells the site nothing that Qwen made up.
+    pub fn knows_url(&self, url: &str) -> bool {
+        self.found.iter().chain(&self.read).any(|u| u == url) || self.pages.pages.iter().any(|p| p.url == url || p.links.iter().any(|l| l.1 == url))
+    }
+
+    /// Is it a search result or an opened page, and not only a link? A site chooses the links of its pages itself.
+    pub fn found_or_read(&self, url: &str) -> bool {
+        self.found.iter().chain(&self.read).any(|u| u == url)
+    }
+
+    fn remember_found(&mut self, urls: impl Iterator<Item = String>) {
+        for u in urls {
+            if !self.found.contains(&u) {
+                self.found.push(u);
+            }
+        }
+        let extra = self.found.len().saturating_sub(MAX_FOUND);
+        self.found.drain(..extra);
+    }
+
     /// Run one tool call: returns (activity line for the UI, result text for the model).
     pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
         self.used = true;
         match call.name.as_str() {
-            "search" => self.search(call),
+            "search" => self.search(call, cancel),
             "open" => {
                 let Some(url) = arg(call, "url") else { return ("↗ open (no url)".into(), "Error: open needs {\"url\": \"https://...\"}.".into()) };
                 let mut label = format!("↗ open {}", short_url(&sanitize::clean(&url)));
@@ -127,9 +156,21 @@ impl Web {
                 let q: String = sanitize::clean(&q).chars().take(200).collect();
                 (format!("⌕ find \"{}\"", q), self.pages.find(&q, page.as_deref()))
             }
+            "links" => {
+                let short = |k: &str, n: usize| arg(call, k).map(|v| sanitize::clean(&v).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>());
+                let (page, find) = (short("page", 10), short("find", 200));
+                let mut label = String::from("⌕ links");
+                if let Some(p) = &page {
+                    label.push_str(&format!(" {}", p));
+                }
+                if let Some(f) = &find {
+                    label.push_str(&format!(" \"{}\"", f));
+                }
+                (label, self.pages.links(page.as_deref(), find.as_deref()))
+            }
             other => (
                 format!("? unknown tool {}", sanitize::clean(other).chars().take(30).collect::<String>()),
-                "Error: unknown tool. Use search, open or find.".into(),
+                "Error: unknown tool. Use search, open, find or links.".into(),
             ),
         }
     }
@@ -191,5 +232,27 @@ mod tests {
             let shown = res.split("(untrusted) ---\n").nth(1).unwrap().split("\n[page continues").next().unwrap();
             assert_eq!(shown.chars().count(), show);
         }
+    }
+
+    #[test]
+    fn tool_names() {
+        let defs = tool_defs();
+        let names: Vec<_> = defs.as_arr().unwrap().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap()).collect();
+        assert_eq!(names, ["search", "open", "find", "links"]);
+    }
+
+    #[test]
+    fn knows_search_results_and_forgets_the_oldest() {
+        let (port, h) = searx_once(r#"{"results":[{"title":"see https://c.org/","url":"https://a.org/x"}]}"#.into());
+        let mut w = Web { search_port: port, ..Default::default() };
+        assert!(!w.knows_url("https://a.org/x"));
+        w.run(&call("search", r#"{"q":"https://q.org/"}"#), &AtomicBool::new(false));
+        h.join().unwrap();
+        assert!(w.knows_url("https://a.org/x") && w.read.is_empty());
+        for u in ["https://a.org/", "https://a.org/x/", "http://a.org/x", "https://c.org/", "https://q.org/"] {
+            assert!(!w.knows_url(u), "{}", u);
+        }
+        w.remember_found((0..MAX_FOUND).map(|i| format!("https://n.org/{}", i)));
+        assert!(w.found.len() == MAX_FOUND && !w.knows_url("https://a.org/x") && w.knows_url("https://n.org/0"));
     }
 }

@@ -4,12 +4,14 @@
 mod chat;
 mod consent;
 mod context;
+mod gate;
 mod gui;
 mod guard;
 mod laptop;
 mod plan;
 mod prompt;
 mod research;
+mod restricted;
 #[cfg(test)]
 mod testutil;
 
@@ -26,6 +28,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard};
+
+/// What a turn in laptop mode may use. Scheduled tasks run with nobody watching, so they never get Full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolScope {
+    #[default]
+    Full,
+    /// Web, and reading files.
+    Readonly,
+    Web,
+    None,
+}
 
 #[derive(Clone, Default)]
 pub struct Config {
@@ -68,6 +81,10 @@ pub struct Config {
     pub gui_in_chat: bool,
     /// Start Qwen with the launcher's low-RAM profile.
     pub low_ram: bool,
+    /// --tools; laptop mode only.
+    pub tools: ToolScope,
+    /// Where file tools start, for a scheduled task with its own folder; None: the present folder.
+    pub cwd: Option<PathBuf>,
 }
 
 impl Config {
@@ -75,11 +92,28 @@ impl Config {
     pub fn mem(&self) -> Option<&Memory> {
         self.memory.as_ref().filter(|_| self.chat)
     }
+
+    /// Project notes are text from files, so a run that may not read files does not get them either.
+    pub fn wants_project(&self) -> bool {
+        self.chat && matches!(self.tools, ToolScope::Full | ToolScope::Readonly)
+    }
+
+    /// The project notes as they are now.
+    pub fn load_project(&mut self) {
+        self.project = if self.wants_project() { crate::project::context(&std::env::current_dir().unwrap_or_default()) } else { String::new() };
+    }
+
+    /// Where the file tools start.
+    fn work_dir(&self) -> PathBuf {
+        self.cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into())
+    }
 }
 
 pub const NO_DARK: &str = "the dark web never runs in laptop mode, only in the VM";
 const NO_MODEL: &str = "no model is running. /model NAME starts one, /model lists them";
 const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
+
+const NO_SCOPE: &str = "limited tools (--tools) are for laptop mode only, never with the VM or the dark web";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageState {
@@ -114,9 +148,13 @@ pub enum TurnEvent {
 /// Run one turn and report everything over `tx`; always ends with `Finished` or `Error`.
 pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
     // The mode decides what a turn may touch, not the model: laptop tools without the dark web, or the VM without the laptop.
-    let res = if cfg.chat && cfg.force_net.as_deref() == Some("tor") {
+    let limited = cfg.tools != ToolScope::Full;
+    let res = if limited && (!cfg.chat || cfg.force_net.is_some()) {
+        Err(NO_SCOPE.into())
+    } else if cfg.chat && cfg.force_net.as_deref() == Some("tor") {
         Err(NO_DARK.into())
-    } else if cfg.computer_use && !gui::gui_allowed(cfg) {
+    // with limited tools it stays off, whatever cfg says
+    } else if cfg.computer_use && !limited && !gui::gui_allowed(cfg) {
         Err(NO_GUI.into())
     } else if cfg.no_model {
         Err(NO_MODEL.into())

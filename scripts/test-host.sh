@@ -29,6 +29,8 @@ fi
 run cachy-unit-cpu4   vm                     $fixture test_unit.py
 run net-unit          net                    python3 -I -B test_net.py
 run kestrel-watch     scripts                python3 -I -B test_kestrel_watch.py
+run kestrel-schedule  scripts                python3 -I -B test_kestrel_schedule.py
+run kestrel-schedule-core scripts            python3 -I -B test_kestrel_schedule_core.py
 if command -v cargo >/dev/null && [ -f "$root/tui/Cargo.toml" ]; then
   if (cd "$root/tui" && cargo test --offline) >"$tmp/kestrel-tui.log" 2>&1; then
     printf 'PASS  %-24s %s\n' "kestrel-tui" "$(grep -cE '\.\.\. ok$' "$tmp/kestrel-tui.log") checks"

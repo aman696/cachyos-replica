@@ -41,6 +41,11 @@ pub fn tool_defs() -> Vec<Val> {
     v.as_arr().unwrap().to_vec()
 }
 
+/// Only the tool that changes nothing, for runs without the user.
+pub fn readonly_tool_defs() -> Vec<Val> {
+    tool_defs().into_iter().filter(|d| d.get("function").and_then(|f| f.get_str("name")) == Some("recall")).collect()
+}
+
 pub fn is_memory_tool(name: &str) -> bool {
     matches!(name, "remember" | "recall" | "forget")
 }
@@ -83,7 +88,7 @@ impl Memory {
         let label = format!("◆ {} {}", call.name, cut(&sanitize::clean(&what).replace('\n', " "), 70));
         let res = match call.name.as_str() {
             "recall" => Ok(self.recall(&what)),
-            _ if from_web => Err("web pages were read in this turn, so memory is not changed. Ask the user whether to remember this".into()),
+            _ if from_web => Err("web pages were read in this chat, so memory is not changed. Ask the user whether to remember this".into()),
             "remember" => self.remember(&what, &s("text")),
             _ => self.forget(&what),
         };
@@ -168,6 +173,13 @@ mod testutil {
 mod tests {
     use super::testutil::*;
     use super::*;
+
+    #[test]
+    fn readonly_defs_only_recall() {
+        let defs = readonly_tool_defs();
+        let names: Vec<&str> = defs.iter().map(|d| d.get("function").unwrap().get_str("name").unwrap()).collect();
+        assert_eq!(names, ["recall"]);
+    }
 
     #[test]
     fn a_note_is_there_in_the_next_session() {

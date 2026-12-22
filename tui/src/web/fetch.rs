@@ -3,6 +3,7 @@
 use super::address::url_allowed;
 use super::html::html_to_text;
 use super::javascript::js_fetch;
+use super::links::extract_links;
 use super::{short_url, Web};
 use crate::sanitize;
 use std::io::Read;
@@ -98,6 +99,7 @@ impl Web {
             }
             let raw = String::from_utf8_lossy(&body);
             let (mut title, mut text) = if is_html { html_to_text(&raw) } else { (String::new(), sanitize::clean(&raw)) };
+            let mut links = if is_html { extract_links(&raw, &cur) } else { Vec::new() };
             // Tier 2: the page is there, but its text is made by scripts.
             let scripted = code == 200 && is_html && text.trim().chars().count() < NEAR_EMPTY && raw.to_ascii_lowercase().contains("<script");
             let mut why = String::new();
@@ -111,8 +113,11 @@ impl Web {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("stopped".into());
                 }
-                match got.map(|(html, last)| (html_to_text(&html), last)) {
-                    Ok(((t, x), last)) if !x.trim().is_empty() => (title, text, cur) = (t, x, last),
+                match got.map(|(html, last)| (html_to_text(&html), html, last)) {
+                    Ok(((t, x), html, last)) if !x.trim().is_empty() => {
+                        links = extract_links(&html, &last);
+                        (title, text, cur) = (t, x, last);
+                    }
                     Ok(_) => why = "; no text with JavaScript either".into(),
                     Err(e) => why = format!("; JavaScript try failed: {}", e),
                 }
@@ -122,10 +127,14 @@ impl Web {
             }
             self.read.extend([url.to_string(), cur.clone()]);
             let lim = self.limits();
-            let id = self.pages.add(&cur, &title, &text, lim.pages);
+            let hint = match links.len() {
+                0 => String::new(),
+                n => format!("\n[{} link{} found on this page; use links to list or filter them]", n, if n == 1 { "" } else { "s" }),
+            };
+            let id = self.pages.add(&cur, &title, &text, links, lim.pages);
             let shown: String = text.chars().take(lim.show).collect();
             let more = if text.chars().count() > lim.show { "\n[page continues; use find to search the rest]" } else { "" };
-            return Ok(format!("{} {} — {}\n--- page text (untrusted) ---\n{}{}\n--- end ---", id, title, cur, shown, more));
+            return Ok(format!("{} {} — {}\n--- page text (untrusted) ---\n{}{}\n--- end ---{}", id, title, cur, shown, more, hint));
         }
         Err("too many redirects".into())
     }
@@ -149,5 +158,41 @@ mod tests {
         let mut w = Web::default();
         let (_, res) = w.run(&call("open", r#"{"url":"http://127.0.0.1:8095/v1/models"}"#), &AtomicBool::new(false));
         assert!(res.contains("not a public address"), "{}", res);
+    }
+
+    #[test]
+    fn open_counts_links_of_the_last_address() {
+        let page = "<title>N</title><p>News of today</p><a href=item?id=1>One</a> <a href='//127.0.0.1/'>no</a> <a href='https://b.org/2'>Two</a>";
+        let socks = fake_site(move |req| match req.starts_with("GET /start ") {
+            true => ("302 Found\r\nLocation: /news/list".into(), String::new()),
+            false => ("200 OK\r\nContent-Type: text/html".into(), page.to_string()),
+        });
+        let mut w = Web { socks, js_bin: None, ..Default::default() };
+        let no = AtomicBool::new(false);
+        let (_, res) = w.run(&call("open", r#"{"url":"http://app.example.com/start"}"#), &no);
+        assert!(res.ends_with("\n--- end ---\n[2 links found on this page; use links to list or filter them]"), "{}", res);
+        let read = w.read.clone();
+        assert_eq!(read, ["http://app.example.com/start", "http://app.example.com/news/list"]);
+        let (label, res) = w.run(&call("links", r#"{"page":"P1","find":"one"}"#), &no);
+        assert_eq!(label, "⌕ links P1 \"one\"");
+        assert!(res.contains("\n1. [One](http://app.example.com/news/item?id=1)\n--- end ---"), "{}", res);
+        assert_eq!(w.run(&call("links", "{}"), &no).0, "⌕ links");
+        // Listed is not read, so an answer may not cite it yet.
+        assert_eq!(w.read, read);
+        assert_eq!(crate::cite::unread("https://b.org/2", &w.read, ""), ["https://b.org/2"]);
+        for u in ["http://app.example.com/start", "http://app.example.com/news/list", "http://app.example.com/news/item?id=1", "https://b.org/2"] {
+            assert!(w.knows_url(u), "{}", u);
+        }
+        for u in ["", "https://b.org/", "https://b.org/2?k=secret", "https://b.org/2#x", "http://127.0.0.1/", "http://app.example.com/"] {
+            assert!(!w.knows_url(u), "{}", u);
+        }
+    }
+
+    #[test]
+    fn plain_text_pages_have_no_link_hint() {
+        let socks = fake_warp("see <a href=/x>x</a>".into(), "200 OK", "text/plain");
+        let mut w = Web { socks, js_bin: None, ..Default::default() };
+        let (_, res) = w.run(&call("open", OPEN_APP), &AtomicBool::new(false));
+        assert!(res.ends_with("--- end ---"), "{}", res);
     }
 }

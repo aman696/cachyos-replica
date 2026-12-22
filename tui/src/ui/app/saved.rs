@@ -55,7 +55,7 @@ impl App {
                 self.blocks.clear();
                 self.turn_start = 0;
                 self.top = None;
-                self.cfg.project = crate::project::context(&cwd());
+                self.cfg.load_project();
                 let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
                 self.meta(format!("Resumed the chat {} with {} turns.{} It ended with:", name, turns.len(), old));
                 self.history = turns;

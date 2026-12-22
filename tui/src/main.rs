@@ -24,6 +24,7 @@ mod cite;
 mod files;
 mod plain;
 mod project;
+mod schedule;
 mod think;
 mod undo;
 mod turn;
@@ -96,9 +97,7 @@ fn load_session_data(cfg: &mut Config) {
     if let Some(d) = data {
         cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
     }
-    if cfg.chat {
-        cfg.project = project::context(&env::current_dir().unwrap_or_default());
-    }
+    cfg.load_project();
 }
 
 /// One prompt, the full screen, or plain mode. Returns the exit code.
@@ -137,8 +136,7 @@ fn main() {
         signal(SIGINT, on_stop_signal);
     }
     let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(rest) = cli::watch_args(&args) {
-        let mut c = cli::watch_command(&cli::find_repo_root(), rest);
+    if let Some(mut c) = cli::script_command(&cli::find_repo_root(), &args) {
         let e = c.exec(); // comes back only when it failed
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
@@ -168,7 +166,16 @@ fn main() {
 // The parts of json.rs and engine/ that every mode relies on.
 #[cfg(test)]
 mod tests {
+    use super::turn::ToolScope;
     use super::*;
+
+    #[test]
+    fn project_notes_only_for_runs_that_may_read_files() {
+        for (tools, want) in [(ToolScope::Full, true), (ToolScope::Readonly, true), (ToolScope::Web, false), (ToolScope::None, false)] {
+            assert_eq!(Config { chat: true, tools, ..Default::default() }.wants_project(), want, "{:?}", tools);
+            assert!(!Config { tools, ..Default::default() }.wants_project());
+        }
+    }
 
     #[test]
     fn json_nested_and_unicode() {

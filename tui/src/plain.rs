@@ -5,7 +5,7 @@
 use crate::engine::{self, Model};
 use crate::harness::{RouteDecision, Turn};
 use crate::model::{self, Switcher};
-use crate::turn::{self, Config, TurnEvent};
+use crate::turn::{self, Config, ToolScope, TurnEvent};
 use crate::{compact, opener, sanitize};
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     let p = cfg.prompt.join(" ");
     match plain_turn(cfg, &p, &mut Vec::new(), stop) {
         Ok(_) => {
-            if io::stdin().is_terminal() && opener::OPENER.lock().unwrap().is_running() {
+            if !restricted(cfg) && io::stdin().is_terminal() && opener::OPENER.lock().unwrap().is_running() {
                 let _ = write!(io::stderr(), "kestrel: what I opened is still running. Press Enter to stop it. ");
                 let _ = read_line_or_stop(stop);
             }
@@ -28,6 +28,11 @@ pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
             1
         }
     }
+}
+
+/// With --tools other than full there may be nobody watching, and a program reads the answer.
+fn restricted(cfg: &Config) -> bool {
+    cfg.tools != ToolScope::Full
 }
 
 /// Prompts line by line from stdin, and `/model`. Returns the exit code.
@@ -103,13 +108,15 @@ fn switch_model<S: Switcher>(
     model::take_over(cfg, history, &done).map(|t| format!("{} ({}s)", t, t0.elapsed().as_secs()))
 }
 
-/// Plain/pipe mode: stages and thinking to `err`, answer tokens to `out` as they arrive.
+/// Plain/pipe mode: stages and thinking to `err`, answer tokens to `out` as they arrive. `final_only`: `out` gets nothing
+/// but the finished answer, because tokens can also be a draft that is taken back or remarks between tool calls.
 fn print_events(
     rx: mpsc::Receiver<TurnEvent>,
     out: &mut dyn Write,
     err: &mut dyn Write,
     confirm: &mut dyn FnMut(&str) -> bool,
     history: &mut Vec<Turn>,
+    final_only: bool,
 ) -> Result<(RouteDecision, String), String> {
     use turn::StageState;
     let mut think_t0: Option<std::time::Instant> = None;
@@ -150,11 +157,14 @@ fn print_events(
             }
             TurnEvent::Token(t) => {
                 end_thinking(err, &mut think_t0);
-                let _ = out.write_all(sanitize::clean(&t).as_bytes());
-                let _ = out.flush();
-                wrote_tokens = true;
+                if !final_only {
+                    let _ = out.write_all(sanitize::clean(&t).as_bytes());
+                    let _ = out.flush();
+                    wrote_tokens = true;
+                }
             }
             TurnEvent::Usage { .. } | TurnEvent::Idle | TurnEvent::Files(_) => {}
+            TurnEvent::Retract if final_only => {} // nothing of it was printed
             TurnEvent::Retract => {
                 let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass the check (unread sources or a broken tool call)]\n");
             }
@@ -167,8 +177,10 @@ fn print_events(
                 if !wrote_tokens {
                     let _ = out.write_all(sanitize::clean(&answer).as_bytes());
                 }
-                let _ = out.write_all(b"\n");
-                let _ = out.flush();
+                let written = out.write_all(b"\n").and_then(|_| out.flush());
+                if let (true, Err(e)) = (final_only, written) {
+                    return Err(format!("the answer could not be written: {}", e)); // half an answer must not count as one
+                }
                 return Ok((route, answer));
             }
             TurnEvent::Error(e) => {
@@ -207,7 +219,7 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'stati
                 thread::sleep(std::time::Duration::from_millis(50));
             }
         });
-        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| cli_confirm(s, stop), history)
+        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| confirm(cfg, s, stop), history, restricted(cfg))
     })
 }
 
@@ -235,6 +247,15 @@ fn confirm_prompt_text(summary: &str) -> String {
     format!("\n{}\nApprove? [y/N]: ", sanitize::clean(summary))
 }
 
+/// A restricted run never asks: the answer is no.
+fn confirm(cfg: &Config, summary: &str, stop: &'static AtomicBool) -> bool {
+    if restricted(cfg) {
+        let _ = writeln!(io::stderr(), "  ⎿ declined, because this run may not ask: {}", sanitize::clean(summary).replace('\n', " "));
+        return false;
+    }
+    cli_confirm(summary, stop)
+}
+
 fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
     let _ = write!(io::stderr(), "{}", confirm_prompt_text(summary));
     let _ = io::stderr().flush();
@@ -253,7 +274,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(TurnEvent::Compacted { turns: 3, summary: "SUM".into() }).unwrap();
         tx.send(TurnEvent::Error("later problem".into())).unwrap();
-        assert!(print_events(rx, &mut Vec::new(), &mut Vec::new(), &mut |_| false, &mut h).is_err());
+        assert!(print_events(rx, &mut Vec::new(), &mut Vec::new(), &mut |_| false, &mut h, false).is_err());
         assert_eq!((h.len(), h[0].assistant.as_str(), h[1].user.as_str()), (3, "SUM", "q3"));
     }
 
@@ -268,12 +289,74 @@ mod tests {
         let dec = RouteDecision { route: "direct".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
         tx.send(TurnEvent::Finished { route: dec, answer: "AB".into() }).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let res = print_events(rx, &mut out, &mut err, &mut |_| false, &mut Vec::new());
+        let res = print_events(rx, &mut out, &mut err, &mut |_| false, &mut Vec::new(), false);
         assert_eq!(res.unwrap().1, "AB");
         assert_eq!(String::from_utf8(out).unwrap(), "AB\n");
         let e = String::from_utf8(err).unwrap();
         assert!(e.contains("✓ Routing"), "{}", e);
         assert!(e.contains("✻ Thinking… done"), "{}", e);
+    }
+
+    /// The stdout, stderr and result of a restricted run in which the model says these things.
+    fn restricted_run(events: Vec<TurnEvent>) -> (String, String, Result<String, String>) {
+        let (tx, rx) = mpsc::channel();
+        events.into_iter().for_each(|e| tx.send(e).unwrap());
+        drop(tx);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let res = print_events(rx, &mut out, &mut err, &mut |_| false, &mut Vec::new(), true);
+        (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), res.map(|r| r.1))
+    }
+
+    #[test]
+    fn a_restricted_run_prints_only_the_final_answer() {
+        let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        let drafts = || {
+            vec![
+                TurnEvent::Token("Let me look.".into()),
+                TurnEvent::Activity("⌕ search \"x\"".into()),
+                TurnEvent::Token("DRAFT".into()),
+                TurnEvent::Retract,
+                TurnEvent::Token("Good".into()),
+            ]
+        };
+        let mut good = drafts();
+        good.push(TurnEvent::Finished { route: dec, answer: "Good\x1b[2J answer".into() });
+        let (out, err, res) = restricted_run(good);
+        assert_eq!(out, sanitize::clean("Good\x1b[2J answer") + "\n");
+        assert!(err.contains("⌕ search") && !err.contains("DRAFT") && res.is_ok(), "{}", err);
+        let mut bad = drafts();
+        bad.push(TurnEvent::Error("engine gone".into()));
+        let (out, _, res) = restricted_run(bad);
+        assert_eq!((out.as_str(), res), ("", Err("engine gone".into())));
+        assert!(restricted_run(drafts()).2.is_err(), "ended without a result");
+    }
+
+    #[test]
+    fn a_lost_answer_is_a_failure() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        tx.send(TurnEvent::Finished { route: dec, answer: "A".into() }).unwrap();
+        assert!(print_events(rx, &mut Closed, &mut Vec::new(), &mut |_| false, &mut Vec::new(), true).is_err());
+    }
+
+    #[test]
+    fn a_restricted_run_never_asks_and_fails_with_an_exit_code() {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        for tools in [ToolScope::Readonly, ToolScope::Web, ToolScope::None] {
+            // cli_confirm would read the stdin of the test here
+            assert!(!confirm(&Config { chat: true, tools, ..Default::default() }, "run it?", &NEVER));
+            let cfg = Config { chat: true, tools, no_model: true, port: 1, prompt: vec!["q".into()], ..Default::default() };
+            assert_eq!(run_prompt(&cfg, &NEVER), 1);
+        }
     }
 
     #[test]

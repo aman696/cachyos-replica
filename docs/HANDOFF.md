@@ -79,7 +79,7 @@ RTX away from Strata.
 | `vm/relay/` | model relay (`relay.py`, `relay_guest.py`) and engine check (`engine_gate.py`) |
 | `net/` | host network filter, guest proxy, service channel |
 | `search/` | **deepscout** submodule |
-| `bin/`, `scripts/` | launchers; `kestrel-watch`, tests, lint, SearXNG install |
+| `bin/`, `scripts/` | launchers; `kestrel-watch`, `kestrel-schedule`, tests, lint, SearXNG install |
 | `trust/`, `docs/` | image hashes; documentation |
 | `runs/` | local evidence, git-ignored (older runs in `runs/archive/`) |
 
@@ -129,6 +129,9 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
   Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
+- **Scheduled tasks (`tui/src/schedule/`, `scripts/kestrel-schedule`):** prompts in `schedules.toml`, run by a systemd timer (template, off by
+  default) or by kestrel itself while it is open and idle. Rust and Python share the state, the lock and the rules for what is due: change both
+  together. Runs are read-only (`--tools none|web|readonly`), checked when the tools are offered and again when one is called. [usage/schedules.md](usage/schedules.md).
 - **Deep search:** scout VM without execution power → `search/gate.py` on the host → Aman approves → builder VM
   without network, with only the approved notes.
 - No verified WARP means no internet. Tested 2026-12-19: WARP drops, port 40000 closes, curl exits 7.
@@ -136,7 +139,7 @@ host (Linux)                                         guest (KVM, direct kernel b
 
 ## 7. How to run things
 
-Daily: `kestrel`, `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel watch`; options `--low-ram`, `--no-computer-use`. The full
+Daily: `kestrel`, `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel watch`, `kestrel schedule`; options `--low-ram`, `--no-computer-use`. The full
 list, test options and all environment variables are in the [README](../README.md). After a code change, rebuild with
 `cargo build --release --offline --manifest-path tui/Cargo.toml`: `bin/kestrel` runs the release build. By hand:
 
@@ -184,6 +187,7 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 | 12-22 | Repo flattened, old milestones moved to a tag | lean daily tool, history kept |
 | 12-22 | `kestrel dark` always uses the abliterated model | Aman's choice; `kestrel --net tor` still takes the normal one |
 | 12-22 | `--low-ram` uses the launcher's `--lowram 6` | 63 instead of 89 tok/s for about 7 GiB more free RAM; not measured with the abliterated model |
+| 12-22 | Scheduled runs are read-only, and their timer is never turned on for him | nobody watches them, and they read untrusted web text |
 | 12-22 | Lightpanda and `computer-use-linux` are optional | kestrel works without them; this repo installs neither. Both are installed on Aman's laptop |
 
 ## 9. Gotchas
@@ -206,7 +210,7 @@ Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; as
 **This branch:** merge `refactor/lean-kestrel` after Aman's OK. `computer-use-linux` was only tried on Hyprland; this repo does not
 install it. `--low-ram` with the abliterated model is not measured.
 
-**Only Aman can do:** write the block-list (`search/blocklist.txt`); review the draft answer keys
+**Only Aman can do:** turn on the timer for scheduled tasks (commands in [usage/schedules.md](usage/schedules.md)); write the block-list (`search/blocklist.txt`); review the draft answer keys
 (`search/eval/answer_keys.json`).
 
 **Optional, heavy, ask first:** Strata `--slots 2` benchmark (not for kestrel); a live non-English search run;

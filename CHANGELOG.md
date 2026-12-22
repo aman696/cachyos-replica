@@ -35,6 +35,13 @@ Released versions are never edited after tagging; corrections go in a later entr
 - Switching models: `/model` lists them, `/model NAME` switches without leaving the chat, `--model NAME` starts with one, `kestrel models` lists. Own models go into `models.toml`. See `docs/usage/models.md`.
 - kestrel asks before `bash` runs something from the internet once web text is in the chat (`curl ... | bash` and the like).
 - `kestrel --low-ram` starts Qwen with the launcher's `--lowram 6`: 63 instead of 89 tokens/s, about 7 GiB more free RAM. Not measured with the abliterated model. A running Qwen without it needs `--restart`.
+- Scheduled tasks: prompts in `schedules.toml` that run daily, weekly, every N hours or once, always read-only. `kestrel schedule` (`scripts/kestrel-schedule`) runs them from a systemd timer, which is off by default. See `docs/usage/schedules.md`.
+- Missed scheduled tasks are made up for with one run, by the timer once there is enough battery (`min_battery`, default 35%) or by kestrel when it opens and while it is open and idle. Inside kestrel, your own messages stop such a run at once.
+- `/schedule`: lists, runs, pauses and deletes tasks, and shows their results (`/schedule inbox`, `/schedule open N`). In a laptop chat Qwen can add tasks too; once web text is in the chat, kestrel shows you the whole task and asks first.
+- `remember` after a web page now also counts pages from earlier turns of the chat, and results of scheduled tasks count as web text.
+- Addresses with look-alike letters in the host name (`127。0。0。1`) are refused.
+- `--tools full|readonly|web|none`: limits what Qwen may use in laptop mode. Everything except `full` is without shell, file changes, saving notes and computer use.
+- Web tool `links`: lists the links of an opened page, so Qwen can go on from there. Addresses that kestrel may not open are left out.
 - `kestrel watch` (`scripts/kestrel-watch`): a daily digest of new feed items, GitHub releases and search results. It fetches only through WARP, calls kestrel without tools and is off by default. See `docs/usage/watch.md`.
 - `kestrel --computer-use`: an MCP client over stdio for `computer-use-linux` and the servers in `mcp.toml`, in laptop mode only. Once web text is in the chat, each changing action needs a yes. Tested live on Hyprland (a text field) and with a fake server only. See `docs/usage/computer-use.md`.
 - `/dossier`, `/dossier save NAME`, `/dossier show NAME`: keep an answer with its sources. Older versions are kept. Dossiers are not part of the memory that Qwen sees.

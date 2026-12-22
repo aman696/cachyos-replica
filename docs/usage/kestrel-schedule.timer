@@ -1,0 +1,13 @@
+# TEMPLATE, NOT ACTIVE. How to turn it on and off: see the top of kestrel-schedule.service.
+
+[Unit]
+Description=Look for due kestrel tasks every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+# A look missed while the laptop was off or asleep is made up for afterwards.
+Persistent=true
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

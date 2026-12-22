@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""kestrel-schedule: run the tasks of schedules.toml with the local Qwen when they are due, and once for all times that were missed.
+
+Usage: scripts/kestrel-schedule tick [--with-watch] [--on-battery] | run NAME [--force] [--on-battery] | list | inbox | --init
+How to use it: docs/usage/schedules.md. Tests: scripts/test_kestrel_schedule.py.
+
+Nobody watches these runs and they read web pages, so:
+- kestrel is only called with --tools none, web or readonly: no shell, no writing, no computer use;
+- its answer is only saved as a file; the desktop notification has the name of the task and nothing else.
+"""
+import os, sys
+from pathlib import Path
+
+# the timer runs this every 15 minutes: keep the compiled files, but not in the repo
+sys.pycache_prefix = str(Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'kestrel/pycache')
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python -I leaves the script's folder out; also works through a symlink
+from kestrel_schedule.commands import main
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,24 @@
+# TEMPLATE, NOT ACTIVE. Nothing installs or enables this file; scheduled tasks run from a timer only after you do this:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp docs/usage/kestrel-schedule.service docs/usage/kestrel-schedule.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now kestrel-schedule.timer
+#
+# Change ExecStart if the repo is not in ~/cachyos-replica. Try it by hand first: see docs/usage/schedules.md.
+# Look at the last run:  journalctl --user -u kestrel-schedule.service -n 30
+# Turn it off again:     systemctl --user disable --now kestrel-schedule.timer
+
+[Unit]
+Description=Kestrel scheduled tasks that are due
+Documentation=file:%h/cachyos-replica/docs/usage/schedules.md
+# No ConditionACPower here: kestrel-schedule checks the battery itself (min_battery in schedules.toml).
+
+[Service]
+Type=oneshot
+ExecStart=%h/cachyos-replica/scripts/kestrel-schedule tick
+Nice=10
+IOSchedulingClass=idle
+# Several tasks of up to 15 minutes each; when stopped, kestrel needs time to stop Qwen.
+TimeoutStartSec=2h
+TimeoutStopSec=90

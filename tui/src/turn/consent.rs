@@ -132,20 +132,31 @@ fn visible(s: &str) -> String {
 pub(super) const ACTS: &str = "There may be text from the web in this chat, so Qwen has to ask before it acts. Allow this one action?";
 pub(super) const RUNS_DOWNLOAD: &str = "This runs a program from the internet with full access to your laptop, and a web page may have asked for it. Allow this one command?";
 
+pub(super) const SCHEDULES: &str = "This changes your scheduled tasks, which run by themselves later, and a web page may have asked for it. Allow it?";
+
 /// What the user is asked before a tool acts. Every argument is there; long ones are cut, and that shows. `window`: what
 /// is behind its window id.
 pub(super) fn describe_action(why: &str, c: &engine::ToolCall, window: Option<&str>) -> String {
+    describe(why, c, window, 400)
+}
+
+/// The same for a scheduled task, with its whole prompt (at most 4000 characters): bad orders could stand at its end.
+pub(super) fn describe_schedule(c: &engine::ToolCall) -> String {
+    describe(SCHEDULES, c, None, 8000)
+}
+
+fn describe(why: &str, c: &engine::ToolCall, window: Option<&str>, each: usize) -> String {
     let cut = |s: &str, n: usize| {
         let total = s.chars().count();
         let start: String = s.chars().take(n).collect();
         if total > n { format!("{} [... {} more characters not shown]", start, total - n) } else { start }
     };
     let args = match json::parse(&c.arguments) {
-        Ok(json::Val::Obj(m)) => m.iter().map(|(k, v)| format!("\n  {}: {}", cut(&visible(k), 60), cut(&visible(&v.to_json()), 400))).collect(),
-        _ => format!("\n  {}", cut(&visible(&c.arguments), 400)),
+        Ok(json::Val::Obj(m)) => m.iter().map(|(k, v)| format!("\n  {}: {}", cut(&visible(k), 60), cut(&visible(&v.to_json()), each))).collect(),
+        _ => format!("\n  {}", cut(&visible(&c.arguments), each)),
     };
     let window = window.map_or(String::new(), |w| format!("\n  window: {}", cut(&visible(w), 200)));
-    format!("{}\n{}{}{}", why, cut(&visible(&c.name), 64), cut(&args, 2000), window)
+    format!("{}\n{}{}{}", why, cut(&visible(&c.name), 64), cut(&args, 5 * each), window)
 }
 
 /// Ask the user. A closed window and Esc count as no.

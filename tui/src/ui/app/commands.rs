@@ -3,8 +3,9 @@
 use super::saved::{cwd, NO_CHANGES};
 use super::{App, Block};
 use crate::think::Think;
+use crate::turn::ToolScope;
 
-const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
+const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
 
 impl App {
     pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
@@ -21,7 +22,12 @@ impl App {
                 Some(d) => self.push(Block::Diff(d)),
             },
             "undo" => self.undo(arg),
-            "resume" => self.resume(arg),
+            // An old chat can hold private text that a session with fewer tools was not meant to have.
+            "resume" if self.cfg.tools != ToolScope::Full => self.push(Block::Error("/resume does not work with --tools web, readonly or none.".into())),
+            "resume" => {
+                self.drop_listed_runs();
+                self.resume(arg);
+            }
             "dossier" => self.dossier(arg),
             "clear" => {
                 self.new_chat();
@@ -39,17 +45,23 @@ impl App {
     }
 
     fn set_mode(&mut self, arg: &str) {
+        // --tools holds for the whole session: the VM modes do not know it, and /mode chat must not bring more back.
+        let limited = self.cfg.tools != ToolScope::Full;
+        if limited && matches!(arg, "auto" | "direct" | "web" | "dark") {
+            return self.push(Block::Error("This session was started with --tools, which works in laptop mode only. Start kestrel without it for the other modes.".into()));
+        }
         if arg == "chat" {
             // Text from VM research must not reach a model that can run commands here.
             let fresh = !self.cfg.chat && !self.history.is_empty();
             let was_chat = std::mem::replace(&mut self.cfg.chat, true);
             self.cfg.force_net = None;
-            self.cfg.computer_use = self.cfg.gui_in_chat;
+            self.cfg.computer_use = self.cfg.gui_in_chat && !limited;
             if !was_chat {
                 self.new_chat();
             }
             let note = if fresh { ". New chat: research from the VM does not come along" } else { "" };
-            self.meta(format!("Mode set to: chat (full access to this laptop, web, no dark web){}", note));
+            let what = if limited { "still with the limits of --tools" } else { "full access to this laptop, web, no dark web" };
+            self.meta(format!("Mode set to: chat ({}){}", what, note));
             return;
         }
         if self.cfg.engine.is_llama_server() && !self.cfg.no_model && matches!(arg, "auto" | "direct" | "dark") {
@@ -137,6 +149,14 @@ impl App {
                 s.push_str(&format!(" | {}=on", name));
             }
         }
+        if let Some(t) = match self.cfg.tools {
+            ToolScope::Full => None,
+            ToolScope::Readonly => Some("readonly"),
+            ToolScope::Web => Some("web"),
+            ToolScope::None => Some("none"),
+        } {
+            s.push_str(&format!(" | tools={}", t));
+        }
         if self.cfg.low_ram && self.cfg.engine.is_llama_server() {
             s.push_str(" (no effect on this model)");
         }
@@ -150,7 +170,7 @@ impl App {
         if let Some(m) = &mut self.cfg.memory {
             m.new_chat();
         }
-        self.cfg.project = if self.cfg.chat { crate::project::context(&cwd()) } else { String::new() };
+        self.cfg.load_project();
     }
 }
 
@@ -251,6 +271,30 @@ mod tests {
     }
 
     #[test]
+    fn no_command_lifts_the_limits_of_tools() {
+        for tools in [ToolScope::Web, ToolScope::Readonly, ToolScope::None] {
+            let mut a = App::for_tests(Config { tools, ..app(false, true, "limits").cfg });
+            a.cfg.gui_in_chat = true;
+            a.history = vec![Turn { user: "q".into(), assistant: "a".into() }];
+            for c in ["/mode auto", "/mode direct", "/mode web", "/mode dark", "/resume", "/resume 1", "/schedule run x"] {
+                assert_eq!(enter(&mut a, c), Action::None);
+                assert!(is_error(&a) && a.history.len() == 1, "{}: {}", c, last(&a));
+                assert!(a.cfg.chat && a.cfg.tools == tools && a.cfg.force_net.is_none(), "{}", c);
+            }
+            for c in ["/mode chat", "/profile deep", "/think high", "/status", "/clear"] {
+                enter(&mut a, c);
+                assert!(!is_error(&a) && a.cfg.chat && a.cfg.tools == tools && !a.cfg.computer_use, "{}: {}", c, last(&a));
+            }
+            let Action::Switch(m) = enter(&mut a, "/model miro") else { panic!("{}", last(&a)) };
+            a.start_switch(&m);
+            a.end_switch(&crate::model::Switched { now: Some((*m).clone()), want: *m, res: Ok(true) });
+            assert!(a.cfg.engine.name == "miro" && a.cfg.tools == tools && !a.cfg.computer_use);
+            enter(&mut a, "/status");
+            assert!(last(&a).contains(" | tools="), "{}", last(&a));
+        }
+    }
+
+    #[test]
     fn status_and_help_name_the_new_options() {
         let mut a = app(false, true, "status");
         enter(&mut a, "/status");
@@ -260,7 +304,7 @@ mod tests {
         assert!(last(&a).contains(" | computer-use=on | low-ram=on"), "{}", last(&a));
         enter(&mut a, "/help");
         let Some(Block::Meta(h)) = a.blocks.last() else { panic!() };
-        for w in ["\n  /dossier ", "\n  /status ", "\nStart options: ", "--no-computer-use", "--low-ram", "\nKeys: "] {
+        for w in ["\n  /dossier ", "\n  /schedule tasks", "\n  /schedule inbox ", "\n  /status ", "\nStart options: ", "--no-computer-use", "--low-ram", "\nKeys: "] {
             assert_eq!(h.matches(w).count(), 1, "{}", w);
         }
     }

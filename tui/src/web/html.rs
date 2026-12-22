@@ -2,6 +2,12 @@
 
 use crate::sanitize;
 
+/// Elements that start a new line.
+pub(super) const BLOCK: [&str; 24] = [
+    "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "section", "article", "header",
+    "main", "aside", "blockquote", "pre", "table", "dd",
+];
+
 fn decode_entity(e: &str) -> Option<char> {
     match e {
         "amp" => Some('&'),
@@ -23,8 +29,29 @@ fn decode_entity(e: &str) -> Option<char> {
     }
 }
 
+/// Text with its entities (`&amp;`, `&#8212;`) replaced; unknown ones stay as they are.
+pub(super) fn decode_entities(raw: &str) -> String {
+    let mut t = String::with_capacity(raw.len());
+    let mut k = 0;
+    while let Some(c) = raw[k..].chars().next() {
+        if c == '&' {
+            // Look only a few bytes ahead: a page full of `&` must not take quadratic time.
+            if let Some(semi) = raw.as_bytes()[k + 1..].iter().take(11).position(|b| *b == b';') {
+                if let Some(d) = decode_entity(&raw[k + 1..k + 1 + semi]) {
+                    t.push(d);
+                    k += semi + 2;
+                    continue;
+                }
+            }
+        }
+        t.push(c);
+        k += c.len_utf8();
+    }
+    t
+}
+
 /// Offset just past the next `</name ...>` at or after `from` (`low` is lowercase HTML).
-fn close_tag_end(low: &str, name: &str, mut from: usize) -> Option<usize> {
+pub(super) fn close_tag_end(low: &str, name: &str, mut from: usize) -> Option<usize> {
     let pat = format!("</{}", name);
     while let Some(j) = low[from..].find(&pat) {
         let after = from + j + pat.len();
@@ -69,10 +96,6 @@ pub(super) fn html_to_text(html: &str) -> (String, String) {
 
 fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
     const SKIP: [&str; 9] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "iframe", "select"];
-    const BLOCK: [&str; 24] = [
-        "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "section", "article", "header",
-        "main", "aside", "blockquote", "pre", "table", "dd",
-    ];
     let mut out = String::new();
     let mut title = String::new();
     let mut in_title = false;
@@ -126,24 +149,7 @@ fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
             continue;
         }
         let next = html[i..].find('<').map(|j| i + j).unwrap_or(b.len());
-        let raw = &html[i..next];
-        let mut t = String::with_capacity(raw.len());
-        let mut k = 0;
-        while k < raw.len() {
-            let c = raw[k..].chars().next().unwrap();
-            if c == '&' {
-                if let Some(semi) = raw[k + 1..].find(';').filter(|&j| j <= 10) {
-                    if let Some(d) = decode_entity(&raw[k + 1..k + 1 + semi]) {
-                        t.push(d);
-                        k += semi + 2;
-                        continue;
-                    }
-                }
-            }
-            t.push(c);
-            k += c.len_utf8();
-        }
-        push_text(&mut out, &mut title, in_title, &t);
+        push_text(&mut out, &mut title, in_title, &decode_entities(&html[i..next]));
         i = next;
     }
     let lines: Vec<String> = out
@@ -192,6 +198,13 @@ mod tests {
         let t = Instant::now();
         let (_, x) = html_to_text(&format!("{}<p>AFTER</p>", "<nav>".repeat(400_000)));
         assert!(x.contains("AFTER") && t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn many_entities_stay_fast() {
+        let t = Instant::now();
+        assert!(html_to_text(&"&".repeat(1_000_000)).1.len() == 1_000_000 && t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert_eq!(decode_entities("a &amp;amp; &x; &é; &#x1F600; &"), "a &amp; &x; &é; 😀 &");
     }
 
     #[test]

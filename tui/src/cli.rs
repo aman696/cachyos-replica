@@ -1,7 +1,7 @@
-//! The command line: help text, commands (`deep`, `dark`, `abl`, `models`, `watch`) and options, read into a `Config`.
+//! The command line: help text, commands (`deep`, `dark`, `abl`, `models`, `watch`, `schedule`) and options, read into a `Config`.
 
 use crate::engine::Model;
-use crate::turn::{self, Config};
+use crate::turn::{self, Config, ToolScope};
 use crate::{engine, model, think};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,7 @@ Every day:
   kestrel abl            Abliterated Qwen in laptop mode
   kestrel models         List the models (also --models)
   kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
+  kestrel schedule       Tasks that Qwen runs by itself at set times (kestrel schedule --help)
 A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
 
 Options:
@@ -37,6 +38,7 @@ Options:
   --profile plain|short|deep        How deep research goes
   --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
   --no-computer-use                 Laptop mode without desktop windows (they are on by default)
+  --tools full|readonly|web|none    Limit laptop mode; readonly = web and reading files
   --low-ram                         Start Qwen with less RAM (no effect on llama-server models)
   --restart                         When another model runs already: stop it first
   --abliterated                     Abliterated Qwen in the VM; with --chat in laptop mode
@@ -45,15 +47,39 @@ Options:
 The dark web runs only in the VM, never in laptop mode.
 Qwen starts by itself and stops when you leave. Test options: README.md";
 
-/// `kestrel watch ARGS...`: the arguments for scripts/kestrel-watch, which reads them itself.
-pub fn watch_args(args: &[String]) -> Option<&[String]> {
-    args.split_first().filter(|(first, _)| *first == "watch").map(|(_, rest)| rest)
+/// `kestrel watch ARGS...` and `kestrel schedule ARGS...`: the script with these arguments, which it reads itself.
+pub fn script_command(root: &Path, args: &[String]) -> Option<Command> {
+    let (first, rest) = args.split_first()?;
+    let script = match first.as_str() {
+        "watch" => "scripts/kestrel-watch",
+        "schedule" => "scripts/kestrel-schedule",
+        _ => return None,
+    };
+    let mut c = Command::new(root.join(script));
+    c.args(rest);
+    Some(c)
 }
 
-pub fn watch_command(root: &Path, args: &[String]) -> Command {
-    let mut c = Command::new(root.join("scripts/kestrel-watch"));
-    c.args(args);
-    c
+/// The value of --tools. Anything unknown is an error, never a wider scope.
+fn parse_tools(v: Option<&str>) -> Result<ToolScope, String> {
+    match v {
+        Some("full") => Ok(ToolScope::Full),
+        Some("readonly") => Ok(ToolScope::Readonly),
+        Some("web") => Ok(ToolScope::Web),
+        Some("none") => Ok(ToolScope::None),
+        _ => Err("--tools needs full|readonly|web|none".into()),
+    }
+}
+
+/// Of two --tools the one that allows less, so a later one cannot lift a limit.
+fn stricter(a: ToolScope, b: ToolScope) -> ToolScope {
+    let allows = |t| match t {
+        ToolScope::None => 0,
+        ToolScope::Web => 1,
+        ToolScope::Readonly => 2,
+        ToolScope::Full => 3,
+    };
+    if allows(b) < allows(a) { b } else { a }
 }
 
 /// What the options asked for, to check it against the command.
@@ -66,6 +92,7 @@ struct Asked {
     model: Option<String>,
     mode: Option<bool>, // Some(true)=--chat, Some(false)=--auto
     gui: Option<bool>,  // --computer-use, --no-computer-use
+    tools: Option<ToolScope>,
 }
 
 /// Is computer use on without being asked for? Only where it can work.
@@ -101,6 +128,8 @@ fn default_config() -> Config {
         computer_use: false,
         gui_in_chat: false,
         low_ram: false,
+        tools: Default::default(),
+        cwd: None,
     }
 }
 
@@ -197,6 +226,14 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
                 });
                 cfg.think = v.and_then(think::Think::parse).ok_or("--think needs auto|off|low|normal|high")?;
             }
+            s if s == "--tools" || s.starts_with("--tools=") => {
+                let v = s.strip_prefix("--tools=").or_else(|| {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                });
+                let t = parse_tools(v)?;
+                asked.tools = Some(asked.tools.map_or(t, |old| stricter(old, t)));
+            }
             "--compact-at" => {
                 i += 1;
                 cfg.asked_compact_at = args.get(i).and_then(|v| v.parse().ok()).ok_or("--compact-at needs a number of tokens")?;
@@ -237,7 +274,7 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
 fn check_command(command: Option<&str>, cfg: &Config, asked: &Asked) -> Result<(), String> {
     match command {
         Some("dark") => {
-            let bad = [(asked.chat, "--chat"), (asked.other_net, "--net internet or none"), (asked.gui == Some(true), "--computer-use")];
+            let bad = [(asked.chat, "--chat"), (asked.other_net, "--net internet or none"), (asked.gui == Some(true), "--computer-use"), (asked.tools.is_some(), "--tools")];
             if let Some((_, o)) = bad.iter().find(|b| b.0) {
                 return Err(format!("kestrel dark is dark web research in the VM, without laptop access; leave out {}", o));
             }
@@ -245,6 +282,20 @@ fn check_command(command: Option<&str>, cfg: &Config, asked: &Asked) -> Result<(
         Some(c) if asked.auto => return Err(format!("kestrel {} runs in laptop mode; leave out --auto", c)),
         Some("deep") if cfg.profile.as_deref() != Some("deep") => return Err("kestrel deep always uses the profile deep; leave out --profile".into()),
         _ => {}
+    }
+    Ok(())
+}
+
+/// --tools limits laptop mode. With an option of the other modes it is refused, also when a later --chat would win: who
+/// asks for a limit must not get another mode than expected.
+fn check_tools(cfg: &Config, asked: &Asked) -> Result<(), String> {
+    let Some(tools) = asked.tools else { return Ok(()) };
+    let web = matches!(cfg.force_net.as_deref(), None | Some("internet"));
+    if !cfg.chat || asked.auto || !web || cfg.dry_route {
+        return Err("--tools works in laptop mode only; leave out --auto, --dry-route and --net tor or none, and use --abliterated only with --chat".into());
+    }
+    if tools != ToolScope::Full && asked.gui == Some(true) {
+        return Err("--computer-use needs all tools; leave it out, or leave out --tools".into());
     }
     Ok(())
 }
@@ -297,243 +348,19 @@ fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>) -> 
     // The normal web needs no VM, however deep the research goes.
     let web = matches!(cfg.force_net.as_deref(), None | Some("internet"));
     cfg.chat = asked.mode.unwrap_or(!asked.abliterated && web && !cfg.dry_route);
+    check_tools(&cfg, &asked)?;
+    cfg.tools = asked.tools.unwrap_or_default();
     if cfg.chat {
         cfg.force_net = None;
     } else if asked.gui == Some(true) {
         return Err("--computer-use works in laptop mode only; leave out --net, --auto and --dry-route, and use --abliterated only with --chat".into());
     }
-    cfg.gui_in_chat = asked.gui.unwrap_or_else(gui_available);
+    // gui_in_chat too: /mode chat turns computer use on again from it.
+    cfg.gui_in_chat = cfg.tools == ToolScope::Full && asked.gui.unwrap_or_else(gui_available);
     cfg.computer_use = cfg.chat && cfg.gui_in_chat;
     choose_model(command, &mut cfg, &asked, find)?;
     Ok(cfg)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::harness;
-
-    #[test]
-    fn default_mode_by_model() {
-        let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
-        assert!(a(&[]).chat);
-        assert!(!a(&["--abliterated"]).chat);
-        assert!(!a(&["--auto"]).chat);
-        assert!(!a(&["--force-net", "tor"]).chat && !a(&["--net", "tor"]).chat && !a(&["--net=none"]).chat);
-        assert!(a(&["--net=internet"]).chat, "the normal web needs no VM");
-        assert!(!a(&["--auto", "--net=internet"]).chat);
-    }
-
-    #[test]
-    fn laptop_mode_is_a_choice_for_both_models_but_never_with_tor() {
-        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let c = p(&["--abliterated", "--chat"]).unwrap();
-        assert!(c.chat && c.abliterated);
-        for v in [["--chat", "--net", "tor"], ["--net", "tor", "--chat"], ["--chat", "--force-net", "tor"]] {
-            assert!(p(&v).err().unwrap().contains("dark web"), "{:?}", v);
-            assert!(p(&[&["--abliterated"], &v[..]].concat()).is_err(), "{:?}", v);
-        }
-    }
-
-    fn parse(v: &[&str]) -> Result<Config, String> {
-        parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn command_deep() {
-        for v in [&["deep"][..], &["deep", "--profile", "deep"], &["deep", "--chat"], &["deep", "--net=internet"]] {
-            let c = parse(v).unwrap();
-            assert!(c.chat && !c.abliterated && c.profile.as_deref() == Some("deep") && c.force_net.is_none() && c.prompt.is_empty(), "{:?}", v);
-        }
-        let c = parse(&["deep", "--plain", "why", "--think", "high", "so"]).unwrap();
-        assert!(c.plain && c.think.name() == "high" && c.prompt == ["why", "so"]);
-        assert!(parse(&["deep", "--net", "tor"]).err().unwrap().contains("dark web"));
-        for v in [&["deep", "--auto"][..], &["deep", "--auto", "--chat"], &["deep", "--profile=short"]] {
-            assert!(parse(v).is_err(), "{:?}", v);
-        }
-    }
-
-    #[test]
-    fn command_dark_is_always_abliterated_in_the_vm() {
-        for v in [&["dark", "q"][..], &["dark", "--net", "tor", "q"], &["dark", "q", "--auto"], &["dark", "--abliterated", "q"], &["dark", "--profile", "deep", "--low-ram", "q"]] {
-            let c = parse(v).unwrap();
-            assert!(c.abliterated && !c.chat && !c.computer_use && c.force_net.as_deref() == Some("tor") && c.prompt == ["q"], "{:?}", v);
-        }
-        for v in [
-            &["--chat"][..], &["--chat", "--auto"], &["--auto", "--chat"], &["--net", "internet"], &["--net=none"], &["--force-net", "none"],
-            &["--net", "none", "--net", "tor"], &["--computer-use"], &["q", "--computer-use"], &["--chat", "--computer-use"],
-        ] {
-            let e = parse(&[&["dark"], v].concat()).err().unwrap_or_else(|| panic!("{:?}", v));
-            assert!(e.contains("kestrel dark"), "{}", e);
-        }
-    }
-
-    #[test]
-    fn command_abl_is_laptop_mode() {
-        for v in [&["abl", "q"][..], &["abl", "--chat", "q"], &["--abliterated", "--chat", "q"], &["--chat", "q", "--abliterated"]] {
-            let c = parse(v).unwrap();
-            assert!(c.abliterated && c.chat && c.force_net.is_none() && c.profile.is_none() && c.prompt == ["q"], "{:?}", v);
-        }
-        assert!(parse(&["abl", "--net", "tor"]).err().unwrap().contains(turn::NO_DARK));
-        assert!(parse(&["abl", "--auto"]).is_err());
-    }
-
-    #[test]
-    fn commands_count_only_as_the_first_argument() {
-        for v in [
-            &["deep learning explained"][..], &["dark matter?"], &["watch this"], &["Dark"], &["--", "dark"], &["--", "watch"],
-            &["--plain", "dark"], &["what", "is", "deep"], &["--think", "low", "abl"], &["--plain", "watch"],
-        ] {
-            let c = parse(v).unwrap();
-            assert!(c.chat && !c.abliterated && c.profile.is_none() && !c.prompt.is_empty(), "{:?}", v);
-        }
-        assert_eq!(parse(&["--", "dark", "matter?", "--chat", "--"]).unwrap().prompt, ["dark", "matter?", "--chat", "--"]);
-        let c = parse(&["dark", "--", "--chat"]).unwrap();
-        assert!(!c.chat && c.prompt == ["--chat"]);
-        assert!(parse(&["--"]).unwrap().prompt.is_empty() && parse(&["--unknown"]).is_err());
-    }
-
-    #[test]
-    fn command_watch_gets_its_arguments_untouched() {
-        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let args = s(&["watch", "--dry-run", "--help", "--", "a b", "--net"]);
-        let c = watch_command(Path::new("/repo"), watch_args(&args).unwrap());
-        assert_eq!(c.get_program(), "/repo/scripts/kestrel-watch");
-        assert!(c.get_args().eq(["--dry-run", "--help", "--", "a b", "--net"]));
-        assert!(watch_args(&s(&["watch"])).unwrap().is_empty());
-        for v in [&[][..], &["--plain", "watch"], &["--", "watch"], &["watch the news"]] {
-            assert!(watch_args(&s(v)).is_none(), "{:?}", v);
-        }
-        assert!(find_repo_root().join("scripts/kestrel-watch").is_file());
-    }
-
-    /// scripts/kestrel-watch passes text from feeds this way, with nobody watching.
-    #[test]
-    fn the_call_of_kestrel_watch_has_no_tools_and_no_laptop() {
-        for p in ["Summarise these items", "dark", "watch", "deep"] {
-            let c = parse(&["--plain", "--auto", "--net", "none", p]).unwrap();
-            assert!(c.plain && !c.chat && !c.abliterated && !c.computer_use && c.force_net.as_deref() == Some("none") && c.prompt == [p], "{}", p);
-            let dec = harness::route_prompt(p, c.force_net.as_deref(), c.profile.as_deref(), &[], &mut |_, _, _, _| Ok(r#"{"route":"dark","needs_research":"tor"}"#.into())).unwrap();
-            assert_eq!(dec.route, "direct");
-        }
-    }
-
-    #[test]
-    fn low_ram_and_computer_use() {
-        assert!(!parse(&[]).unwrap().low_ram && !parse(&[]).unwrap().computer_use);
-        for v in [&["--low-ram"][..], &["dark", "--low-ram"], &["--net", "tor", "--low-ram"], &["abl", "q", "--low-ram"]] {
-            assert!(parse(v).unwrap().low_ram, "{:?}", v);
-        }
-        for v in [&["--computer-use"][..], &["deep", "--computer-use"], &["abl", "--computer-use"], &["--computer-use", "--abliterated", "--chat"], &["--chat", "--computer-use", "--abliterated"]] {
-            let c = parse(v).unwrap();
-            assert!(c.computer_use && c.chat, "{:?}", v);
-        }
-        for v in [&["--no-computer-use"][..], &["dark", "--no-computer-use"], &["--auto", "--no-computer-use"], &["--computer-use", "--no-computer-use"]] {
-            let c = parse(v).unwrap();
-            assert!(!c.computer_use && !c.gui_in_chat, "{:?}", v);
-        }
-        for v in [&["--net", "tor"][..], &["--net=none"], &["--auto"], &["--dry-route"], &["--abliterated"]] {
-            for v in [[&["--computer-use"], v].concat(), [v, &["--computer-use"]].concat()] {
-                assert!(parse(&v).err().unwrap().contains("laptop mode only"), "{:?}", v);
-            }
-        }
-    }
-
-    fn with_models(v: &[&str]) -> Result<Config, String> {
-        let find = |n: &str| match n {
-            "miro-abl" => Ok(Model { abliterated: true, ..model::testutil::llama(n) }),
-            "tuned" => Ok(Model { name: n.into(), id: "id-tuned".into(), abliterated: true, ..Model::default() }),
-            _ => model::testutil::find(n),
-        };
-        parse_with(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &find)
-    }
-
-    #[test]
-    fn model_option() {
-        let c = with_models(&[]).unwrap();
-        assert!(c.engine == Model::default() && c.model == engine::DEFAULT_MODEL && c.compact_at == 0 && !c.no_model);
-        for v in [&["--model", "miro", "q"][..], &["--model=miro", "q"], &["q", "--model", "miro"], &["deep", "q", "--model=miro"], &["--chat", "--model", "miro", "q"], &["--net=internet", "--model=miro", "q"], &["--computer-use", "--model=miro", "q"]] {
-            let c = with_models(v).unwrap();
-            assert!(c.chat && !c.abliterated && c.prompt == ["q"], "{:?}", v);
-            assert_eq!((c.engine.name.as_str(), c.model.as_str(), c.compact_at), ("miro", "id-miro", 45_000));
-        }
-        assert_eq!(with_models(&["--model=miro", "--compact-at", "9000"]).unwrap().compact_at, 9000);
-        assert_eq!(with_models(&["--compact-at", "9000"]).unwrap().compact_at, 9000);
-        for v in [&["--model"][..], &["--model="], &["--model", "--plain"]] {
-            assert!(with_models(v).err().unwrap().contains("kestrel models"), "{:?}", v);
-        }
-        assert!(with_models(&["--model", "nope"]).err().unwrap().contains("no model"));
-        assert_eq!(with_models(&["--", "--model", "miro"]).unwrap().engine.name, "qwen");
-    }
-
-    #[test]
-    fn model_and_mode() {
-        // The option alone changes the model, not the mode.
-        let c = with_models(&["--model", "abliterated"]).unwrap();
-        assert!(c.chat && c.abliterated);
-        for (v, name, chat) in [
-            (&["abl"][..], "abliterated", true), (&["--abliterated"], "abliterated", false), (&["dark"], "abliterated", false),
-            (&["abl", "--model=tuned"], "tuned", true), (&["dark", "--model", "tuned"], "tuned", false), (&["--abliterated", "--model=tuned"], "tuned", false),
-            (&["dark", "--model", "abliterated"], "abliterated", false), (&["--net", "tor", "--model", "custom"], "custom", false), (&["--auto", "--model=custom"], "custom", false),
-            (&["abl", "--model=miro-abl"], "miro-abl", true),
-        ] {
-            let c = with_models(v).unwrap();
-            assert_eq!((c.engine.name.as_str(), c.chat, c.abliterated), (name, chat, name != "custom"), "{:?}", v);
-        }
-        for (v, why) in [
-            (&["dark", "--model", "qwen"][..], "kestrel dark always uses an abliterated model"), (&["dark", "--model=miro"], "kestrel dark always"),
-            (&["abl", "--model=qwen"], "kestrel abl always"), (&["--abliterated", "--chat", "--model=qwen"], "--abliterated always"), (&["--abliterated", "--model=miro"], "--abliterated always"),
-            (&["--auto", "--model=miro"], "--model qwen"), (&["--net=none", "--model=miro"], "--model qwen"), (&["--dry-route", "--model=miro"], "laptop mode only"),
-            (&["--auto", "--net=internet", "--model=miro"], "--model qwen"), (&["--net", "tor", "--model=miro"], "--model abliterated"),
-            (&["dark", "--model=miro-abl"], "--model abliterated"), (&["--abliterated", "--model=miro-abl"], "--model abliterated"),
-        ] {
-            let e = with_models(v).err().unwrap_or_else(|| panic!("{:?}", v));
-            assert!(e.contains(why), "{:?}: {}", v, e);
-        }
-    }
-
-    #[test]
-    fn models_are_listed() {
-        for v in [&["models"][..], &["--models"], &["--plain", "--models"], &["dark", "--models"]] {
-            assert!(parse(v).unwrap().list_models, "{:?}", v);
-        }
-        for v in [&["models", "of", "the", "atom"][..], &["--models", "x"]] {
-            assert!(parse(v).err().unwrap().contains("kestrel -- models"), "{:?}", v);
-        }
-        for v in [&["--", "models"][..], &["--plain", "models"], &["models of the atom"]] {
-            let c = parse(v).unwrap();
-            assert!(!c.list_models && c.prompt.len() == 1, "{:?}", v);
-        }
-    }
-
-    #[test]
-    fn help_names_every_command_first() {
-        let options = HELP.find("Options:").unwrap();
-        for c in ["deep", "dark", "abl", "models", "watch"] {
-            assert!(HELP.find(&format!("\n  kestrel {} ", c)).unwrap() < options, "{}", c);
-        }
-        assert!(HELP.contains("--low-ram") && HELP.contains("--no-computer-use") && HELP.lines().all(|l| l.chars().count() <= 100));
-    }
-
-    #[test]
-    fn think_option() {
-        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        for v in [&["--think", "high"][..], &["--abliterated", "--chat", "--think=high"]] {
-            assert_eq!(p(v).unwrap().think.name(), "high");
-        }
-        assert!(p(&["--think"]).is_err() && p(&["--think", "max"]).is_err() && p(&["--think="]).is_err());
-    }
-
-    #[test]
-    fn deep_research_for_both_models() {
-        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        for v in [&["--profile", "deep"][..], &["--chat", "--profile=deep"], &["--abliterated", "--chat", "--profile=deep"]] {
-            let c = p(v).unwrap();
-            assert!(c.chat && c.profile.as_deref() == Some("deep"), "on the laptop: {:?}", v);
-        }
-        for v in [&["--net", "tor", "--profile", "deep"][..], &["--abliterated", "--profile=deep"]] {
-            let c = p(v).unwrap();
-            assert!(!c.chat && c.profile.as_deref() == Some("deep"), "in the VM: {:?}", v);
-        }
-    }
-}
+mod tests;

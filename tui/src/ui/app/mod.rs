@@ -7,6 +7,7 @@ mod commands;
 mod keys;
 mod model;
 mod saved;
+mod schedule;
 
 use crate::engine::{self, Model};
 use crate::harness::Turn;
@@ -43,6 +44,8 @@ pub enum Action {
     OpenLast,
     Compact,
     Switch(Box<Model>),
+    /// `/schedule run`: the name of a task that exists.
+    RunTask(String),
     Confirm(bool),
 }
 
@@ -65,6 +68,8 @@ pub struct App {
     pub confirm: Option<(String, Sender<bool>)>,
     /// When the question appeared, or the last key it ignored.
     confirm_t0: Instant,
+    /// First line shown of a question that is too long for the screen.
+    pub confirm_scroll: usize,
     pub show_thinking: bool,
     pub last_usage: Option<(u64, u64, f64)>,
     pub engine_ok: bool,
@@ -100,6 +105,7 @@ impl App {
             busy_t0: Instant::now(),
             confirm: None,
             confirm_t0: Instant::now(),
+            confirm_scroll: 0,
             show_thinking: false,
             last_usage: None,
             engine_ok: true,
@@ -112,6 +118,7 @@ impl App {
             switching: None,
             find: engine::find_model,
         }
+        .with_schedule_banner()
     }
     /// With the models of model::testutil.
     #[cfg(test)]
@@ -233,6 +240,7 @@ impl App {
             TurnEvent::Confirm(summary, reply) => {
                 self.confirm = Some((summary, reply));
                 self.confirm_t0 = Instant::now();
+                self.confirm_scroll = 0;
             }
             TurnEvent::Finished { route, answer } => {
                 self.close_thinking();

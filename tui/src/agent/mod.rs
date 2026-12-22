@@ -5,9 +5,11 @@ mod command_rules;
 mod download_rules;
 mod file_tools;
 mod memory_limit;
+mod private;
 mod shell;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
+pub use private::is_private_call;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::opener::{self, Target};
@@ -39,6 +41,15 @@ pub fn tool_defs() -> Vec<Val> {
     v.as_arr().unwrap().to_vec()
 }
 
+/// Only the tools that change nothing, for runs without the user.
+pub fn readonly_tool_defs() -> Vec<Val> {
+    tool_defs().into_iter().filter(|d| d.get("function").and_then(|f| f.get_str("name")).is_some_and(is_readonly_tool)).collect()
+}
+
+pub fn is_readonly_tool(name: &str) -> bool {
+    matches!(name, "read" | "glob" | "grep")
+}
+
 pub fn is_agent_tool(name: &str) -> bool {
     matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result")
 }
@@ -62,20 +73,21 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
+/// The file a tool means by this path. Also used to decide what is private, so both always look at the same file.
+fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+    match p.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => home.unwrap_or(Path::new("")).join(rest.trim_start_matches('/')),
+        _ => cwd.join(p), // an absolute path stays as it is
+    }
+}
+
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
         Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default() }
     }
 
     fn path(&self, p: &str) -> PathBuf {
-        let p = Path::new(p);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix("~/")) {
-            std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest)
-        } else {
-            self.cwd.join(p)
-        }
+        resolve(p, &self.cwd, std::env::var_os("HOME").map(PathBuf::from).as_deref())
     }
 
     fn open_target(&self, args: &Val) -> Result<Target, String> {
@@ -173,6 +185,24 @@ mod tests {
         let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
         assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
         assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
+    }
+
+    #[test]
+    fn readonly_defs_change_nothing() {
+        let defs = readonly_tool_defs();
+        let names: Vec<&str> = defs.iter().map(|d| d.get("function").unwrap().get_str("name").unwrap()).collect();
+        assert_eq!(names, ["read", "glob", "grep"]);
+        for t in ["bash", "write", "edit", "open_result", "remember", ""] {
+            assert!(!is_readonly_tool(t), "{}", t);
+        }
+    }
+
+    #[test]
+    fn paths_are_resolved() {
+        let r = |p| resolve(p, Path::new("/work"), Some(Path::new("/h")));
+        for (p, want) in [("a/b", "/work/a/b"), ("", "/work"), ("/x", "/x"), ("~", "/h"), ("~/a", "/h/a"), ("~//a", "/h/a"), ("~x/a", "/work/~x/a")] {
+            assert_eq!(r(p), PathBuf::from(want), "{}", p);
+        }
     }
 
     #[test]

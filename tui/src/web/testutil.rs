@@ -42,6 +42,11 @@ fn read_head(s: &mut TcpStream) -> String {
 
 /// SOCKS5 proxy that answers every request itself with one fixed page. Returns its address.
 pub(super) fn fake_warp(body: String, status: &'static str, ctype: &'static str) -> String {
+    fake_site(move |_| (format!("{}\r\nContent-Type: {}", status, ctype), body.clone()))
+}
+
+/// The same, but `answer` gets the request and gives status, header lines and body.
+pub(super) fn fake_site(answer: impl Fn(&str) -> (String, String) + Send + 'static) -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
@@ -58,8 +63,8 @@ pub(super) fn fake_warp(body: String, status: &'static str, ctype: &'static str)
             let n = b[4] as usize + 2;
             s.read_exact(&mut b[..n]).unwrap();
             s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
-            read_head(&mut s);
-            let _ = write!(s, "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, ctype, body.len(), body);
+            let (head, body) = answer(&read_head(&mut s));
+            let _ = write!(s, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", head, body.len(), body);
         }
     });
     addr

@@ -206,15 +206,19 @@ fn hint(app: &App, area: Rect, f: &mut Frame) {
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("  {}", parts.join(" · ")), dim()))), area);
 }
 
-fn confirm_popup(app: &App, area: Rect, f: &mut Frame) {
+fn confirm_popup(app: &mut App, area: Rect, f: &mut Frame) {
     let Some((summary, _)) = &app.confirm else { return };
     let w = area.width.saturating_sub(4).min(76);
     let mut lines = markdown::wrap_plain(summary.trim_end(), "", "", Style::default(), Style::default(), w.saturating_sub(2));
     // The keys stay visible, and the user sees when a part of the question does not fit.
     let room = area.height.saturating_sub(6).max(1) as usize;
     if lines.len() > room {
-        lines.truncate(room - 1);
-        lines.push(Line::from(Span::styled("… (too long to show it all)".to_string(), app.theme.warn())));
+        let (all, shown) = (lines.len(), room - 1);
+        app.confirm_scroll = app.confirm_scroll.min(all - shown);
+        let from = app.confirm_scroll;
+        lines = lines.into_iter().skip(from).take(shown).collect();
+        let more = format!("… too long to show at once: lines {}-{} of {} (↑ ↓)", from + 1, from + shown, all);
+        lines.push(Line::from(Span::styled(more, app.theme.warn())));
     }
     let h = (lines.len() as u16 + 4).min(area.height.saturating_sub(2)).max(3);
     let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.y + (area.height.saturating_sub(h)) / 2, width: w, height: h };
@@ -365,6 +369,15 @@ mod tests {
         assert!(s.contains("END") && s.contains("[y] approve") && !s.contains("too long"), "a long line is wrapped: {}", s);
         let s = show(&"word ".repeat(400));
         assert!(s.contains("too long to show") && s.contains("[y] approve"), "{}", s);
+
+        let mut app = App::new(Config::default());
+        app.start_turn("q");
+        app.apply(TurnEvent::Confirm(format!("{}END", "word ".repeat(400)), std::sync::mpsc::channel().0));
+        for _ in 0..20 {
+            app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        }
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(screen(&t).contains("END") && screen(&t).contains("[y] approve"), "the end can be reached: {}", screen(&t));
     }
 
     #[test]
