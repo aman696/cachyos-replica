@@ -10,8 +10,10 @@ pub const COMPACT_AT: usize = 90_000;
 pub const KEEP_TURNS: usize = 2;
 pub const MARK: &str = "[Summary of the earlier part of this chat]";
 pub const ASK: &str = "Pause the task. The older part of this chat is about to be removed; write the summary that replaces it, for yourself. \
-    Use these headings: Goal; Facts and exact details (names, numbers, paths, commands, wishes of the user, including small ones mentioned only once); \
-    Decisions; Files changed; Done; Still to do. Keep everything from an earlier summary that still matters. Only what is in the chat, no guesses. \
+    Use these headings: Goal; Facts and exact details (names, numbers, paths, commands, including small ones mentioned only once); \
+    User decisions & exclusions (do not override) (what the user decided, wished for, ruled out or said not to touch, close to their own words, \
+    also if said only once; carry over every one from an earlier summary); \
+    Decisions you made yourself; Files changed; Done; Still to do. Keep everything from an earlier summary that still matters. Only what is in the chat, no guesses. \
     At most 900 words. Do not call tools and do not answer the user now.";
 
 /// What to replace: messages 1..cut, which hold the first `turns` earlier turns.
@@ -73,6 +75,14 @@ mod tests {
     }
     fn text(v: &Val) -> &str {
         v.get_str("content").unwrap()
+    }
+
+    #[test]
+    fn the_summary_keeps_what_the_user_decided() {
+        assert_eq!(ASK.matches("; User decisions & exclusions (do not override) (").count(), 1);
+        assert!(ASK.contains("; Decisions you made yourself;"), "its own heading");
+        assert!(ASK.contains("At most 900 words."));
+        assert_eq!(COMPACT_AT, 90_000);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! kestrel: local Qwen agent TUI for cachyos-replica.
 //!
-//! - `engine.rs`: `/proc` engine gate (`m4/engine_gate.py` rules), loopback streaming Qwen client, Qwen lifecycle
+//! - `engine.rs`: `/proc` engine gate (`vm/relay/engine_gate.py` rules), loopback streaming Qwen client, Qwen lifecycle
 //! - `turn.rs`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
 //! - `harness.rs`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
 //! - `ui/`: ratatui screen (`app.rs` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
@@ -12,6 +12,7 @@ mod harness;
 mod json;
 mod markdown;
 mod opener;
+mod mcp;
 mod memory;
 mod compact;
 mod sanitize;
@@ -29,7 +30,9 @@ use harness::{RouteDecision, Turn};
 use turn::{Config, TurnEvent};
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 use std::sync::mpsc;
@@ -60,7 +63,46 @@ fn find_repo_root() -> PathBuf {
 }
 
 // ---------------------------------------------------------------- CLI args
+const HELP: &str = "\
+kestrel: local Qwen on this laptop, or in a VM for the dark web
+
+Usage: kestrel [COMMAND] [OPTIONS] [PROMPT...]
+
+Every day:
+  kestrel                Laptop mode: full access to this laptop and the web
+  kestrel deep           The same, with deep web research
+  kestrel dark           Dark web research in the VM, abliterated Qwen, no laptop access
+  kestrel abl            Abliterated Qwen in laptop mode
+  kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
+A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
+
+Options:
+  --profile plain|short|deep        How deep research goes
+  --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
+  --computer-use                    Qwen may use desktop windows (laptop mode only)
+  --low-ram                         Start Qwen with less RAM
+  --restart                         Switch models: stop the running one first
+  --abliterated                     Abliterated Qwen in the VM; with --chat in laptop mode
+  --net tor                         Dark web research in the VM with the chosen model
+
+The dark web runs only in the VM, never in laptop mode.
+Qwen starts by itself and stops when you leave. Test options: README.md";
+
+/// `kestrel watch ARGS...`: the arguments for scripts/kestrel-watch, which reads them itself.
+fn watch_args(args: &[String]) -> Option<&[String]> {
+    args.split_first().filter(|(first, _)| *first == "watch").map(|(_, rest)| rest)
+}
+
+fn watch_command(root: &Path, args: &[String]) -> Command {
+    let mut c = Command::new(root.join("scripts/kestrel-watch"));
+    c.args(args);
+    c
+}
+
 fn parse_args(args: &[String]) -> Result<Config, String> {
+    // Only the very first argument can be a command; later the same word is part of the prompt.
+    let command = args.first().map(String::as_str).filter(|a| matches!(*a, "deep" | "dark" | "abl"));
+    let (mut chat_asked, mut auto_asked, mut other_net) = (false, false, false);
     let mut mode: Option<bool> = None; // Some(true)=--chat, Some(false)=--auto
     let mut cfg = Config {
         abliterated: false,
@@ -81,30 +123,47 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         repo_root: find_repo_root(),
         memory: None,
         compact_at: 0,
+        computer_use: false,
+        low_ram: false,
     };
-    let mut i = 0;
+    match command {
+        Some("deep") => {
+            mode = Some(true);
+            cfg.profile = Some("deep".into());
+        }
+        Some("abl") => {
+            mode = Some(true);
+            cfg.abliterated = true;
+        }
+        Some(_) => {
+            mode = Some(false);
+            cfg.abliterated = true;
+            cfg.force_net = Some("tor".into());
+        }
+        None => {}
+    }
+    let mut i = usize::from(command.is_some());
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                println!(
-                    "kestrel (native Rust)\n\n\
-                     Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
-                     Options:\n\
-                       (default)                       Laptop mode: full access to this laptop and the web\n\
-                       --abliterated                   Abliterated Qwen in the VM: dark web and web, no laptop access\n\
-                       --abliterated --chat            Abliterated Qwen in laptop mode\n\
-                       --profile plain|short|deep      How deep research goes (laptop or VM, both models)\n\
-                       --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)\n\
-                       --net tor                       Dark web research in the VM (both models)\n\
-                       --restart                       Switch models: stop the running one first\n\n\
-                     The dark web (tor) runs only in the VM, never in laptop mode (--chat).\n\
-                     Qwen starts by itself and stops when you leave. Test options: README.md"
-                );
+                println!("{}", HELP);
                 std::process::exit(0);
             }
             "--abliterated" => cfg.abliterated = true,
-            "--chat" => mode = Some(true),
-            "--auto" => mode = Some(false),
+            "--" => {
+                cfg.prompt.extend_from_slice(&args[i + 1..]);
+                break;
+            }
+            "--chat" => {
+                mode = Some(true);
+                chat_asked = true;
+            }
+            "--auto" => {
+                mode = Some(false);
+                auto_asked = true;
+            }
+            "--low-ram" => cfg.low_ram = true,
+            "--computer-use" => cfg.computer_use = true,
             "--start" => {} // old name: Qwen now always starts by itself
             "--restart" => cfg.restart = true,
             "--strict-confirm" => cfg.strict_confirm = true,
@@ -159,6 +218,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 if !matches!(v.as_str(), "tor" | "internet" | "none") {
                     return Err(format!("invalid --force-net: {}", v));
                 }
+                other_net |= v != "tor";
                 cfg.force_net = Some(v.clone());
             }
             s if s.starts_with("--net=") || s.starts_with("--force-net=") => {
@@ -166,6 +226,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 if !matches!(v, "tor" | "internet" | "none") {
                     return Err(format!("invalid --force-net: {}", v));
                 }
+                other_net |= v != "tor";
                 cfg.force_net = Some(v.to_string());
             }
             s if s.starts_with('-') => return Err(format!("unknown option: {}", s)),
@@ -173,15 +234,28 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         }
         i += 1;
     }
+    match command {
+        Some("dark") => {
+            let bad = [(chat_asked, "--chat"), (other_net, "--net internet or none"), (cfg.computer_use, "--computer-use")];
+            if let Some((_, o)) = bad.iter().find(|b| b.0) {
+                return Err(format!("kestrel dark is dark web research in the VM, without laptop access; leave out {}", o));
+            }
+        }
+        Some(c) if auto_asked => return Err(format!("kestrel {} runs in laptop mode; leave out --auto", c)),
+        Some("deep") if cfg.profile.as_deref() != Some("deep") => return Err("kestrel deep always uses the profile deep; leave out --profile".into()),
+        _ => {}
+    }
     // Laptop mode (bash, files, memory) and VM research never mix, whichever model runs.
     if mode == Some(true) && cfg.force_net.as_deref() == Some("tor") {
-        return Err(format!("{}; leave out --chat", turn::NO_DARK));
+        return Err(format!("{}; {}", turn::NO_DARK, if command.is_some() { "for the dark web use: kestrel dark" } else { "leave out --chat" }));
     }
     // The normal web needs no VM, however deep the research goes.
     let web = matches!(cfg.force_net.as_deref(), None | Some("internet"));
     cfg.chat = mode.unwrap_or(!cfg.abliterated && web && !cfg.dry_route);
     if cfg.chat {
         cfg.force_net = None;
+    } else if cfg.computer_use {
+        return Err("--computer-use works in laptop mode only; leave out --net, --auto and --dry-route, and use --abliterated only with --chat".into());
     }
     Ok(cfg)
 }
@@ -334,6 +408,12 @@ fn main() {
         signal(SIGINT, on_stop_signal);
     }
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(rest) = watch_args(&args) {
+        let mut c = watch_command(&find_repo_root(), rest);
+        let e = c.exec(); // comes back only when it failed
+        eprintln!("kestrel: cannot run {}: {}", c.get_program().to_string_lossy(), e);
+        std::process::exit(1);
+    }
     let cfg = match parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -353,7 +433,7 @@ fn main() {
             }
         }
     }
-    let init_res = engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
+    let init_res = engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.low_ram, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
         eprintln!("kestrel: {}", s);
     });
     let started_qwen = match init_res {
@@ -424,6 +504,7 @@ fn main() {
         0
     };
 
+    turn::stop_mcp(); // process::exit below skips Drop
     opener::close();
     if web::SEARX_STARTED.load(std::sync::atomic::Ordering::SeqCst) {
         note("stopping the search engine we started...");
@@ -442,7 +523,6 @@ fn main() {
 mod tests {
     use std::fs;
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn plain_mode_compacts_its_history() {
@@ -615,6 +695,115 @@ mod tests {
             assert!(p(&v).err().unwrap().contains("dark web"), "{:?}", v);
             assert!(p(&[&["--abliterated"], &v[..]].concat()).is_err(), "{:?}", v);
         }
+    }
+
+    fn parse(v: &[&str]) -> Result<Config, String> {
+        parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn command_deep() {
+        for v in [&["deep"][..], &["deep", "--profile", "deep"], &["deep", "--chat"], &["deep", "--net=internet"]] {
+            let c = parse(v).unwrap();
+            assert!(c.chat && !c.abliterated && c.profile.as_deref() == Some("deep") && c.force_net.is_none() && c.prompt.is_empty(), "{:?}", v);
+        }
+        let c = parse(&["deep", "--plain", "why", "--think", "high", "so"]).unwrap();
+        assert!(c.plain && c.think.name() == "high" && c.prompt == ["why", "so"]);
+        assert!(parse(&["deep", "--net", "tor"]).err().unwrap().contains("dark web"));
+        for v in [&["deep", "--auto"][..], &["deep", "--auto", "--chat"], &["deep", "--profile=short"]] {
+            assert!(parse(v).is_err(), "{:?}", v);
+        }
+    }
+
+    #[test]
+    fn command_dark_is_always_abliterated_in_the_vm() {
+        for v in [&["dark", "q"][..], &["dark", "--net", "tor", "q"], &["dark", "q", "--auto"], &["dark", "--abliterated", "q"], &["dark", "--profile", "deep", "--low-ram", "q"]] {
+            let c = parse(v).unwrap();
+            assert!(c.abliterated && !c.chat && !c.computer_use && c.force_net.as_deref() == Some("tor") && c.prompt == ["q"], "{:?}", v);
+        }
+        for v in [
+            &["--chat"][..], &["--chat", "--auto"], &["--auto", "--chat"], &["--net", "internet"], &["--net=none"], &["--force-net", "none"],
+            &["--net", "none", "--net", "tor"], &["--computer-use"], &["q", "--computer-use"], &["--chat", "--computer-use"],
+        ] {
+            let e = parse(&[&["dark"], v].concat()).err().unwrap_or_else(|| panic!("{:?}", v));
+            assert!(e.contains("kestrel dark"), "{}", e);
+        }
+    }
+
+    #[test]
+    fn command_abl_is_laptop_mode() {
+        for v in [&["abl", "q"][..], &["abl", "--chat", "q"], &["--abliterated", "--chat", "q"], &["--chat", "q", "--abliterated"]] {
+            let c = parse(v).unwrap();
+            assert!(c.abliterated && c.chat && c.force_net.is_none() && c.profile.is_none() && c.prompt == ["q"], "{:?}", v);
+        }
+        assert!(parse(&["abl", "--net", "tor"]).err().unwrap().contains(turn::NO_DARK));
+        assert!(parse(&["abl", "--auto"]).is_err());
+    }
+
+    #[test]
+    fn commands_count_only_as_the_first_argument() {
+        for v in [
+            &["deep learning explained"][..], &["dark matter?"], &["watch this"], &["Dark"], &["--", "dark"], &["--", "watch"],
+            &["--plain", "dark"], &["what", "is", "deep"], &["--think", "low", "abl"], &["--plain", "watch"],
+        ] {
+            let c = parse(v).unwrap();
+            assert!(c.chat && !c.abliterated && c.profile.is_none() && !c.prompt.is_empty(), "{:?}", v);
+        }
+        assert_eq!(parse(&["--", "dark", "matter?", "--chat", "--"]).unwrap().prompt, ["dark", "matter?", "--chat", "--"]);
+        let c = parse(&["dark", "--", "--chat"]).unwrap();
+        assert!(!c.chat && c.prompt == ["--chat"]);
+        assert!(parse(&["--"]).unwrap().prompt.is_empty() && parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn command_watch_gets_its_arguments_untouched() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let args = s(&["watch", "--dry-run", "--help", "--", "a b", "--net"]);
+        let c = watch_command(Path::new("/repo"), watch_args(&args).unwrap());
+        assert_eq!(c.get_program(), "/repo/scripts/kestrel-watch");
+        assert!(c.get_args().eq(["--dry-run", "--help", "--", "a b", "--net"]));
+        assert!(watch_args(&s(&["watch"])).unwrap().is_empty());
+        for v in [&[][..], &["--plain", "watch"], &["--", "watch"], &["watch the news"]] {
+            assert!(watch_args(&s(v)).is_none(), "{:?}", v);
+        }
+        assert!(find_repo_root().join("scripts/kestrel-watch").is_file());
+    }
+
+    /// scripts/kestrel-watch passes text from feeds this way, with nobody watching.
+    #[test]
+    fn the_call_of_kestrel_watch_has_no_tools_and_no_laptop() {
+        for p in ["Summarise these items", "dark", "watch", "deep"] {
+            let c = parse(&["--plain", "--auto", "--net", "none", p]).unwrap();
+            assert!(c.plain && !c.chat && !c.abliterated && !c.computer_use && c.force_net.as_deref() == Some("none") && c.prompt == [p], "{}", p);
+            let dec = harness::route_prompt(p, c.force_net.as_deref(), c.profile.as_deref(), &[], &mut |_, _, _, _| Ok(r#"{"route":"dark","needs_research":"tor"}"#.into())).unwrap();
+            assert_eq!(dec.route, "direct");
+        }
+    }
+
+    #[test]
+    fn low_ram_and_computer_use() {
+        assert!(!parse(&[]).unwrap().low_ram && !parse(&[]).unwrap().computer_use);
+        for v in [&["--low-ram"][..], &["dark", "--low-ram"], &["--net", "tor", "--low-ram"], &["abl", "q", "--low-ram"]] {
+            assert!(parse(v).unwrap().low_ram, "{:?}", v);
+        }
+        for v in [&["--computer-use"][..], &["deep", "--computer-use"], &["abl", "--computer-use"], &["--computer-use", "--abliterated", "--chat"], &["--chat", "--computer-use", "--abliterated"]] {
+            let c = parse(v).unwrap();
+            assert!(c.computer_use && c.chat, "{:?}", v);
+        }
+        for v in [&["--net", "tor"][..], &["--net=none"], &["--auto"], &["--dry-route"], &["--abliterated"]] {
+            for v in [[&["--computer-use"], v].concat(), [v, &["--computer-use"]].concat()] {
+                assert!(parse(&v).err().unwrap().contains("laptop mode only"), "{:?}", v);
+            }
+        }
+    }
+
+    #[test]
+    fn help_names_every_command_first() {
+        let options = HELP.find("Options:").unwrap();
+        for c in ["deep", "dark", "abl", "watch"] {
+            assert!(HELP.find(&format!("\n  kestrel {} ", c)).unwrap() < options, "{}", c);
+        }
+        assert!(HELP.contains("--low-ram") && HELP.contains("--computer-use") && HELP.lines().all(|l| l.chars().count() <= 100));
     }
 
     #[test]

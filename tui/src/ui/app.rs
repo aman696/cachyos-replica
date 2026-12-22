@@ -12,6 +12,8 @@ pub const MAX_BLOCKS: usize = 200;
 pub const MAX_THINKING: usize = 64 * 1024;
 /// Turns that `/undo` can take back.
 const MAX_UNDO: usize = 10;
+/// A question may appear while the user types: a "y" counts only after this long without another key.
+const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
 #[derive(Debug)]
 pub enum Block {
@@ -54,6 +56,8 @@ pub struct App {
     pub busy: bool,
     pub busy_t0: Instant,
     pub confirm: Option<(String, Sender<bool>)>,
+    /// When the question appeared, or the last key it ignored.
+    confirm_t0: Instant,
     pub show_thinking: bool,
     pub last_usage: Option<(u64, u64, f64)>,
     pub engine_ok: bool,
@@ -90,6 +94,7 @@ impl App {
             busy: false,
             busy_t0: Instant::now(),
             confirm: None,
+            confirm_t0: Instant::now(),
             show_thinking: false,
             last_usage: None,
             engine_ok: true,
@@ -210,7 +215,10 @@ impl App {
             TurnEvent::Usage { prompt_tokens, completion_tokens, secs } => {
                 self.last_usage = Some((prompt_tokens, completion_tokens, secs));
             }
-            TurnEvent::Confirm(summary, reply) => self.confirm = Some((summary, reply)),
+            TurnEvent::Confirm(summary, reply) => {
+                self.confirm = Some((summary, reply));
+                self.confirm_t0 = Instant::now();
+            }
             TurnEvent::Finished { route, answer } => {
                 self.close_thinking();
                 self.end_running_stages(StageState::Done);
@@ -255,12 +263,12 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nStart options: --computer-use (Qwen may use desktop windows; laptop mode only) · --low-ram (start Qwen with less RAM)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
-            "diff" | "undo" | "resume" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" | "undo" | "resume" | "dossier" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
             "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
                 None => self.meta(NO_CHANGES),
                 Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
@@ -268,6 +276,7 @@ impl App {
             },
             "undo" => self.undo(arg),
             "resume" => self.resume(arg),
+            "dossier" => self.dossier(arg),
             "clear" => {
                 self.new_chat();
                 self.blocks.clear();
@@ -287,6 +296,9 @@ impl App {
                     let note = if fresh { ". New chat: research from the VM does not come along" } else { "" };
                     self.meta(format!("Mode set to: chat (full access to this laptop, web, no dark web){}", note));
                     return;
+                }
+                if self.cfg.computer_use && matches!(arg, "auto" | "direct" | "dark") {
+                    return self.push(Block::Error("Computer use works in laptop mode only, so this session stays there. For the VM modes, restart kestrel without --computer-use.".into()));
                 }
                 if arg == "dark" && self.cfg.chat {
                     self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
@@ -340,7 +352,7 @@ impl App {
                 self.meta(format!("Thinking: {} ({}){}", t.name(), what, vm));
             }
             "status" => {
-                let s = format!(
+                let mut s = format!(
                     "model={} | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
                     self.model_label(),
                     self.mode_label(),
@@ -350,6 +362,11 @@ impl App {
                     self.history.len(),
                     mem_available_mib()
                 );
+                for (on, name) in [(self.cfg.computer_use, "computer-use"), (self.cfg.low_ram, "low-ram")] {
+                    if on {
+                        s.push_str(&format!(" | {}=on", name));
+                    }
+                }
                 self.meta(s);
             }
             other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
@@ -444,6 +461,29 @@ impl App {
         }
     }
 
+    /// Laptop mode only (run_slash checks it, and so does `mem()`). Its chat never holds VM research: `/mode chat` starts a new one.
+    fn dossier(&mut self, arg: &str) {
+        let Some(m) = self.cfg.mem() else { return self.push(Block::Error("There is no memory folder for dossiers.".into())) };
+        let (cmd, name) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(c, n)| (c, n.trim()));
+        let res = match (cmd, name) {
+            ("" | "list", "") => Ok(Some(m.dossiers()).filter(|l| !l.is_empty()).unwrap_or("No dossiers yet. Keep the last answer with /dossier save NAME".into())),
+            ("show", n) if !n.is_empty() => m.show_dossier(n),
+            ("save", n) if !n.is_empty() => match self.history.last().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()) {
+                Some(t) => {
+                    let body = format!("## Question\n\n{}\n\n## Answer\n\n{}", t.user.trim(), t.assistant.trim());
+                    let q: String = t.user.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                    m.save_dossier(n, &body, &answer_sources(&t.assistant)).map(|r| format!("{} It holds the answer to: {}", r, q))
+                }
+                None => Err("There is no answer to save in this chat. Ask something first; after /compact, old answers are only a summary.".into()),
+            },
+            _ => Err("Usage: /dossier, /dossier save NAME, /dossier show NAME".into()),
+        };
+        match res {
+            Ok(t) => self.meta(t),
+            Err(e) => self.push(Block::Error(e)),
+        }
+    }
+
     /// `/compact`: busy without a question.
     pub fn start_compact(&mut self) {
         self.turn_start = self.blocks.len();
@@ -479,10 +519,13 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.contains(KeyModifiers::SHIFT);
         if self.confirm.is_some() {
             let yes = match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => true,
+                KeyCode::Char('y') | KeyCode::Char('Y') if self.confirm_t0.elapsed() >= CONFIRM_PAUSE => true,
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => false,
                 KeyCode::Char('c') if ctrl => false,
-                _ => return Action::None,
+                _ => {
+                    self.confirm_t0 = Instant::now();
+                    return Action::None;
+                }
             };
             if let Some((_, tx)) = self.confirm.take() {
                 let _ = tx.send(yes);
@@ -592,6 +635,25 @@ impl App {
     }
 }
 
+/// The links of the "Sources:" list of an answer, or all its links without such a list. Pages that Qwen did not open
+/// (under "Not read" or in the note of cite.rs) are no sources.
+fn answer_sources(answer: &str) -> Vec<String> {
+    use crate::cite;
+    let (text, careful) = answer.split_once(cite::CAREFUL).unwrap_or((answer, ""));
+    let unopened = cite::urls(careful);
+    let mut pos = 0;
+    let mut list = None;
+    for line in text.split_inclusive('\n') {
+        let head = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        if head.strip_prefix("sources").is_some_and(|r| r.trim_start_matches(['*', '_', ' ']).starts_with(':') || r.trim_matches(['*', '_', ' ', '\r', '\n']).is_empty()) {
+            list = Some(&text[pos..]);
+        }
+        pos += line.len();
+    }
+    let listed = list.map(|l| cite::unread(l, &unopened, "")).unwrap_or_default();
+    if listed.is_empty() { cite::unread(text, &unopened, "") } else { listed }
+}
+
 fn prev_boundary(s: &str, i: usize) -> usize {
     s[..i].char_indices().next_back().map(|(p, _)| p).unwrap_or(0)
 }
@@ -672,6 +734,21 @@ mod tests {
         b.cursor = b.input.len();
         assert_eq!(b.on_key(key(KeyCode::Enter)), Action::None);
         assert_eq!(b.cfg.force_net.as_deref(), Some("tor"));
+    }
+
+    #[test]
+    fn typing_on_does_not_approve() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Confirm("click Pay".into(), tx));
+        for c in "my".chars() {
+            assert_eq!(a.on_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert!(a.confirm.is_some() && rx.try_recv().is_err());
+        a.confirm_t0 = Instant::now() - CONFIRM_PAUSE;
+        assert_eq!(a.on_key(key(KeyCode::Char('y'))), Action::Confirm(true));
+        assert_eq!(rx.try_recv(), Ok(true));
     }
 
     #[test]
@@ -900,6 +977,94 @@ mod tests {
     }
 
     #[test]
+    fn dossier_saves_the_last_answer_with_its_sources() {
+        let mut a = app(false, true, "dossier");
+        a.history.clear();
+        enter(&mut a, "/dossier save early");
+        assert!(is_error(&a) && last(&a).contains("no answer"), "{}", last(&a));
+        enter(&mut a, "/dossier");
+        assert!(last(&a).contains("No dossiers yet"), "{}", last(&a));
+        let turn = |q: &str, t: &str| Turn { user: q.into(), assistant: t.into() };
+        a.history = vec![turn("old question", "old https://old.example/"), turn("Which kernel?", "It is 7.2 [1], see https://inline.example/.\n\nSources:\n1. https://a.example/x\n2. http://b.example/y")];
+        enter(&mut a, "/dossier save  Kernel news ");
+        assert!(!is_error(&a) && last(&a).contains("kernel-news with 2 sources") && last(&a).contains("Which kernel?"), "{}", last(&a));
+        for c in ["/dossier", "/dossier list", "/DOSSIER list"] {
+            enter(&mut a, c);
+            assert!(last(&a).contains("kernel-news") && !is_error(&a), "{}", last(&a));
+        }
+        enter(&mut a, "/dossier show kernel news");
+        let t = last(&a);
+        assert!(t.contains("Which kernel?") && t.contains("It is 7.2 [1]") && t.contains("1. <https://a.example/x>") && !t.contains("old question") && !t.contains("<https://inline"), "{}", t);
+        assert_eq!(a.history.len(), 2, "a shown dossier does not reach Qwen");
+        for c in ["/dossier show nope", "/dossier show", "/dossier save", "/dossier drop x", "/dossier list x"] {
+            enter(&mut a, c);
+            assert!(is_error(&a), "{}", c);
+        }
+        a.history = vec![turn(crate::compact::MARK, "summary")];
+        enter(&mut a, "/dossier save summary");
+        assert!(is_error(&a), "a summary is not an answer");
+    }
+
+    #[test]
+    fn dossier_never_takes_vm_research() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, false, "dossiervm");
+            for c in ["/dossier", "/dossier list", "/dossier save x", "/dossier show x"] {
+                enter(&mut a, c);
+                assert!(is_error(&a) && last(&a).contains("/dossier works in laptop mode only"), "{}", last(&a));
+            }
+            enter(&mut a, "/mode chat");
+            enter(&mut a, "/dossier save x");
+            assert!(is_error(&a) && a.cfg.memory.as_ref().unwrap().dossiers().is_empty(), "the VM chat did not come along");
+        }
+    }
+
+    #[test]
+    fn answer_sources_leaves_out_unopened_pages() {
+        let s = |t: &str| answer_sources(t);
+        assert_eq!(s("A https://a.com/1 and (https://b.com/2), again https://a.com/1, mine http://localhost:3000/"), ["https://a.com/1", "https://b.com/2"]);
+        assert_eq!(s("See https://a.com/1\n\n**Sources:**\n- https://b.com/2\n\n**Not read:**\n- https://c.com/3"), ["https://b.com/2"]);
+        assert_eq!(s("## Sources\n1. https://a.com/1\n"), ["https://a.com/1"]);
+        assert_eq!(s("Sources are at https://a.com/1\nmore at https://b.com/2").len(), 2, "not a heading");
+        assert_eq!(s("https://a.com/1\n\nSources: none"), ["https://a.com/1"]);
+        let t = format!("Sources:\n1. https://a.com/1\n2. https://bad.com/2\n\n{}\n- https://bad.com/2\n", crate::cite::CAREFUL);
+        assert_eq!(s(&t), ["https://a.com/1"]);
+        assert!(s("no links").is_empty());
+    }
+
+    #[test]
+    fn computer_use_keeps_the_session_on_the_laptop() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "gui");
+            a.cfg.computer_use = true;
+            for m in ["auto", "direct", "dark"] {
+                enter(&mut a, &format!("/mode {}", m));
+                assert!(is_error(&a) && last(&a).contains("restart kestrel without --computer-use"), "{}", last(&a));
+                assert!(a.cfg.chat && a.cfg.computer_use && a.cfg.force_net.is_none() && a.history.len() == 3, "{}", m);
+            }
+            for m in ["web", "chat"] {
+                enter(&mut a, &format!("/mode {}", m));
+                assert!(!is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none() && a.history.len() == 3, "{}", m);
+            }
+        }
+    }
+
+    #[test]
+    fn status_and_help_name_the_new_options() {
+        let mut a = app(false, true, "status");
+        enter(&mut a, "/status");
+        assert!(!last(&a).contains("computer-use") && !last(&a).contains("low-ram"), "{}", last(&a));
+        (a.cfg.computer_use, a.cfg.low_ram) = (true, true);
+        enter(&mut a, "/status");
+        assert!(last(&a).contains(" | computer-use=on | low-ram=on"), "{}", last(&a));
+        enter(&mut a, "/help");
+        let Some(Block::Meta(h)) = a.blocks.last() else { panic!() };
+        for w in ["\n  /dossier ", "\n  /status ", "\nStart options: ", "--computer-use", "--low-ram", "\nKeys: "] {
+            assert_eq!(h.matches(w).count(), 1, "{}", w);
+        }
+    }
+
+    #[test]
     fn a_retracted_answer_disappears() {
         let mut a = App::new(Config { chat: true, ..Default::default() });
         a.start_turn("q");
@@ -969,6 +1134,7 @@ mod tests {
         let mut a = App::new(Config::default());
         a.start_turn("q");
         a.apply(TurnEvent::Confirm("summary".into(), tx));
+        a.confirm_t0 = Instant::now() - CONFIRM_PAUSE;
         assert_eq!(a.on_key(key(KeyCode::Char('y'))), Action::Confirm(true));
         assert!(rx.recv().unwrap());
         assert!(a.confirm.is_none());

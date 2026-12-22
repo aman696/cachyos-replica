@@ -204,10 +204,15 @@ fn hint(app: &App, area: Rect, f: &mut Frame) {
 fn confirm_popup(app: &App, area: Rect, f: &mut Frame) {
     let Some((summary, _)) = &app.confirm else { return };
     let w = area.width.saturating_sub(4).min(76);
-    let body: Vec<Line> = crate::sanitize::clean(summary).lines().map(|l| Line::from(l.to_string())).collect();
-    let h = (body.len() as u16 + 4).min(area.height.saturating_sub(2)).max(3);
+    let mut lines = markdown::wrap_plain(summary.trim_end(), "", "", Style::default(), Style::default(), w.saturating_sub(2));
+    // The keys stay visible, and the user sees when a part of the question does not fit.
+    let room = area.height.saturating_sub(6).max(1) as usize;
+    if lines.len() > room {
+        lines.truncate(room - 1);
+        lines.push(Line::from(Span::styled("… (too long to show it all)".to_string(), app.theme.warn())));
+    }
+    let h = (lines.len() as u16 + 4).min(area.height.saturating_sub(2)).max(3);
     let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.y + (area.height.saturating_sub(h)) / 2, width: w, height: h };
-    let mut lines = body;
     lines.push(Line::default());
     lines.push(Line::from(vec![
         Span::styled("[y] approve".to_string(), app.theme.accent().add_modifier(Modifier::BOLD)),
@@ -218,7 +223,7 @@ fn confirm_popup(app: &App, area: Rect, f: &mut Frame) {
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(Frame_::bordered().border_type(BorderType::Rounded).title(" Approve research notes? [y/N] ").border_style(app.theme.warn())),
+            .block(Frame_::bordered().border_type(BorderType::Rounded).title(" Approve? [y/N] ").border_style(app.theme.warn())),
         r,
     );
 }
@@ -314,6 +319,24 @@ mod tests {
                 assert!(screen(&t).contains("kestrel"));
             }
         }
+    }
+
+    #[test]
+    fn view_confirm_fits_every_kind_of_question() {
+        let mut t = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let mut show = |q: &str| {
+            let mut app = App::new(Config::default());
+            app.start_turn("q");
+            app.apply(TurnEvent::Confirm(q.into(), std::sync::mpsc::channel().0));
+            t.draw(|f| draw(f, &mut app)).unwrap();
+            screen(&t)
+        };
+        let s = show("Click \"Send\" in Thunderbird?");
+        assert!(s.contains("Approve? [y/N]") && s.contains("Click \"Send\"") && s.contains("[y] approve") && !s.contains("research"), "{}", s);
+        let s = show(&format!("Type: {}END", "word ".repeat(40)));
+        assert!(s.contains("END") && s.contains("[y] approve") && !s.contains("too long"), "a long line is wrapped: {}", s);
+        let s = show(&"word ".repeat(400));
+        assert!(s.contains("too long to show") && s.contains("[y] approve"), "{}", s);
     }
 
     #[test]

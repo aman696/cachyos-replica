@@ -13,7 +13,7 @@ pub enum Think {
     High,
 }
 
-// The words of the Pi effort router (pi-integration/src/effort.ts). A `*` at the end also takes longer words.
+// Started from the words of the Pi effort router (pi-integration/src/effort.ts). A `*` at the end also takes longer words.
 /// Fixing something: low, also when it is about a page or layout, unless a redesign is asked for.
 const BUGFIX: &[&str] = &[
     "fix", "fixed", "fixes", "fixing", "bug", "bugs", "bugfix", "debug", "handler", "handlers", "listener",
@@ -24,14 +24,13 @@ const BUGFIX: &[&str] = &[
 const REDESIGN: &[&str] = &[
     "redesign", "re-design", "restyling",
 ];
-/// Extracting and formatting: off.
+/// Pure formatting: off, unless `needs_thought`. Reading, extracting and summarising are not here: they get low.
 const FORMAT: &[&str] = &[
-    "extract", "scrape", "transcribe", "format*", "reformat", "prett*", "lint", "capitaliz*", "capitalis*",
+    "format*", "reformat", "prett*", "lint", "capitaliz*", "capitalis*",
     "uppercas*", "lowercas*", "organiz*", "organis*", "recogniz*", "recognis*", "standardiz*", "standardis*",
-    "summariz*", "summaris*", "tabular", "csv", "json to", "to json", "yaml", "xml", "boilerplate text",
-    "summarize this file", "summarise this file", "list the functions", "count the lines",
+    "tabular", "csv", "json to", "to json", "yaml", "xml", "boilerplate text", "list the functions", "count the lines",
 ];
-/// Visual design: high.
+/// Visual design: normal.
 const VISUAL: &[&str] = &[
     "redesign", "re-design", "visual design", "visually", "ui design", "ux design", "design system",
     "landing page layout", "page layout", "dashboard layout", "settings modal", "colour token*", "color token*",
@@ -39,7 +38,7 @@ const VISUAL: &[&str] = &[
     "typography", "spacing and hierarchy", "wireframe", "mockup", "mock-up", "figma", "style guide",
     "brand identity",
 ];
-/// Proofs and hard maths: high.
+/// Proofs and hard maths: high, the only words that give it.
 const DERIVATION: &[&str] = &[
     "proof", "prove", "theorem", "lemma", "corollary", "derivation", "derive", "mathematical", "calculus",
     "integral", "differentiation", "differential equation", "linear algebra", "combinatorics", "number theory",
@@ -51,6 +50,28 @@ const SYSTEMS: &[&str] = &[
     "architect*", "concurren*", "deadlock*", "race condition*", "threat model*", "security audit*", "security review*",
     "refactor*", "state machine*", "protocol*", "memory safety", "thread safety", "tradeoff*", "trade-off*",
 ];
+
+/// Words that make a calculation of a prompt that also has a number in it.
+const CALC: &[&str] = &[
+    "sum", "sums", "average*", "mean of", "median", "total*", "add up", "multipl*", "divid*", "subtract*", "calculat*",
+    "compute", "percent*", "square root", "sqrt", "squared", "cubed", "how many", "how much",
+];
+/// What can join two numbers.
+const OPERATORS: &[&str] = &["+", "-", "*", "/", "^", "×", "÷", "−", "x", "plus", "minus", "times"];
+
+/// Endings that make a word a file name.
+const EXTENSIONS: &[&str] = &[
+    "rs", "py", "js", "mjs", "ts", "tsx", "jsx", "c", "h", "cc", "cpp", "hpp", "go", "java", "kt", "rb", "php", "lua", "sh",
+    "fish", "zsh", "sql", "html", "htm", "css", "scss", "json", "jsonl", "toml", "yaml", "yml", "xml", "csv", "tsv", "ini",
+    "cfg", "conf", "env", "service", "desktop", "lock", "md", "txt", "rst", "tex", "log", "diff", "patch", "pdf", "doc",
+    "docx", "xls", "xlsx", "ods", "odt", "ppt", "pptx", "epub", "ipynb", "png", "jpg", "jpeg", "gif", "svg", "webp", "mp3",
+    "mp4", "mkv", "wav", "zip", "tar", "gz", "xz", "zst", "7z", "iso", "img", "qcow2", "db", "sqlite", "gguf", "bak",
+];
+/// First folders that make a path of `a/b` without a file ending.
+const FOLDERS: &[&str] = &[
+    "src", "lib", "bin", "test", "tests", "doc", "docs", "scripts", "etc", "usr", "var", "home", "tmp", "opt", "mnt", "target",
+];
+const DOTFILES: &[&str] = &[".env", ".bashrc", ".zshrc", ".profile", ".gitignore", ".config", ".ssh"];
 
 /// A short prompt that starts like this goes on with the task before it.
 const FOLLOW_UP: &[&str] = &["continue", "go", "yes", "yeah", "yep", "ok", "okay", "sure", "again", "retry", "proceed", "next", "do", "no"];
@@ -69,6 +90,85 @@ fn has(text: &str, words: &[&str]) -> bool {
     })
 }
 
+/// End of the number that starts at `i` (digits with `.` and `,` inside), or `i` if there is none.
+fn number_end(t: &str, i: usize) -> usize {
+    let n = t[i..].bytes().take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b',')).count();
+    if t[i..].starts_with(|c: char| c.is_ascii_digit()) { i + t[i..i + n].trim_end_matches(['.', ',']).len() } else { i }
+}
+
+/// End of the date (2026-12-22, 22/12/2026) that starts with the number `i..end`.
+fn date_end(t: &str, i: usize, end: usize) -> Option<usize> {
+    let sep = t[end..].chars().next().filter(|c| matches!(c, '-' | '/'))?;
+    let b = number_end(t, end + 1);
+    let c = t[b..].starts_with(sep).then(|| number_end(t, b + 1))?;
+    matches!((end - i, b - end - 1, c - b - 1), (4, 1..=2, 1..=2) | (1..=2, 1..=2, 2 | 4)).then_some(c)
+}
+
+/// Does an operator and a second number come right after a number? `rest` starts behind the first one.
+fn joined(rest: &str) -> bool {
+    let after = rest.trim_start_matches(['%', ')', ' ', '\t']);
+    if rest.starts_with('%') && after.starts_with("of ") {
+        return true;
+    }
+    OPERATORS.iter().filter_map(|o| after.strip_prefix(o)).any(|r| {
+        r.trim_start_matches([' ', '\t', '*', '(', '$', '€', '£', '₹', '-']).starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// Numbers joined by an operator, "15% of 80", or a word like "average" along with a number that is not just a year.
+/// Dates and 24/7 do not count. `t` is in lower case.
+fn has_calculation(t: &str) -> bool {
+    let (mut i, mut numbers, mut only_year) = (0, 0, true);
+    while let Some(n) = t[i..].find(|c: char| c.is_ascii_digit()) {
+        let start = i + n;
+        let mut end = number_end(t, start);
+        // the digits of a name (usb4, x86) are not a number
+        if !t[..start].chars().next_back().is_some_and(|c| c.is_alphabetic() || c == '_') {
+            if let Some(e) = date_end(t, start, end) {
+                end = e;
+            } else if t[start..].starts_with("24/7") {
+                end = start + 4;
+            } else if joined(&t[end..]) {
+                return true;
+            } else {
+                numbers += 1;
+                let s = &t[start..end];
+                only_year &= s.len() == 4 && (s.starts_with("19") || s.starts_with("20"));
+            }
+        }
+        i = end;
+    }
+    (numbers > 1 || (numbers == 1 && !only_year)) && has(t, CALC)
+}
+
+/// /etc/x, ~/x, ./x, src/main.rs, src/, config.yaml, c:\x; not and/or, tcp/ip, </b>. `t` is in lower case.
+fn has_path(t: &str) -> bool {
+    let quote = |c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}');
+    t.contains(":\\") || t.split(|c: char| c.is_whitespace() || quote(c) || matches!(c, ',' | ';' | ':' | '=' | '|')).any(|w| {
+        let w = w.trim_end_matches(['.', '?', '!']);
+        if !w.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '+' | '@' | '*' | '#' | '%')) {
+            return false;
+        }
+        if let Some(r) = w.strip_prefix('/') {
+            return r.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '_'));
+        }
+        if ["~/", "./", "../"].iter().any(|p| w.starts_with(p)) || DOTFILES.contains(&w) {
+            return true;
+        }
+        let (first, name) = (w.split('/').next().unwrap_or(""), w.rsplit('/').next().unwrap_or(""));
+        let folder = first.len() < w.len() && first.starts_with(char::is_alphanumeric);
+        (folder && (name.is_empty() || FOLDERS.contains(&first)))
+            || name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && EXTENSIONS.contains(&ext))
+    })
+}
+
+/// Auto never answers these without thinking: a web address, a calculation, a file path.
+fn needs_thought(prompt: &str) -> bool {
+    let t = prompt.to_lowercase();
+    ["http://", "https://", "file://"].iter().any(|u| t.contains(u)) || has_path(&t) || has_calculation(&t)
+}
+
+/// The level from the words alone; `resolve` lifts off to low where it must think.
 fn pick(prompt: &str) -> Think {
     let t = prompt.to_lowercase();
     let systems = has(&t, SYSTEMS);
@@ -76,9 +176,9 @@ fn pick(prompt: &str) -> Think {
         Think::Low
     } else if has(&t, FORMAT) && !systems {
         Think::Off
-    } else if has(&t, VISUAL) || (has(&t, &["design*"]) && has(&t, &["ui"])) || has(&t, DERIVATION) {
+    } else if has(&t, DERIVATION) {
         Think::High
-    } else if systems {
+    } else if systems || has(&t, VISUAL) || (has(&t, &["design*"]) && has(&t, &["ui"])) {
         Think::Normal
     } else {
         Think::Low
@@ -116,7 +216,10 @@ impl Think {
     }
 
     /// The level for this prompt. Goes through the chat from its start, so nothing has to be remembered between turns.
-    pub fn resolve(self, prompt: &str, history: &[Turn], deep: bool) -> Think {
+    /// Auto never gives off for a prompt that `needs_thought`, in `deep` research, or with `never_off`: the caller sets
+    /// that for the abliterated model with laptop access, which without thinking is more open to prompt injection.
+    /// A level the user has set, off too, always stays.
+    pub fn resolve(self, prompt: &str, history: &[Turn], deep: bool, never_off: bool) -> Think {
         if self != Think::Auto {
             return self;
         }
@@ -128,9 +231,13 @@ impl Think {
                     level = new;
                 }
             }
+            // Also for a level from an earlier turn, and in a long chat. It then stays low, so that chat is read again only once.
+            if level == Think::Off && user != compact::MARK && needs_thought(user) {
+                level = Think::Low;
+            }
             size += user.len() + answer;
         }
-        if deep && level == Think::Off { Think::Low } else { level }
+        if (deep || never_off) && level == Think::Off { Think::Low } else { level }
     }
 }
 
@@ -147,24 +254,24 @@ mod tests {
         for (name, effort, budget) in [("off", "off", 0), ("low", "low", 6144), ("normal", "high", 6144), ("high", "high", 16_000)] {
             let t = Think::parse(name).unwrap();
             assert_eq!((t.name(), t.effort(), t.budget()), (name, effort, budget));
-            assert_eq!(t.resolve("prove the theorem", &[], false), t, "a fixed level stays");
+            assert_eq!(t.resolve("prove the theorem", &[], false, false), t, "a fixed level stays");
         }
         assert_eq!(Think::default(), Think::parse("auto").unwrap());
         assert!(Think::parse("max").is_none());
     }
 
-    /// The cases of the Pi router's own tests (pi-integration/test/effort.test.ts).
+    /// The prompts of the Pi router's own tests (pi-integration/test/effort.test.ts); some levels differ here on purpose.
     #[test]
-    fn auto_picks_like_the_pi_router() {
+    fn auto_picks_from_the_words() {
         let cases = [
-            ("off", "extract all the TODO comments from src/"),
+            ("low", "extract all the TODO comments from src/"),
             ("off", "reformat this file with prettier"),
-            ("off", "convert the config.yaml into json"),
-            ("off", "list the functions in effort.ts"),
+            ("low", "convert the config.yaml into json"),
+            ("low", "list the functions in effort.ts"),
             ("off", "Extract the CSV"),
             ("off", "capitalise the headings"),
-            ("off", "summarise this file"),
-            ("off", "Extract the event names from the log"),
+            ("low", "summarise this file"),
+            ("low", "Extract the event names from the log"),
             ("low", "fix a button click handler bug"),
             ("low", "add pagination to the orders endpoint"),
             ("low", "write unit tests for the tokenizer"),
@@ -176,16 +283,17 @@ mod tests {
             ("low", "Fix the broken submit handler on the settings modal"),
             ("low", "Close the modal when Escape is pressed"),
             ("low", "fix the prefix parser"),
-            ("high", "REDESIGN the LANDING PAGE LAYOUT and COLOUR PALETTE"),
-            ("high", "improve the typography and spacing on the settings screen"),
-            ("high", "Design a visually polished dashboard UI with charts and spacing"),
-            ("high", "design the UI for the billing screen"),
-            ("high", "fix the click handler and redesign the whole landing page layout"),
+            ("normal", "REDESIGN the LANDING PAGE LAYOUT and COLOUR PALETTE"),
+            ("normal", "improve the typography and spacing on the settings screen"),
+            ("normal", "Design a visually polished dashboard UI with charts and spacing"),
+            ("normal", "design the UI for the billing screen"),
+            ("normal", "fix the click handler and redesign the whole landing page layout"),
             ("high", "prove that this reduction ordering terminates"),
             ("high", "solve the integral step by step"),
+            ("high", "derive the grid formula for this page layout"),
         ];
         for (want, task) in cases {
-            assert_eq!(Think::Auto.resolve(task, &[], false).name(), want, "{}", task);
+            assert_eq!(Think::Auto.resolve(task, &[], false, false).name(), want, "{}", task);
         }
     }
 
@@ -205,50 +313,108 @@ mod tests {
             ("normal", "what are the trade-offs of sqlite here"),
             ("normal", "tradeoffs between polling and epoll"),
             ("high", "prove that the protocol cannot deadlock"),
-            ("high", "redesign the page layout and refactor the css"),
+            ("normal", "redesign the page layout and refactor the css"),
             ("low", "fix the race condition in the cache"),
             ("low", "debug the deadlock"),
             ("low", "write a unit test for the tokenizer"),
             ("off", "extract the csv"),
         ];
         for (want, task) in cases {
-            assert_eq!(Think::Auto.resolve(task, &[], false).name(), want, "{}", task);
+            assert_eq!(Think::Auto.resolve(task, &[], false, false).name(), want, "{}", task);
         }
         let long = [turn("fix the bug", &"x".repeat(KEEP_CHARS))];
-        assert_eq!(Think::Auto.resolve("review the architecture", &long, false).name(), "low", "a long chat keeps its level");
+        assert_eq!(Think::Auto.resolve("review the architecture", &long, false, false).name(), "low", "a long chat keeps its level");
         let h = [turn("review the architecture", "a")];
-        assert_eq!(Think::Auto.resolve("continue", &h, false).name(), "normal");
+        assert_eq!(Think::Auto.resolve("continue", &h, false, false).name(), "normal");
     }
 
     #[test]
     fn follow_ups_keep_the_level() {
         let h = [turn("prove the lemma", "a")];
         for p in ["continue", "Yes, do it", "ok go on", "again"] {
-            assert_eq!(Think::Auto.resolve(p, &h, false).name(), "high", "{}", p);
+            assert_eq!(Think::Auto.resolve(p, &h, false, false).name(), "high", "{}", p);
         }
-        assert_eq!(Think::Auto.resolve("yes and also fix the bug in the parser please", &h, false).name(), "low");
-        assert_eq!(Think::Auto.resolve("extract the csv", &h, false).name(), "off", "a new question gets its own level");
-        assert_eq!(Think::Auto.resolve("ok extract the csv", &h, false).name(), "off", "short, but a new task");
-        assert_eq!(Think::Auto.resolve("continue", &[], false).name(), "low");
+        assert_eq!(Think::Auto.resolve("yes and also fix the bug in the parser please", &h, false, false).name(), "low");
+        assert_eq!(Think::Auto.resolve("extract the csv", &h, false, false).name(), "off", "a new question gets its own level");
+        assert_eq!(Think::Auto.resolve("ok extract the csv", &h, false, false).name(), "off", "short, but a new task");
+        assert_eq!(Think::Auto.resolve("continue", &[], false, false).name(), "low");
     }
 
     #[test]
     fn a_long_chat_keeps_its_level() {
         // The level is at the very start of the prompt: a change makes the engine read the whole chat again.
         let h = [turn("fix the bug", &"x".repeat(100_000)), turn("prove the lemma", "a")];
-        assert_eq!(Think::Auto.resolve("extract the csv", &h, false).name(), "low");
+        assert_eq!(Think::Auto.resolve("extract the csv", &h, false, false).name(), "low");
     }
 
     #[test]
     fn deep_research_always_thinks() {
-        assert_eq!(Think::Auto.resolve("summarise the news on USB4", &[], true).name(), "low");
-        assert_eq!(Think::Off.resolve("summarise the news on USB4", &[], true).name(), "off", "a fixed level stays");
+        assert_eq!(Think::Auto.resolve("reformat the news as csv", &[], true, false).name(), "low");
+        assert_eq!(Think::Off.resolve("reformat the news as csv", &[], true, false).name(), "off", "a fixed level stays");
+    }
+
+    #[test]
+    fn reading_and_summarising_think_a_little() {
+        for p in ["extract the names", "scrape the page", "transcribe this", "summarize it", "summarising the talk", "summarise this file"] {
+            assert_eq!(Think::Auto.resolve(p, &[], false, false).name(), "low", "{}", p);
+        }
+    }
+
+    #[test]
+    fn links_sums_and_paths_are_never_off() {
+        // every prompt has "csv" in it, so the words alone say off
+        let low = [
+            "make a csv of https://example.org", "csv from HTTP://EXAMPLE.ORG",
+            "12*3 as csv", "csv: 12 + 3", "1,200 / 4 in csv", "csv of 2 ** 8", "csv: $5 x $3", "csv: 7 times 6", "csv: (2.5) × (4)",
+            "what is 15% of 80, as csv", "csv with the average of 3, 4 and 5", "csv: multiply 2024 by 3", "csv: square root of 16",
+            "total for 12 rows, csv", "csv: 10-3",
+            "csv of /etc/passwd", "csv from ~/x", "csv from ./x", "csv from ../x", "csv from src/main.rs", "csv of src/", "csv of src/ui",
+            "is data.csv fine?", "tidy `config.yaml`", "csv from (notes.txt).", "csv from main.rs:12", "csv from C:\\Users\\a", "csv of .env",
+            "csv from file:///home/a",
+        ];
+        for p in low {
+            assert_eq!(pick(p).name(), "off", "{}", p);
+            assert_eq!(Think::Auto.resolve(p, &[], false, false).name(), "low", "{}", p);
+            assert_eq!(Think::Off.resolve(p, &[], true, true).name(), "off", "set by the user: {}", p);
+        }
+        let off = [
+            "names and/or ages as csv", "csv for tcp/ip and he/she", "the 2026 list as csv", "the total for 2026 as csv",
+            "csv dated 2026-12-22", "csv dated 22/12/2026", "open 24/7, as csv", "csv with 3 columns", "csv for usb4-2 and utf-8",
+            "save it as .csv", "e.g. a csv, i.e. a table", "format this xml: <a><b>hi</b><br/></a>", "lowercase the headings", "version 1.2.3 as yaml",
+        ];
+        for p in off {
+            assert_eq!(Think::Auto.resolve(p, &[], false, false).name(), "off", "{}", p);
+        }
+    }
+
+    #[test]
+    fn never_off_also_holds_for_a_carried_level() {
+        let h = [turn("reformat the table", "a")];
+        assert_eq!(Think::Auto.resolve("continue", &h, false, false).name(), "off");
+        assert_eq!(Think::Auto.resolve("continue", &h, false, true).name(), "low");
+        assert_eq!(Think::Auto.resolve("reformat the table", &[], false, true).name(), "low");
+        assert_eq!(Think::Auto.resolve("prove the lemma", &[], false, true).name(), "high", "only off is lifted");
+        for p in ["ok https://a.org", "yes, 3+4", "do ~/x"] {
+            assert_eq!(Think::Auto.resolve(p, &h, false, false).name(), "low", "{}", p);
+        }
+        assert_eq!(Think::Auto.resolve("continue", &[turn("format a.csv", "a")], false, false).name(), "low");
+
+        let long = |user: &str| vec![turn("reformat the table", &"x".repeat(KEEP_CHARS)), turn(user, "a")];
+        assert_eq!(Think::Auto.resolve("and now", &long("thanks"), false, false).name(), "off", "a long chat keeps off");
+        assert_eq!(Think::Auto.resolve("read /etc/fstab", &long("thanks"), false, false).name(), "low");
+        assert_eq!(Think::Auto.resolve("and now", &long("read /etc/fstab"), false, false).name(), "low", "and stays low after that");
     }
 
     #[test]
     fn a_huge_paste_is_quick() {
         let t0 = std::time::Instant::now();
-        assert_eq!(Think::Auto.resolve(&"design ".repeat(60_000), &[], false).name(), "low");
+        assert_eq!(Think::Auto.resolve(&"design ".repeat(60_000), &[], false, false).name(), "low");
         assert!(t0.elapsed().as_millis() < 1000);
+        // these go through every check
+        for part in ["csv ", "csv 7 ", "csv 2026-12-22 ", "a/b ", "7", "1 ", "<b>csv</b>"] {
+            let t0 = std::time::Instant::now();
+            Think::Auto.resolve(&format!("csv {}", part.repeat(420_000 / part.len())), &[], false, false);
+            assert!(t0.elapsed().as_millis() < 1000, "{:?}: {:?}", part, t0.elapsed());
+        }
     }
 }

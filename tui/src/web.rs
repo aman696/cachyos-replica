@@ -8,18 +8,42 @@ use crate::sanitize;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const SEARXNG_PORT: u16 = 8890;
 pub const WARP_SOCKS: &str = "127.0.0.1:40000";
 const PAGE_CAP: usize = 3 * 1024 * 1024;
 const TEXT_KEEP: usize = 200_000;
-const OPEN_SHOW: usize = 6000;
-const MAX_PAGES: usize = 10;
-const MAX_HITS: usize = 8;
+/// A script page with less readable text than this is tried again with JavaScript.
+const NEAR_EMPTY: usize = 200;
+/// Hard wall-time limit of one JavaScript fetch; lightpanda's own limits below end it earlier.
+const JS_LIMIT: Duration = Duration::from_secs(19);
+const JS_TERMINATE_MS: &str = "16000";
+const JS_WAIT_MS: &str = "11000";
+const TIME_RANGES: [&str; 4] = ["day", "week", "month", "year"];
+const CATEGORIES: [&str; 4] = ["general", "news", "it", "science"];
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+
+/// How much one turn may collect.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Limits {
+    /// Search results per query.
+    hits: usize,
+    /// Pages kept open.
+    pages: usize,
+    /// Characters shown per opened page.
+    show: usize,
+}
+
+impl Limits {
+    const NORMAL: Limits = Limits { hits: 8, pages: 10, show: 6000 };
+    const DEEP: Limits = Limits { hits: 12, pages: 18, show: 9000 };
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -33,7 +57,7 @@ pub struct Hit {
 pub fn tool_defs() -> Val {
     json::parse(
         r#"[
- {"type":"function","function":{"name":"search","description":"Search the web (surface web, via our SearXNG). Returns titles, URLs and snippets.","parameters":{"type":"object","properties":{"q":{"type":"string","description":"search query"}},"required":["q"]}}},
+ {"type":"function","function":{"name":"search","description":"Search the web (surface web, via our SearXNG). Returns titles, URLs and snippets.","parameters":{"type":"object","properties":{"q":{"type":"string","description":"search query"},"time_range":{"type":"string","enum":["day","week","month","year"]},"categories":{"type":"string","enum":["general","news","it","science"]}},"required":["q"]}}},
  {"type":"function","function":{"name":"open","description":"Open a web page (http/https URL, usually from search results) and read its text. Returns a page id like P1 and the start of the text.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
  {"type":"function","function":{"name":"find","description":"Find the passages most relevant to a query inside opened pages (all, or one page id).","parameters":{"type":"object","properties":{"q":{"type":"string"},"page":{"type":"string","description":"optional page id, e.g. P2"}},"required":["q"]}}}
 ]"#,
@@ -41,8 +65,8 @@ pub fn tool_defs() -> Val {
     .expect("static tool defs")
 }
 
-/// Parse a SearXNG `format=json` reply into at most MAX_HITS http(s) results.
-pub fn parse_searx(body: &str) -> Result<Vec<Hit>, String> {
+/// Parse a SearXNG `format=json` reply into at most `max_hits` http(s) results.
+pub fn parse_searx(body: &str, max_hits: usize) -> Result<Vec<Hit>, String> {
     let v = json::parse(body).map_err(|e| format!("bad SearXNG reply: {}", e))?;
     let mut out = Vec::new();
     for r in v.get("results").and_then(|r| r.as_arr()).unwrap_or(&[]) {
@@ -57,7 +81,7 @@ pub fn parse_searx(body: &str) -> Result<Vec<Hit>, String> {
             snippet: clip(r.get_str("content").unwrap_or(""), 300),
             engine: clip(r.get_str("engine").unwrap_or(""), 20),
         });
-        if out.len() >= MAX_HITS {
+        if out.len() >= max_hits {
             break;
         }
     }
@@ -291,15 +315,15 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn add(&mut self, url: &str, title: &str, text: &str) -> String {
+    /// Add a page and drop the oldest ones above `max_pages`.
+    pub fn add(&mut self, url: &str, title: &str, text: &str, max_pages: usize) -> String {
         self.next += 1;
         let id = format!("P{}", self.next);
         let mut t: String = text.chars().take(TEXT_KEEP).collect();
         t.shrink_to_fit();
         self.pages.push(Page { id: id.clone(), url: url.to_string(), title: title.to_string(), text: t });
-        if self.pages.len() > MAX_PAGES {
-            self.pages.remove(0);
-        }
+        let extra = self.pages.len().saturating_sub(max_pages);
+        self.pages.drain(..extra);
         id
     }
 
@@ -412,6 +436,108 @@ fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, St
     Ok((out[..pos].to_vec(), ctype, redir, code))
 }
 
+/// First executable `name` on PATH.
+fn on_path(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_absolute() && p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+}
+
+/// A child that leads its own process group; the whole group is killed when this is dropped.
+struct Group(Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // The leader is not reaped yet, so its group id cannot belong to anyone else.
+        unsafe { kill(-(self.0.id() as i32), 9) };
+        let _ = self.0.wait();
+    }
+}
+
+/// URL patterns lightpanda must not request. Only defence in depth: WARP reaches no local address, and the final URL is
+/// checked with `url_allowed`. (`--block-private-networks` would block the loopback proxy itself.)
+fn js_block_patterns() -> Vec<String> {
+    let mut v: Vec<String> = ["file:*", "*://localhost*", "*://[*", "*://0.*", "*://0x7f*", "*://0177.*", "*://10.*", "*://127.*", "*://169.254.*", "*://192.168.*"]
+        .map(String::from)
+        .to_vec();
+    v.extend((16..32).map(|n| format!("*://172.{}.*", n)));
+    v.extend((64..128).map(|n| format!("*://100.{}.*", n)));
+    for tld in ["localhost", "local", "lan", "internal", "home", "cachy", "onion", "arpa"] {
+        v.extend([format!("*.{}/*", tld), format!("*.{}:*", tld)]);
+    }
+    v
+}
+
+/// Load `url` with lightpanda (JavaScript on) through the WARP proxy. Returns (html, final URL).
+fn js_fetch(bin: &Path, url: &str, socks: &str, limit: Duration, cancel: &AtomicBool) -> Result<(String, String), String> {
+    url_allowed(url)?;
+    let t0 = Instant::now();
+    let mut cmd = Command::new(bin);
+    cmd.args(["fetch", "--json", "--dump", "html", "--strip-mode", "js", "--strip-mode", "css", "--log-level", "fatal"])
+        .args(["--http-proxy", &format!("socks5h://{}", socks)])
+        .args(["--wait-until", "done", "--wait-ms", JS_WAIT_MS, "--terminate-ms", JS_TERMINATE_MS])
+        // JSON escaping makes the dump longer, so it is cut well below PAGE_CAP.
+        .args(["--dump-max-bytes", &(PAGE_CAP / 2).to_string(), "--http-max-response-size", &PAGE_CAP.to_string(), "--v8-max-heap-mb", "256"]);
+    for p in js_block_patterns() {
+        cmd.args(["--block-urls", &p]);
+    }
+    let child = cmd
+        .arg(url)
+        .env_clear()
+        .envs([("PATH", "/usr/bin:/bin"), ("HOME", "/nonexistent"), ("LIGHTPANDA_DISABLE_TELEMETRY", "true")])
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot run lightpanda: {}", e))?;
+    let mut group = Group(child);
+    let so = group.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = so.take(PAGE_CAP as u64 + 1).read_to_end(&mut v);
+        let _ = tx.send(v);
+    });
+    let out = loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        if t0.elapsed() >= limit {
+            return Err("timed out".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(v) => break v,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("no output".into()),
+        }
+    };
+    drop(group);
+    if out.len() > PAGE_CAP {
+        return Err("page too large".into());
+    }
+    let v = json::parse(&String::from_utf8_lossy(&out)).map_err(|_| "no usable output".to_string())?;
+    let clip = |s: &str| sanitize::clean(s).chars().take(60).collect::<String>();
+    if let Some(e) = v.get_str("error") {
+        return Err(clip(e));
+    }
+    let last = v.get_str("url").ok_or("no final URL")?;
+    url_allowed(last).map_err(|e| format!("it led to a refused address: {}", e.chars().take(120).collect::<String>()))?;
+    match v.get("http_status").and_then(|c| c.as_u64()) {
+        Some(200..=299) => {}
+        c => return Err(format!("HTTP {}", c.unwrap_or(0))),
+    }
+    if !matches!(v.get("bot_challenge"), None | Some(Val::Null) | Some(Val::Bool(false))) {
+        return Err("the site asks for a bot check".into());
+    }
+    Ok((v.get_str("content").ok_or("no content")?.to_string(), sanitize::clean(last)))
+}
+
 /// Executes Qwen's tool calls for one turn.
 pub struct Web {
     pub search_port: u16,
@@ -422,12 +548,28 @@ pub struct Web {
     /// A search or an open was tried.
     pub used: bool,
     /// Repo root with `bin/searxng-host`; used to start SearXNG the first time it is needed.
-    pub repo_root: Option<std::path::PathBuf>,
+    pub repo_root: Option<PathBuf>,
+    /// Deep research: more hits, more open pages and more text per page.
+    pub deep: bool,
+    /// lightpanda, for pages that have no text without JavaScript. None: not installed.
+    pub js_bin: Option<PathBuf>,
+    /// Hard wall-time limit of one lightpanda run.
+    pub js_limit: Duration,
 }
 
 impl Default for Web {
     fn default() -> Self {
-        Web { search_port: SEARXNG_PORT, socks: WARP_SOCKS.into(), pages: Pages::default(), read: Vec::new(), used: false, repo_root: None }
+        Web {
+            search_port: SEARXNG_PORT,
+            socks: WARP_SOCKS.into(),
+            pages: Pages::default(),
+            read: Vec::new(),
+            used: false,
+            repo_root: None,
+            deep: false,
+            js_bin: on_path("lightpanda"),
+            js_limit: JS_LIMIT,
+        }
     }
 }
 
@@ -439,7 +581,7 @@ fn port_up(port: u16) -> bool {
 }
 
 /// Run `bin/searxng-host <action>` (quietly).
-pub fn searxng_host(root: &std::path::Path, action: &str) -> bool {
+pub fn searxng_host(root: &Path, action: &str) -> bool {
     Command::new(root.join("bin/searxng-host"))
         .arg(action)
         .stdin(Stdio::null())
@@ -452,6 +594,22 @@ pub fn searxng_host(root: &std::path::Path, action: &str) -> bool {
 
 fn arg(call: &ToolCall, k: &str) -> Option<String> {
     json::parse(&call.arguments).ok()?.get_str(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Optional argument that must be exactly one of `allowed`. Absent, null and "" mean not given.
+fn choice(call: &ToolCall, k: &str, allowed: &[&'static str]) -> Result<Option<&'static str>, String> {
+    let args = json::parse(&call.arguments).unwrap_or(Val::Null);
+    let given = match args.get(k) {
+        None | Some(Val::Null) => return Ok(None),
+        Some(v) => v.as_str(),
+    };
+    if given == Some("") {
+        return Ok(None);
+    }
+    match allowed.iter().find(|a| given == Some(**a)) {
+        Some(a) => Ok(Some(a)),
+        None => Err(format!("{} must be one of: {}", k, allowed.join(", "))),
+    }
 }
 
 fn short_url(u: &str) -> String {
@@ -471,7 +629,18 @@ impl Web {
             "search" => {
                 let Some(q) = arg(call, "q") else { return ("⌕ search (no query)".into(), "Error: search needs {\"q\": \"...\"}.".into()) };
                 let q: String = sanitize::clean(&q).chars().take(200).collect();
-                let label = format!("⌕ search \"{}\"", q);
+                let mut label = format!("⌕ search \"{}\"", q);
+                let mut path = format!("/search?q={}&format=json&safesearch=0", urlencode(&q));
+                for (k, allowed) in [("time_range", &TIME_RANGES), ("categories", &CATEGORIES)] {
+                    match choice(call, k, allowed) {
+                        Ok(None) => {}
+                        Ok(Some(v)) => {
+                            path.push_str(&format!("&{}={}", k, v));
+                            label.push_str(&format!(" · {}", v));
+                        }
+                        Err(e) => return (format!("{} ✗", label), format!("Error: {}.", e)),
+                    }
+                }
                 if !port_up(self.search_port) {
                     if let Some(root) = &self.repo_root {
                         if searxng_host(root, "start") && port_up(self.search_port) {
@@ -479,8 +648,7 @@ impl Web {
                         }
                     }
                 }
-                let path = format!("/search?q={}&format=json&safesearch=0", urlencode(&q));
-                let res = http_get_local(self.search_port, &path, Duration::from_secs(20)).and_then(|b| parse_searx(&b));
+                let res = http_get_local(self.search_port, &path, Duration::from_secs(20)).and_then(|b| parse_searx(&b, self.limits().hits));
                 match res {
                     Ok(h) if h.is_empty() => (label, format!("No results for \"{}\".", q)),
                     Ok(h) => {
@@ -495,8 +663,13 @@ impl Web {
             }
             "open" => {
                 let Some(url) = arg(call, "url") else { return ("↗ open (no url)".into(), "Error: open needs {\"url\": \"https://...\"}.".into()) };
-                let label = format!("↗ open {}", short_url(&sanitize::clean(&url)));
-                match self.open(&url, cancel) {
+                let mut label = format!("↗ open {}", short_url(&sanitize::clean(&url)));
+                let mut js = false;
+                let res = self.open(&url, cancel, &mut js);
+                if js {
+                    label.push_str(" · JavaScript");
+                }
+                match res {
                     Ok(r) => (label, r),
                     Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
                 }
@@ -514,7 +687,12 @@ impl Web {
         }
     }
 
-    fn open(&mut self, url: &str, cancel: &AtomicBool) -> Result<String, String> {
+    fn limits(&self) -> Limits {
+        if self.deep { Limits::DEEP } else { Limits::NORMAL }
+    }
+
+    /// Open a page. `js` is set when lightpanda was run for it.
+    fn open(&mut self, url: &str, cancel: &AtomicBool, js: &mut bool) -> Result<String, String> {
         url_allowed(url)?;
         if let Some(p) = self.pages.pages.iter().find(|p| p.url == url) {
             return Ok(format!("Already open as {}. Use find to search it.", p.id));
@@ -539,14 +717,34 @@ impl Web {
                 return Err(format!("not a text page ({})", sanitize::clean(&ctype)));
             }
             let raw = String::from_utf8_lossy(&body);
-            let (title, text) = if is_html { html_to_text(&raw) } else { (String::new(), sanitize::clean(&raw)) };
+            let (mut title, mut text) = if is_html { html_to_text(&raw) } else { (String::new(), sanitize::clean(&raw)) };
+            // Tier 2: the page is there, but its text is made by scripts.
+            let scripted = code == 200 && is_html && text.trim().chars().count() < NEAR_EMPTY && raw.to_ascii_lowercase().contains("<script");
+            let mut why = String::new();
+            if let (true, Some(bin)) = (scripted, self.js_bin.as_deref()) {
+                let got = if socks_up(&self.socks) {
+                    *js = true;
+                    js_fetch(bin, &cur, &self.socks, self.js_limit, cancel)
+                } else {
+                    Err("WARP is down".into())
+                };
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("stopped".into());
+                }
+                match got.map(|(html, last)| (html_to_text(&html), last)) {
+                    Ok(((t, x), last)) if !x.trim().is_empty() => (title, text, cur) = (t, x, last),
+                    Ok(_) => why = "; no text with JavaScript either".into(),
+                    Err(e) => why = format!("; JavaScript try failed: {}", e),
+                }
+            }
             if text.trim().is_empty() {
-                return Err("page has no readable text (it may need JavaScript)".into());
+                return Err(format!("page has no readable text (it may need JavaScript){}", why));
             }
             self.read.extend([url.to_string(), cur.clone()]);
-            let id = self.pages.add(&cur, &title, &text);
-            let shown: String = text.chars().take(OPEN_SHOW).collect();
-            let more = if text.chars().count() > OPEN_SHOW { "\n[page continues; use find to search the rest]" } else { "" };
+            let lim = self.limits();
+            let id = self.pages.add(&cur, &title, &text, lim.pages);
+            let shown: String = text.chars().take(lim.show).collect();
+            let more = if text.chars().count() > lim.show { "\n[page continues; use find to search the rest]" } else { "" };
             return Ok(format!("{} {} — {}\n--- page text (untrusted) ---\n{}{}\n--- end ---", id, title, cur, shown, more));
         }
         Err("too many redirects".into())
@@ -586,6 +784,9 @@ pub fn assistant_calls_msg(content: &str, calls: &[ToolCall]) -> Val {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing listens here. (A port that was bound and freed again can be taken by a test running in parallel.)
+    const DEAD_PORT: u16 = 1;
 
     fn call(name: &str, args: &str) -> ToolCall {
         ToolCall { id: "c1".into(), name: name.into(), arguments: args.into() }
@@ -648,16 +849,16 @@ mod tests {
     fn searx_parse() {
         let body = r#"{"results":[{"title":"Ohm's law","url":"https://en.wikipedia.org/wiki/Ohm%27s_law","content":"V = IR","engine":"brave"},
             {"title":"bad","url":"javascript:alert(1)"},{"title":"dup","url":"https://en.wikipedia.org/wiki/Ohm%27s_law"}]}"#;
-        let h = parse_searx(body).unwrap();
+        let h = parse_searx(body, 8).unwrap();
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].snippet, "V = IR");
-        assert!(parse_searx("not json").is_err());
+        assert!(parse_searx("not json", 8).is_err());
     }
 
     #[test]
     fn find_ranks_passages() {
         let mut p = Pages::default();
-        p.add("https://a.org", "A", "Intro paragraph about nothing in particular here.\nThe repo rate was kept at 5.25 percent by the RBI today.\nOther unrelated news about weather and sports.");
+        p.add("https://a.org", "A", "Intro paragraph about nothing in particular here.\nThe repo rate was kept at 5.25 percent by the RBI today.\nOther unrelated news about weather and sports.", 10);
         let r = p.find("RBI repo rate", None);
         assert!(r.contains("5.25 percent"), "{}", r);
         assert!(!r.contains("weather"), "{}", r);
@@ -666,20 +867,19 @@ mod tests {
 
     #[test]
     fn pages_capped() {
-        let mut p = Pages::default();
-        for i in 0..15 {
-            p.add(&format!("https://a{}.org", i), "", "text");
+        for lim in [Limits::NORMAL, Limits::DEEP] {
+            let mut p = Pages::default();
+            for i in 0..25 {
+                p.add(&format!("https://a{}.org", i), "", "text", lim.pages);
+            }
+            assert_eq!(p.pages.len(), lim.pages);
+            assert_eq!(p.pages.last().unwrap().id, "P25");
         }
-        assert_eq!(p.pages.len(), MAX_PAGES);
-        assert_eq!(p.pages.last().unwrap().id, "P15");
     }
 
     #[test]
     fn open_refuses_when_warp_down() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        let mut w = Web { socks: format!("127.0.0.1:{}", port), ..Default::default() };
+        let mut w = Web { socks: format!("127.0.0.1:{}", DEAD_PORT), ..Default::default() };
         let (label, res) = w.run(&call("open", r#"{"url":"https://example.com/"}"#), &AtomicBool::new(false));
         assert!(label.ends_with('✗'), "{}", label);
         assert!(res.contains("WARP"), "{}", res);
@@ -694,10 +894,7 @@ mod tests {
 
     #[test]
     fn search_reports_engine_down_and_bad_args() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        let mut w = Web { search_port: port, ..Default::default() };
+        let mut w = Web { search_port: DEAD_PORT, ..Default::default() };
         let (_, res) = w.run(&call("search", r#"{"q":"x"}"#), &AtomicBool::new(false));
         assert!(res.contains("not running"), "{}", res);
         let (_, res) = w.run(&call("search", "{broken"), &AtomicBool::new(false));
@@ -709,15 +906,12 @@ mod tests {
     #[test]
     fn search_starts_engine_when_down() {
         use std::os::unix::fs::PermissionsExt;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
         let root = std::env::temp_dir().join(format!("kestrel-sx-{}", std::process::id()));
         std::fs::create_dir_all(root.join("bin")).unwrap();
         let marker = root.join("started");
         std::fs::write(root.join("bin/searxng-host"), format!("#!/usr/bin/bash\necho \"$1\" > {}\n", marker.display())).unwrap();
         std::fs::set_permissions(root.join("bin/searxng-host"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut w = Web { search_port: port, repo_root: Some(root.clone()), ..Default::default() };
+        let mut w = Web { search_port: DEAD_PORT, repo_root: Some(root.clone()), ..Default::default() };
         let (_, res) = w.run(&call("search", r#"{"q":"x"}"#), &AtomicBool::new(false));
         assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "start");
         assert!(res.contains("not running"), "{}", res);
@@ -749,5 +943,288 @@ mod tests {
         let (label, res) = w.run(&call("search", r#"{"q":"rbi rate"}"#), &AtomicBool::new(false));
         assert_eq!(label, "⌕ search \"rbi rate\"");
         assert!(res.contains("https://rbi.org.in/"), "{}", res);
+    }
+
+    /// One-shot local HTTP server: answers the first real request with `body`, returns its request line.
+    fn searx_once(body: String) -> (u16, std::thread::JoinHandle<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || loop {
+            let (mut s, _) = l.accept().unwrap();
+            let req = read_head(&mut s);
+            if req.is_empty() {
+                continue; // liveness probe
+            }
+            let _ = write!(s, "HTTP/1.0 200 OK\r\n\r\n{}", body);
+            return req.lines().next().unwrap().to_string();
+        });
+        (port, h)
+    }
+
+    fn read_head(s: &mut TcpStream) -> String {
+        let (mut req, mut b) = (String::new(), [0u8; 2048]);
+        while !req.contains("\r\n\r\n") {
+            match s.read(&mut b) {
+                Ok(n) if n > 0 => req.push_str(&String::from_utf8_lossy(&b[..n])),
+                _ => break,
+            }
+        }
+        req
+    }
+
+    #[test]
+    fn search_filters_are_allowlisted() {
+        let (port, h) = searx_once(r#"{"results":[]}"#.into());
+        let mut w = Web { search_port: port, ..Default::default() };
+        let no = AtomicBool::new(false);
+        for (args, want) in [
+            (r#"{"q":"x","time_range":"decade"}"#, "time_range must be one of: day, week, month, year"),
+            (r#"{"q":"x","time_range":"day&q=evil"}"#, "time_range must be"),
+            (r#"{"q":"x","categories":"files"}"#, "categories must be one of: general, news, it, science"),
+            (r#"{"q":"x","categories":["news"]}"#, "categories must be"),
+            (r#"{"q":"x","categories":7}"#, "categories must be"),
+        ] {
+            let (label, res) = w.run(&call("search", args), &no);
+            assert!(label.ends_with('✗') && res.starts_with("Error: ") && res.contains(want) && !res.contains("evil"), "{}", res);
+        }
+        let (label, _) = w.run(&call("search", r#"{"q":"x","time_range":"week","categories":"news"}"#), &no);
+        assert_eq!(label, "⌕ search \"x\" · week · news");
+        // The first request the server saw is the valid one.
+        assert_eq!(h.join().unwrap(), "GET /search?q=x&format=json&safesearch=0&time_range=week&categories=news HTTP/1.0");
+        let (port, h) = searx_once(r#"{"results":[]}"#.into());
+        w.search_port = port;
+        w.run(&call("search", r#"{"q":"x","time_range":"","categories":null}"#), &no);
+        assert_eq!(h.join().unwrap(), "GET /search?q=x&format=json&safesearch=0 HTTP/1.0");
+    }
+
+    #[test]
+    fn tool_defs_match_allowlists() {
+        let d = tool_defs();
+        let props = d.as_arr().unwrap()[0].get("function").unwrap().get("parameters").unwrap().get("properties").unwrap().clone();
+        for (k, allowed) in [("time_range", TIME_RANGES), ("categories", CATEGORIES)] {
+            let e: Vec<&str> = props.get(k).unwrap().get("enum").unwrap().as_arr().unwrap().iter().filter_map(|v| v.as_str()).collect();
+            assert_eq!(e, allowed);
+        }
+    }
+
+    #[test]
+    fn deep_raises_limits() {
+        let rs: Vec<String> = (0..20).map(|i| format!(r#"{{"title":"t","url":"https://a{}.org/"}}"#, i)).collect();
+        let body = format!(r#"{{"results":[{}]}}"#, rs.join(","));
+        let long = format!("<p>{}</p>", "word ".repeat(4000));
+        for (deep, hits, show) in [(false, 8, 6000), (true, 12, 9000)] {
+            assert_eq!(parse_searx(&body, hits).unwrap().len(), hits);
+            let (port, h) = searx_once(body.clone());
+            let mut w = Web { search_port: port, socks: fake_warp(long.clone(), "200 OK", "text/html"), deep, ..Default::default() };
+            let (_, res) = w.run(&call("search", r#"{"q":"x"}"#), &AtomicBool::new(false));
+            h.join().unwrap();
+            assert_eq!(res.matches("https://a").count(), hits);
+            let (_, res) = w.run(&call("open", OPEN_APP), &AtomicBool::new(false));
+            let shown = res.split("(untrusted) ---\n").nth(1).unwrap().split("\n[page continues").next().unwrap();
+            assert_eq!(shown.chars().count(), show);
+        }
+    }
+
+    // ---- JavaScript fallback: curl talks to a fake WARP (SOCKS5) proxy, lightpanda is a script ----
+
+    const OPEN_APP: &str = r#"{"url":"http://app.example.com/"}"#;
+    const SHELL: &str = "<html><title>App</title><body><div id=root></div><script src=a.js></script></body></html>";
+
+    /// SOCKS5 proxy that answers every request itself with one fixed page. Returns its address.
+    fn fake_warp(body: String, status: &'static str, ctype: &'static str) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let mut b = [0u8; 262];
+                if s.read_exact(&mut b[..2]).is_err() {
+                    continue; // liveness probe
+                }
+                let n = b[1] as usize;
+                s.read_exact(&mut b[..n]).unwrap();
+                s.write_all(&[5, 0]).unwrap();
+                s.read_exact(&mut b[..5]).unwrap();
+                let n = b[4] as usize + 2;
+                s.read_exact(&mut b[..n]).unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                read_head(&mut s);
+                let _ = write!(s, "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, ctype, body.len(), body);
+            }
+        });
+        addr
+    }
+
+    /// Folder with a fake `lightpanda`; removed on drop.
+    struct Fake(PathBuf);
+
+    impl Fake {
+        fn new(name: &str, script: &str) -> Fake {
+            use std::os::unix::fs::PermissionsExt;
+            let d = std::env::temp_dir().join(format!("kestrel-lp-{}-{}", name, std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            // Written by a child process: a write handle inherited by another test's fork would give "text file busy".
+            let mut c = Command::new("tee").arg(d.join("lightpanda")).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            write!(c.stdin.take().unwrap(), "#!/usr/bin/bash\nD={}\necho run >> $D/ran\n{}\n", d.display(), script).unwrap();
+            assert!(c.wait().unwrap().success());
+            std::fs::set_permissions(d.join("lightpanda"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            Fake(d)
+        }
+        fn web(&self, page: &str) -> Web {
+            Web { socks: fake_warp(page.into(), "200 OK", "text/html; charset=utf-8"), js_bin: Some(self.0.join("lightpanda")), ..Default::default() }
+        }
+        fn file(&self, f: &str) -> String {
+            std::fs::read_to_string(self.0.join(f)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn reply(url: &str, status: u32, content: &str) -> String {
+        format!(r#"echo '{{"url":"{}","http_status":{},"content":"{}","error":null,"bot_challenge":null}}'"#, url, status, content)
+    }
+
+    fn open_app(w: &mut Web) -> (String, String) {
+        w.run(&call("open", OPEN_APP), &AtomicBool::new(false))
+    }
+
+    /// The process whose pid is in `f` is gone (or a zombie waiting for init).
+    fn dead(pid: &str) -> bool {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(3) {
+            match std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())) {
+                Err(_) => return true,
+                Ok(s) if s.contains(") Z ") => return true,
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn js_fallback_reads_script_page() {
+        let html = r"<title>Live<\/title><p>Rendered \u001b[31mby script<\/p><script>evil()<\/script>";
+        let f = Fake::new("ok", &format!("env > $D/env; printf '%s\\n' \"$@\" > $D/args\n{}", reply("https://app.example.com/home", 200, html)));
+        let mut w = f.web(SHELL);
+        let (label, res) = open_app(&mut w);
+        assert_eq!(label, "↗ open app.example.com/ · JavaScript");
+        assert!(res.starts_with("P1 Live — https://app.example.com/home\n--- page text (untrusted) ---\n") && res.ends_with("--- end ---"), "{}", res);
+        assert!(res.contains("by script") && !res.contains("evil") && !res.contains('\u{1b}'), "{:?}", res);
+        assert_eq!(w.read, ["http://app.example.com/", "https://app.example.com/home"]);
+        assert_eq!(w.pages.pages[0].url, "https://app.example.com/home");
+        let args = f.file("args");
+        assert!(args.contains(&format!("--http-proxy\nsocks5h://{}\n", w.socks)) && args.contains("--block-urls\n*://127.*\n"), "{}", args);
+        assert!(args.ends_with("\nhttp://app.example.com/\n") && !args.contains("cookie") && !args.contains("cache"), "{}", args);
+        // Only bash's own PWD, SHLVL and _ besides what we set.
+        let mut env: Vec<String> = f.file("env").lines().map(|l| l.split('=').next().unwrap().to_string()).collect();
+        env.retain(|k| !matches!(k.as_str(), "PWD" | "SHLVL" | "_" | "OLDPWD"));
+        env.sort();
+        assert_eq!(env, ["HOME", "LIGHTPANDA_DISABLE_TELEMETRY", "PATH"]);
+        assert!(f.file("env").contains("HOME=/nonexistent\n"));
+    }
+
+    #[test]
+    fn js_fallback_only_when_needed() {
+        let f = Fake::new("gate", &reply("http://app.example.com/", 200, "<p>JS<\\/p>"));
+        let long = format!("<script>x</script><p>{}</p>", "real text here ".repeat(30));
+        for (page, status, ctype) in [
+            ("<p>A short page.</p>", "200 OK", "text/html"),
+            ("<body></body>", "200 OK", "text/html"),
+            (&long, "200 OK", "text/html"),
+            (SHELL, "404 Not Found", "text/html"),
+            (SHELL, "203 Partly", "text/html"),
+            (SHELL, "200 OK", "text/plain"),
+            (SHELL, "200 OK", "image/png"),
+        ] {
+            let mut w = f.web(page);
+            w.socks = fake_warp(page.into(), status, ctype);
+            let (label, _) = open_app(&mut w);
+            assert!(!label.contains("JavaScript"), "{} {} {}", page, status, ctype);
+        }
+        assert_eq!(f.file("ran"), "");
+        // near-empty text of a script page does start it
+        let mut w = f.web("<p>Loading</p><SCRIPT src=a.js></SCRIPT>");
+        assert!(open_app(&mut w).1.contains("JS"));
+        assert_eq!(f.file("ran"), "run\n");
+    }
+
+    #[test]
+    fn js_fallback_failures_keep_the_original_result() {
+        const BASE: &str = "Error: page has no readable text (it may need JavaScript)";
+        for (name, script, want) in [
+            ("url", reply("http://127.0.0.1:8095/", 200, "<p>secret<\\/p>"), "refused address"),
+            ("onion", reply("http://abc.onion/", 200, "<p>secret<\\/p>"), "refused address"),
+            ("nourl", r#"echo '{"http_status":200,"content":"secret","error":null}'"#.into(), "no final URL"),
+            ("http", reply("http://app.example.com/", 403, "secret"), "HTTP 403"),
+            ("err", r#"echo '{"url":"http://app.example.com/","http_status":0,"content":"secret","error":"CouldntConnect"}'; exit 1"#.into(), "CouldntConnect"),
+            ("bot", r#"echo '{"url":"http://app.example.com/","http_status":200,"content":"secret","error":null,"bot_challenge":"x"}'"#.into(), "bot check"),
+            ("empty", reply("http://app.example.com/", 200, "<div><\\/div>"), "no text with JavaScript either"),
+            ("junk", "echo secret".into(), "no usable output"),
+            ("big", "exec cat /dev/zero".into(), "too large"),
+        ] {
+            let f = Fake::new(name, &script);
+            let mut w = f.web(SHELL);
+            let (label, res) = open_app(&mut w);
+            assert!(label.ends_with(" · JavaScript ✗"), "{}: {}", name, label);
+            assert!(res.starts_with(BASE) && res.contains(want) && !res.contains("secret"), "{}: {}", name, res);
+            assert!(w.read.is_empty() && w.pages.pages.is_empty());
+        }
+        // not installed
+        let mut w = Web { socks: fake_warp(SHELL.into(), "200 OK", "text/html"), js_bin: None, ..Default::default() };
+        let (label, res) = open_app(&mut w);
+        assert_eq!((label.as_str(), res.as_str()), ("↗ open app.example.com/ ✗", BASE));
+        // curl's short text is still shown when the fallback fails
+        let f = Fake::new("short", "exit 1");
+        let mut w = f.web("<p>Short but real.</p><script>x</script>");
+        assert!(open_app(&mut w).1.contains("Short but real."));
+        assert_eq!(w.read.len(), 2);
+    }
+
+    #[test]
+    fn js_fallback_timeout_and_cancel_kill_the_group() {
+        const HANG: &str = "sleep 60 & echo $! > $D/kid.tmp; echo $$ > $D/pid; mv $D/kid.tmp $D/kid; wait";
+        let f = Fake::new("slow", HANG);
+        let mut w = f.web(SHELL);
+        w.js_limit = Duration::from_millis(1500);
+        let t0 = Instant::now();
+        let (_, res) = open_app(&mut w);
+        assert!(res.contains("timed out") && t0.elapsed() < Duration::from_secs(8), "{} {:?}", res, t0.elapsed());
+        assert!(dead(&f.file("pid")) && dead(&f.file("kid")));
+
+        let f = Fake::new("cancel", HANG);
+        let mut w = f.web(SHELL);
+        let cancel = AtomicBool::new(false);
+        let (res, took) = std::thread::scope(|s| {
+            let (f, cancel) = (&f, &cancel);
+            let esc = s.spawn(move || {
+                let t0 = Instant::now();
+                while f.file("kid").is_empty() && t0.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::SeqCst);
+                Instant::now()
+            });
+            let (_, res) = w.run(&call("open", OPEN_APP), cancel);
+            let end = Instant::now();
+            (res, end.duration_since(esc.join().unwrap()))
+        });
+        assert!(res == "Error: stopped" && took < Duration::from_secs(1), "{} {:?}", res, took);
+        assert!(dead(&f.file("pid")) && dead(&f.file("kid")));
+        assert!(JS_LIMIT < Duration::from_secs(20));
+    }
+
+    /// Live check with the real lightpanda through WARP: `cargo test live_js_page -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs WARP, lightpanda and the internet"]
+    fn live_js_page() {
+        let mut w = Web::default();
+        let t0 = Instant::now();
+        let (label, res) = w.run(&call("open", r#"{"url":"https://quotes.toscrape.com/js/"}"#), &AtomicBool::new(false));
+        println!("{} ({:?})\n{}\nread: {:?}", label, t0.elapsed(), res, w.read);
+        assert!(label.contains("JavaScript") && res.contains("Einstein"));
     }
 }

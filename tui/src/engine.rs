@@ -1,4 +1,4 @@
-//! Native Rust `/proc` engine gate (mirrors `m4/engine_gate.py`) + loopback HTTP/1.1 Qwen client.
+//! Native Rust `/proc` engine gate (mirrors `vm/relay/engine_gate.py`) + loopback HTTP/1.1 Qwen client.
 
 use crate::json::{self, Val};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -15,8 +15,22 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8095;
 pub const DEFAULT_MODEL: &str = "qwen4-35b-a3b-ud-iq3_xxs";
-pub const QWEN_DIR: &str = "/mnt/shared/AI/qwen4";
+/// Has run-qwen4.sh; another folder: KESTREL_QWEN_DIR.
+const DEFAULT_QWEN_DIR: &str = "/mnt/shared/AI/qwen4";
 pub const ABLITERATED_CFG: &str = "strata-linux/install/strata-qwen4-35b-a3b-abliterated-huihui.json";
+
+/// GiB of memory for the experts in the launcher's low-RAM profile.
+const LOW_RAM_GIB: &str = "6";
+/// What the launcher makes of --lowram for the engine.
+const LOW_RAM_FLAG: &str = "--resident-budget-gib";
+
+pub fn qwen_dir() -> PathBuf {
+    qwen_dir_from(env::var_os("KESTREL_QWEN_DIR"))
+}
+
+fn qwen_dir_from(set: Option<std::ffi::OsString>) -> PathBuf {
+    set.filter(|s| !s.is_empty()).map_or_else(|| DEFAULT_QWEN_DIR.into(), PathBuf::from)
+}
 
 const FORBIDDEN_ARGS: &[&str] = &[
     "--mcp-config",
@@ -210,7 +224,7 @@ fn check_listen_loopback(pids: &[u32], port: u16) -> (bool, Vec<String>) {
     (found_port, wide)
 }
 
-/// Fail-closed check matching `m4/engine_gate.py`. Returns `Ok(())` or `Err(reason)`.
+/// Fail-closed check matching `vm/relay/engine_gate.py`. Returns `Ok(())` or `Err(reason)`.
 pub fn verify_port(port: u16) -> Result<(), String> {
     let Some(listener) = find_listener_pid(port) else {
         return Err(format!("nothing (owned by this user) listens on port {}", port));
@@ -389,9 +403,24 @@ fn mentions_abliterated(cmds: &[Vec<String>]) -> bool {
 /// abliterated model that happens to be running must not take its place (and the reverse). Strata's command lines
 /// name the model files.
 pub fn check_model(port: u16, want_abliterated: bool) -> Result<(), String> {
+    model_matches(mentions_abliterated(&server_cmds(port)?), want_abliterated)
+}
+
+fn server_cmds(port: u16) -> Result<Vec<Vec<String>>, String> {
     let pid = find_listener_pid(port).ok_or("the model server is gone")?;
-    let cmds: Vec<Vec<String>> = process_tree(pid).into_iter().filter_map(|p| read_cmdline(p).ok()).collect();
-    model_matches(mentions_abliterated(&cmds), want_abliterated)
+    Ok(process_tree(pid).into_iter().filter_map(|p| read_cmdline(p).ok()).collect())
+}
+
+/// With low RAM asked for, a server that runs without it must not be used. The reverse is fine: it only is slower.
+fn check_low_ram(port: u16, want: bool) -> Result<(), String> {
+    if want { low_ram_matches(&server_cmds(port)?) } else { Ok(()) }
+}
+
+fn low_ram_matches(cmds: &[Vec<String>]) -> Result<(), String> {
+    match cmds.iter().flatten().any(|a| a.split('=').next() == Some(LOW_RAM_FLAG)) {
+        true => Ok(()),
+        false => Err("Qwen is running without the low-RAM profile, but it was asked for".into()),
+    }
 }
 
 fn model_matches(running_abliterated: bool, want_abliterated: bool) -> Result<(), String> {
@@ -448,15 +477,27 @@ fn wait_started(mut child: std::process::Child, wait_s: u64, stop: &AtomicBool, 
     }
 }
 
+fn launch_args(abliterated: bool, low_ram: bool) -> Vec<&'static str> {
+    let mut args = vec!["run-qwen4.sh", "--ctx", "131072"];
+    if abliterated {
+        args.extend(["--runcfg", ABLITERATED_CFG]);
+    }
+    if low_ram {
+        args.extend(["--lowram", LOW_RAM_GIB]);
+    }
+    args
+}
+
 pub fn ensure_qwen_offline(
     port: u16,
     abliterated: bool,
+    low_ram: bool,
     restart: bool,
     wait_s: u64,
     stop: &AtomicBool,
     status: &mut dyn FnMut(&str),
 ) -> Result<bool, String> {
-    match verify_port(port).and_then(|()| check_model(port, abliterated)) {
+    match verify_port(port).and_then(|()| check_model(port, abliterated)).and_then(|()| check_low_ram(port, low_ram)) {
         Ok(()) => return Ok(false),
         Err(why) => {
             if !why.contains("nothing (owned by this user) listens") {
@@ -469,7 +510,7 @@ pub fn ensure_qwen_offline(
                 status("Stopping the running Qwen server...");
                 let _ = Command::new("bash")
                     .args(["run-qwen4.sh", "--stop"])
-                    .current_dir(QWEN_DIR)
+                    .current_dir(qwen_dir())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
@@ -490,15 +531,12 @@ pub fn ensure_qwen_offline(
         }
     }
     let mut cmd = Command::new("bash");
-    cmd.args(["run-qwen4.sh", "--ctx", "131072"])
-        .current_dir(QWEN_DIR)
+    cmd.args(launch_args(abliterated, low_ram))
+        .current_dir(qwen_dir())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
         .process_group(0);
-    if abliterated {
-        cmd.args(["--runcfg", ABLITERATED_CFG]);
-    }
     status(if abliterated {
         "Starting abliterated Qwen offline..."
     } else {
@@ -515,7 +553,7 @@ pub fn ensure_qwen_offline(
 pub fn stop_qwen() {
     let _ = Command::new("bash")
         .args(["run-qwen4.sh", "--stop"])
-        .current_dir(QWEN_DIR)
+        .current_dir(qwen_dir())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -1021,6 +1059,7 @@ pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &m
 pub(crate) mod testutil {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -1039,6 +1078,13 @@ pub(crate) mod testutil {
     /// Serve each scripted response (list of (body_part, pause_ms)) to one connection, in order.
     /// Responses are sent with chunked transfer encoding, one chunk per part.
     pub fn mock_server(responses: Vec<Vec<(String, u64)>>) -> u16 {
+        mock_server_log(responses).0
+    }
+
+    /// The same; the list gets the body of each request.
+    pub fn mock_server_log(responses: Vec<Vec<(String, u64)>>) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let log = bodies.clone();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         thread::spawn(move || {
@@ -1061,6 +1107,7 @@ pub(crate) mod testutil {
                             .and_then(|v| v.trim().parse::<usize>().ok())
                             .unwrap_or(0);
                         if req.len() >= p + 4 + cl {
+                            log.lock().unwrap().push(String::from_utf8_lossy(&req[p + 4..]).into_owned());
                             break;
                         }
                     }
@@ -1078,7 +1125,7 @@ pub(crate) mod testutil {
                 let _ = s.write_all(b"0\r\n\r\n");
             }
         });
-        port
+        (port, bodies)
     }
 }
 
@@ -1127,6 +1174,67 @@ mod start_tests {
         assert!(model_matches(true, false).unwrap_err().contains("abliterated model is running"));
         assert!(model_matches(false, true).unwrap_err().contains("normal Qwen is running"));
         assert!(model_matches(true, true).is_ok() && model_matches(false, false).is_ok());
+    }
+
+    #[test]
+    fn launcher_folder_and_arguments() {
+        for unset in [None, Some("".into())] {
+            assert_eq!(qwen_dir_from(unset), Path::new("/mnt/shared/AI/qwen4"));
+        }
+        assert_eq!(qwen_dir_from(Some("/x/qwen".into())), Path::new("/x/qwen"));
+        assert_eq!(launch_args(false, false), ["run-qwen4.sh", "--ctx", "131072"]);
+        assert_eq!(launch_args(false, true)[3..], ["--lowram", "6"]);
+        assert_eq!(launch_args(true, true)[3..], ["--runcfg", ABLITERATED_CFG, "--lowram", "6"]);
+    }
+
+    /// A stand-in for Strata's server, in a process tree of its own. Returns the launcher and the port.
+    fn fake_engine(dir: &Path, more: &str) -> (std::process::Child, u16) {
+        fs::create_dir_all(dir.join("serve")).unwrap();
+        let py = "import socket, sys, time\ns = socket.socket()\ns.bind(('127.0.0.1', 0))\ns.listen()\nopen(sys.argv[1], 'w').write('%d\\n' % s.getsockname()[1])\ntime.sleep(60)\n";
+        fs::write(dir.join("serve/server.py"), py).unwrap();
+        let _ = fs::remove_file(dir.join("port"));
+        let mut child = Command::new("bash")
+            .args(["-c", &format!("trap 'kill $!; exit' TERM; python3 serve/server.py port --offline --host 127.0.0.1 {} & wait", more)])
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .current_dir(dir)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if let Some(p) = fs::read_to_string(dir.join("port")).ok().filter(|t| t.ends_with('\n')) {
+                return (child, p.trim().parse().unwrap());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        stop_child(&mut child);
+        let _ = child.wait();
+        panic!("the stand-in did not start");
+    }
+
+    #[test]
+    fn low_ram_passes_the_gate_and_is_checked_on_a_running_server() {
+        let dir = env::temp_dir().join(format!("kestrel-lowram-{}", std::process::id()));
+        let never = AtomicBool::new(false);
+        let ensure = |port, low_ram| ensure_qwen_offline(port, false, low_ram, false, 1, &never, &mut |_| {});
+
+        let (mut c, port) = fake_engine(&dir, "--resident-budget-gib 6");
+        let got = (verify_port(port), ensure(port, true), ensure(port, false));
+        stop_child(&mut c);
+        assert_eq!(got, (Ok(()), Ok(false), Ok(false)));
+
+        let (mut c, port) = fake_engine(&dir, "");
+        let got = (ensure(port, false), ensure(port, true));
+        stop_child(&mut c);
+        assert_eq!(got.0, Ok(false));
+        let e = got.1.unwrap_err();
+        assert!(e.contains("low-RAM") && e.contains("--restart"), "{}", e);
+
+        let (mut c, port) = fake_engine(&dir, "--resident-budget-gib 6 --mcp-config x");
+        let got = ensure(port, true);
+        stop_child(&mut c);
+        assert!(got.unwrap_err().contains("forbidden args"), "the gate is as strict as before");
+        let _ = fs::remove_dir_all(dir);
     }
 }
 
