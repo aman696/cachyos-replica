@@ -6,7 +6,7 @@ The agent gets **root inside the guest** and nothing outside it: no personal fil
 
 **Deep search** (`cachy-research`): a scout VM with no execution power researches the web and onion sites, a host gate checks every note (word-for-word quotes), and a builder VM with no network gets only the approved notes. The engine is the private [deepscout](https://github.com/aman696/deepscout) repo, a submodule at `search/`.
 
-Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy-dev`) adds network modes, services, deep search, **`kestrel`, the Rust agent TUI** (`tui/`: streaming answers, live thinking and research stages), and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 16 suites; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
+Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy`) adds network modes, services, deep search, **`kestrel`, the Rust agent TUI** (`tui/`: streaming answers, live thinking and research stages), and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 14 suites; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## What it does
 
@@ -16,22 +16,24 @@ Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen
 | Data in | Explicit import only. Credential-like paths (`.ssh`, `.env`, `auth.json`, …) are refused |
 | Data out | Framed, hashed, size-capped export over virtio-serial. The host never mounts a guest filesystem |
 | Model | Optional relay: guest `127.0.0.1:8095` → virtio-serial → host relay with allowlist, schema checks and a fail-closed engine MCP gate (Strata `--offline`; opt-in loopback-only `llama-server` with `CACHY_ALLOW_LLAMA_SERVER=1`) |
-| Launcher | `cachy` CLI: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy |
-| Dev launcher | `cachy-dev` (1.1.0-dev): same commands plus `network = "none" \| "internet" \| "tor"`, `services = [...]`, `layers = [...]` and `gc-layers` |
-| Search | `cachy-research run / show / approve / build / prune` (`--minicheck`, `--js-fallback`, `--tools native`, `--use-library`), `cachy-research searxng start\|stop\|status` |
-| kestrel TUI | `kestrel [--start] [--abliterated] [--chat\|--auto] [--plain] [PROMPT]`: normal Qwen runs in **chat mode** as a full-access agent on the laptop (Qwen itself runs `bash`/`read`/`write`/`edit` in the current folder with no confirmation, and `search`/`open`/`find` on the host: our SearXNG on 127.0.0.1:8890 plus page fetches through WARP; no VM; install once with `scripts/install-searxng-host.sh`); `--abliterated` keeps auto mode (router, scout VM, dark web). Also: Rust TUI/CLI (`tui/`, ratatui, ~1.2 MB, ~4 MiB RSS) with `/proc` engine gate, Qwen router (`direct`/`web`/`dark`/`code`), word-by-word streaming, `✻ Thinking…` (ctrl-t shows it), per-stage lines (route → scout VM → gate → answer), markdown answers, Esc to stop. `cachy-ask` is a one-release shim |
-| Help | `cachy-help [vm\|qwen\|net\|search\|test\|files]`: cheat sheet of every command |
+| `cachy` | Manage VMs by hand: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy, gc-layers. Manifest keys: `network = "none" \| "internet" \| "tor"`, `services`, `layers` |
+| Search | kestrel runs this for you. By hand: `cachy-research run / show / approve / build / prune`, `cachy-research searxng start\|stop\|status` |
+| kestrel | `kestrel`: normal Qwen as a full-access agent on the laptop (`bash`/`read`/`write`/`edit` with no confirmation, web through our SearXNG and WARP; install once with `scripts/install-searxng-host.sh`). `kestrel --abliterated`: no laptop access; a router picks a direct answer or a web/dark-web search in the scout VM, and the answer is written from the full pages plus the checked notes. Qwen starts by itself and stops when you leave; `--restart` switches models. Rust, `tui/` |
 
 ## Quick start
 
 Requirements and setup: [docs/installation](docs/installation/README.md). Full guide: [m5/USAGE.md](m5/USAGE.md).
 
 ```bash
-bin/cachy --version                       # cachy 1.0.0 (frozen release)
+bin/kestrel                               # normal Qwen on the laptop
+bin/kestrel --abliterated                 # web and dark web search in a VM
+
 bin/cachy create m5/examples/c-dev.toml
 bin/cachy start c-dev && bin/cachy shell c-dev
 bin/cachy stop c-dev
 ```
+
+kestrel options for testing, not shown in `--help`: `--plain` (no TUI), `--chat`/`--auto`, `--dry-route`, `--strict-confirm`, `--no-minicheck`, `--check-engine [PORT]`.
 
 ## Tests
 
@@ -54,7 +56,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `m5/` | `cachy` launcher (development copy of 1.0.0) |
 | `m6/` | Selective environment replication (M6.1–M6.5 done) |
 | `net/` | Network filter (WARP / Tor), guest proxy, service channel |
-| `bin/`, `scripts/` | Launchers (`cachy`, `cachy-dev`, `cachy-research`, `cachy-help`); test runners |
+| `bin/`, `scripts/` | Launchers (`kestrel`, `cachy`; `cachy-research` and `searxng-host` are run by kestrel); test runners |
 | `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
 | `research/` | Original research study and evidence (root `SHA256SUMS`) |
 | `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage; **[HANDOFF.md](docs/HANDOFF.md)** for the next agent |

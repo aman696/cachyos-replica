@@ -2,7 +2,7 @@
 //! Everything the UI needs is reported as `TurnEvent`s over a channel.
 
 use crate::engine::{self, StreamEvent};
-use crate::harness::{self, RouteDecision, TaskLedger, Turn};
+use crate::harness::{self, RouteDecision, Turn};
 use crate::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,13 +13,11 @@ pub struct Config {
     pub abliterated: bool,
     /// Chat mode: straight to Qwen with web tools (search/open/find), no router, no VM.
     pub chat: bool,
-    pub start: bool,
     pub restart: bool,
     pub strict_confirm: bool,
     pub dry_route: bool,
     pub plain: bool,
     pub use_minicheck: bool,
-    pub js_fallback: bool,
     pub check_engine: bool,
     pub profile: Option<String>,
     pub force_net: Option<String>,
@@ -52,7 +50,7 @@ pub enum TurnEvent {
 }
 
 pub const CODE_NOTE: &str =
-    "\n\n_Note: answered inline (no files edited). Use `cachy-dev` to run/edit inside an offline VM._";
+    "\n\n_Note: answered inline (no files edited). Use `cachy` to run/edit inside an offline VM._";
 
 /// Map a well-known `cachy-research` stderr line to a scout stage label.
 pub fn parse_research_line(line: &str) -> Option<(&'static str, String)> {
@@ -312,9 +310,6 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
     }
     let net = if research_mode == "dark" { "tor" } else { "internet" };
     let name = harness::slug(if net == "tor" { "dark" } else { "web" });
-    let job_dir = harness::jobs_root().join(&name);
-    let mut led = TaskLedger::init(job_dir.join("ledger.json"), &name, prompt)?;
-    led.start_research(net)?;
     let net_label = if net == "tor" { "Tor" } else { "WARP" };
     stage(tx, "scout", format!("Starting research job {} ({})", name, net_label), StageState::Running);
     let (actual_dir, gate_val, last_err) = harness::run_cachy_research(
@@ -324,7 +319,6 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
         net,
         &dec.profile,
         cfg.use_minicheck,
-        cfg.js_fallback,
         cancel,
         &mut |line: &str| match parse_research_line(line) {
             Some((id, label)) => stage(tx, id, format!("{} ({})", label, net_label), StageState::Running),
@@ -337,7 +331,6 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
         stage(tx, "scout", "Research stopped (scout VM stopped and removed)", StageState::Stopped);
         return Err("stopped".into());
     }
-    led.record_gate(&gate_val)?;
     let gate_ok = gate_val.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
     let gate_md = actual_dir.join("gate.md");
     if !gate_ok {
@@ -380,14 +373,13 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
             let _ = tx.send(TurnEvent::Token(msg.clone()));
             return Ok((dec, msg));
         }
-        led.approve("human", &actual_dir.join("clean"))?;
         if !harness::run_research_subcmd(&cfg.repo_root, "approve", &name) {
             let msg = format!("Approval failed for {}.", name);
             let _ = tx.send(TurnEvent::Token(msg.clone()));
             return Ok((dec, msg));
         }
     }
-    let pages = harness::load_page_texts(&actual_dir, &gate_val);
+    let pages = harness::load_page_texts(&actual_dir);
     stage(tx, "answer", format!("Reading {} full pages and {} notes", pages.len(), notes_n), StageState::Running);
     let notes = harness::load_dossier_notes(&actual_dir.join("clean"), &gate_val);
     let (mut answer, sources) = harness::synthesize_answer(prompt, &dec.query, &notes, &pages, history, &mut chat)?;
@@ -402,7 +394,6 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
     if dec.route == "code" {
         stage(tx, "builder", "Creating offline builder VM", StageState::Running);
         if harness::run_research_subcmd(&cfg.repo_root, "build", &name) {
-            let _ = led.start_build("none");
             let note = format!("\n\nOffline builder created: `builder-{}` (network=\"none\", approved notes at /workspace/dossier/).", name);
             let _ = tx.send(TurnEvent::Token(note.clone()));
             answer.push_str(&note);
@@ -595,7 +586,7 @@ mod tests {
         assert!(matches!(evs.last(), Some(TurnEvent::Error(e)) if e == "stopped"), "{:?}", evs);
         assert!(!marker.exists(), "research ran after cancel");
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "scout", .. })), "{:?}", evs);
-        assert!(!root.join("jobs").exists(), "ledger created after cancel");
+        assert!(!root.join("jobs").exists(), "job created after cancel");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -613,7 +604,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut lines = Vec::new();
         let t0 = Instant::now();
-        harness::run_cachy_research(&root, "t", "q", "internet", "short", false, false, &cancel, &mut |l| {
+        harness::run_cachy_research(&root, "t", "q", "internet", "short", false, &cancel, &mut |l| {
             lines.push(l.to_string());
             cancel.store(true, Ordering::SeqCst);
         });

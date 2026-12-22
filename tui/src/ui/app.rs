@@ -271,12 +271,11 @@ impl App {
             },
             "status" => {
                 let s = format!(
-                    "model={} | mode={} | profile={} | minicheck={} | js-fallback={} | turns={} | MemAvailable={} MiB",
+                    "model={} | mode={} | profile={} | minicheck={} | turns={} | MemAvailable={} MiB",
                     self.model_label(),
                     self.mode_label(),
                     self.cfg.profile.as_deref().unwrap_or("auto"),
                     if self.cfg.use_minicheck { "on" } else { "off" },
-                    if self.cfg.js_fallback { "on" } else { "off" },
                     self.history.len(),
                     mem_available_mib()
                 );

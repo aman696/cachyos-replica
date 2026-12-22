@@ -19,7 +19,7 @@ Deep research inside disposable KVM guests (`network = "tor" | "internet"`) need
 3. **Fail-closed privacy & transport:**
    - Clear-web plaintext `http://` fallback over Tor is removed; clear-web requests must use HTTPS or Wayback CDX.
    - Per-host Tor `IsolateSOCKSAuth` circuits (`net/netproxy.py`) prevent cross-site correlation.
-   - Optional sibling `js-fetch` VMs (`docs/research/js-fetch-plan.md`, `net/jsfetch.py`) stay strictly host-orchestrated with `model = false` and `services = []`.
+   - The optional sibling `js-fetch` VMs were removed on 2026-12-22 (never used; `docs/research/js-fetch-plan.md`).
 4. **Host gate (`gate.py`) remains the trust boundary:**
    - Enforces file allowlist, size caps, secret/control-char/blocklist checks, optional note metadata validation (`published`, `lang`, `translation`, `tier`), stale-page flagging (`> 2` years), contradiction/negation checks, and independent quote re-verification when `snapshots.jsonl` is exported.
    - Makes all rendered Markdown inert so viewers never auto-fetch images or links from the host's real IP.

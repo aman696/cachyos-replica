@@ -6,6 +6,13 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ## [Unreleased] — target 1.1.0
 
+### Changed
+- Fewer commands (2026-12-22): daily use is `kestrel` and `kestrel --abliterated`. Qwen starts by itself (`--start` is accepted and does nothing). `bin/cachy` is now the development launcher (was `cachy-dev`); the frozen 1.0.0 stays in `releases/`.
+- `--abliterated` answers are written from the full pages the gate accepted plus the checked notes, with a source list; with no notes the pages are still used.
+
+### Removed
+- `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
+
 ### Added
 - kestrel chat mode (default for normal Qwen): plain chat where Qwen calls web tools itself (`search` via host SearXNG on 127.0.0.1:8890, `open` via curl through WARP with local/private/onion URLs refused and per-hop redirect checks, `find` for passages), at most 40 tool steps, full laptop access (`bash`/`read`/`write`/`edit` in the working folder, no confirmation; bash: 120 s timeout, 30 kB output cap, Esc kills the process group), live `⌕ search` / `↗ open` lines, cited sources. `bin/searxng-host start|stop|status` and `scripts/install-searxng-host.sh`; kestrel starts SearXNG on first search and stops it at exit. `--abliterated` keeps the router + scout VM + dark web. Measured 2026-12-21: web question answered in 18 s with 2 searches + 1 page, kestrel 6.7 MiB peak, SearXNG ~100 MiB while running.
 - `kestrel` (renamed from `cachy-ask`; `bin/cachy-ask` is a one-release shim): ratatui/crossterm TUI with word-by-word streaming (SSE, `reasoning_content` and inline `<think>` split), `✻ Thinking… (Ns)` with ctrl-t to show the thinking, one line per stage (route, scout VM, gate, answer, builder), markdown answers with coloured `[nN]` citations, rounded input box, approval popup, Esc stops the reply or SIGTERMs `cachy-research` (which stops its VM). Terminal control sequences in model/web text are stripped before drawing. Plain/pipe mode streams too. Measured 2026-12-21: binary 1.2 MB, TUI RSS 3.8 MiB idle and 4.2 MiB peak while streaming (68 tok/s).

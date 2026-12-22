@@ -462,7 +462,7 @@ pub fn ensure_qwen_offline(
             if !why.contains("nothing (owned by this user) listens") {
                 if !restart {
                     return Err(format!(
-                        "running server refused ({}); pass --restart to restart it",
+                        "running server refused ({}); add --restart to switch",
                         why
                     ));
                 }

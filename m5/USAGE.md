@@ -72,7 +72,7 @@ Limits apply in two places:
 | `cachy status NAME [--measure 60] [--json]` | State, storage, idle CPU and RAM |
 | `cachy history NAME [--transcript]` | The host copy of the conversation history |
 | `cachy destroy NAME [--yes] [--force]` | Delete the session. Asks you to type the name unless you pass `--yes` |
-| `cachy-dev gc-layers [--budget 30G] [--yes]` | 1.1.0-dev only. Delete least-recently-used layer images no session uses until the store fits the budget. Dry run unless `--yes`; refuses if any session folder cannot be read |
+| `cachy gc-layers [--budget 30G] [--yes]` | 1.1.0-dev only. Delete least-recently-used layer images no session uses until the store fits the budget. Dry run unless `--yes`; refuses if any session folder cannot be read |
 
 ## What persists where
 
@@ -145,7 +145,7 @@ It caps `max_tokens` at 32768.
 
 ## Internet access (`network = "internet"`, dev launcher only)
 
-The default is `network = "none"`. With `network = "internet"` in the manifest, `bin/cachy-dev` gives the guest an HTTP(S) proxy:
+The default is `network = "none"`. With `network = "internet"` in the manifest, `bin/cachy` gives the guest an HTTP(S) proxy:
 - The guest has no network card; the proxy's only exit is a filter on the host.
 - The filter allows public sites on ports 80 and 443 only. It never allows your LAN, router, laptop or Tailscale addresses.
 - Every connection goes through Cloudflare WARP, so sites see a Cloudflare IP instead of yours.
@@ -164,8 +164,8 @@ One-time WARP setup (you run these; WARP is an AUR package):
 Then:
 
     network = "internet"                   # in the manifest
-    bin/cachy-dev create my.toml && bin/cachy-dev start my
-    bin/cachy-dev status my                # connections, bytes, refusals; log path
+    bin/cachy create my.toml && bin/cachy start my
+    bin/cachy status my                # connections, bytes, refusals; log path
 
 Inside the guest, `pacman -Sy`, `pip install`, `npm install`, `git clone https://…` and `curl` work. ssh, `git://` and UDP do not.
 

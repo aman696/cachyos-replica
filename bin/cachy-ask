@@ -1,4 +1,0 @@
-#!/usr/bin/bash
-# Renamed: cachy-ask is now kestrel. This shim stays for one release.
-echo "cachy-ask is now kestrel" >&2
-exec "$(dirname "$(readlink -f "$0")")/kestrel" "$@"

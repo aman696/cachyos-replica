@@ -1,6 +1,6 @@
 # Usage
 
-The complete user guide for cachy 1.0 is [`m5/USAGE.md`](../../m5/USAGE.md) (also frozen in `releases/cachy-1.0.0/m5/USAGE.md`).
+For daily use you only need `kestrel` and `kestrel --abliterated`. The complete guide for the VMs is [`m5/USAGE.md`](../../m5/USAGE.md) (also frozen in `releases/cachy-1.0.0/m5/USAGE.md`).
 
 | Task | Command |
 |---|---|
@@ -14,7 +14,7 @@ The complete user guide for cachy 1.0 is [`m5/USAGE.md`](../../m5/USAGE.md) (als
 
 Example manifests: `m5/examples/`.
 
-## 1.1.0-dev additions (`bin/cachy-dev`)
+## 1.1.0-dev additions
 
 | Task | Command / manifest key |
 |---|---|
@@ -22,8 +22,8 @@ Example manifests: `m5/examples/`.
 | Onion research through Tor | `network = "tor"` (needs the local Tor service) |
 | Reach another session's service | `services = ["searxng"]` → `http://searxng.cachy/` inside the guest |
 | Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent\|hybrid] [--extras on\|off] [--model ID]`, then `cachy-research show NAME` (or read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`), `cachy-research approve NAME`, `cachy-research build NAME`; old job files: `cachy-research prune --days 30 [--dry-run]` |
-| Layers | `layers = ["NAME@KEY", …]` in the manifest; `cachy-dev gc-layers [--budget 30G] [--yes]` frees space (never deletes a layer a session uses) |
+| Layers | `layers = ["NAME@KEY", …]` in the manifest; `cachy gc-layers [--budget 30G] [--yes]` frees space (never deletes a layer a session uses) |
 | SearXNG VM | `cachy-research searxng start\|stop\|status` |
-| Every command at a glance | `cachy-help` |
+| Daily use | `kestrel`, `kestrel --abliterated` (see `kestrel --help`) |
 
 Qwen must be running for search (`qwen --no-web` or `qwen --abliterated --no-web`); stop it afterwards with `qwen --stop`.

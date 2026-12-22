@@ -35,5 +35,5 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 - `runs/` directories are local evidence (real conversations); never commit them.
 - Workflow, commit style and tests: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/architecture](docs/architecture/README.md).
 - `make test` and `make lint` must stay green and CI-safe (no KVM, images, network, real pacman db or credentials).
-- Keep M5 (`bin/cachy`) working throughout development.
+- Keep `bin/cachy` (`m5/cachy.py`) working throughout development.
 - The search engine is the private **deepscout** repo, a submodule at `search/`. `search/blocklist.txt` is Aman's to write: leave it empty.

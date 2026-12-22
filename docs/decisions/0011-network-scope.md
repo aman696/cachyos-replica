@@ -18,7 +18,7 @@
 - **Limits:** 64 concurrent connections and 8 GiB per session (`CACHY_NET_BYTE_CAP`). Flow is credit-limited per stream, so a peer that ignores credit is cut off.
 - **Logs:** a JSON line per connection (target, IP, bytes, seconds, reason) in the session's runtime directory. Logs are never committed.
 - **The guest is untrusted:** a malformed frame, a reused stream id or data before OK closes the whole channel. Manifests may not set proxy variables.
-- **Release:** shipped in the dev launcher (`bin/cachy-dev`, 1.1.0-dev). cachy 1.0.0 is frozen and unchanged.
+- **Release:** shipped in 1.1.0-dev (`bin/cachy`, named `cachy-dev` until 2026-12-22). cachy 1.0.0 is frozen and unchanged.
 
 **What this does not protect.**
 - **Cloudflare:** it sees your real IP and the destinations. WARP hides your IP from sites, not from Cloudflare; it is not anonymity.
