@@ -27,7 +27,7 @@ fn styled_text(t: &str, base: Style, theme: &Theme, out: &mut Vec<(String, Style
         let Some(j) = rest[i..].find(']') else { break };
         let tag = &rest[i..i + j + 1];
         let inner = &tag[1..tag.len() - 1];
-        let style = if inner.len() > 1 && inner.starts_with(['n', 'p']) && inner[1..].chars().all(|c| c.is_ascii_digit()) {
+        let style = if inner.len() > 1 && inner.starts_with(['n', 'p', 'u']) && inner[1..].chars().all(|c| c.is_ascii_digit()) {
             Some(base.patch(theme.accent()))
         } else if inner.starts_with("verifier-flag") || inner == "removed" {
             Some(base.patch(theme.warn()))

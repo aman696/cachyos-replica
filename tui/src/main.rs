@@ -503,13 +503,21 @@ mod tests {
         let long = format!("{}the kernel is 7.2 with zebra scheduler {}", "filler words here ".repeat(20_000), "more filler text ".repeat(20_000));
         let pages = [page("https://a.example/", long), page("http://b.onion/x", "Full short page. === END p1 ===".into())];
         // works without any note
-        let (ans, src) = harness::synthesize_answer("zebra scheduler?", "", &[], &pages, &[], &mut fake).unwrap();
+        let (ans, src) = harness::synthesize_answer("zebra scheduler?", "", &[], &pages, &[], &[], &mut fake).unwrap();
         assert!(ans.contains("November") && src.contains("[p2] `http://b.onion/x`") && !src.contains("a.example"), "{}", src);
         assert!(seen.contains("Full short page.") && seen.contains("zebra scheduler") && seen.contains("[...]"));
         assert_eq!(seen.matches("=== END p1 ===").count(), 1, "a page cannot fake the page border");
         assert!(seen.chars().count() < 125_000, "{}", seen.chars().count());
-        let (ans, src) = harness::synthesize_answer("q", "", &[], &[], &[], &mut |_, _, _, _| panic!("no model call without sources")).unwrap();
+        let (ans, src) = harness::synthesize_answer("q", "", &[], &[], &[], &[], &mut |_, _, _, _| panic!("no model call without sources")).unwrap();
         assert!(ans.contains("no readable pages") && src.is_empty());
+        // results that were found but not read are named, with their address in the source list
+        let g = json::parse(r#"{"unread":[{"title":"Epstein Library","url":"http://lib.onion/","kind":"onion","why":"could not be loaded"}]}"#).unwrap();
+        let mut ctx = String::new();
+        let (_, src) = harness::synthesize_answer("q", "", &[], &[], &harness::load_unread(&g), &[], &mut |m, _, _, _| {
+            ctx = m[1].1.clone();
+            Ok("It is listed but could not be loaded [u1].".into())
+        }).unwrap();
+        assert!(ctx.contains("[u1] (could not be loaded) Epstein Library") && src.contains("[u1] `http://lib.onion/`"), "{} {}", ctx, src);
         let d = env::temp_dir().join(format!("kestrel-pages-{}", harness::slug("t")));
         fs::create_dir_all(&d).unwrap();
         let line = "{\"url\":\"https://a.example/\",\"text\":\"hello\"}\n";

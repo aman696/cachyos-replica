@@ -10,6 +10,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 - Fewer commands (2026-12-22): daily use is `kestrel` and `kestrel --abliterated`. Qwen starts by itself (`--start` is accepted and does nothing). `bin/cachy` is now the development launcher (was `cachy-dev`); the frozen 1.0.0 stays in `releases/`.
 - `--abliterated` answers are written from the full pages the gate accepted plus the checked notes, with a source list; with no notes the pages are still used.
 
+- Dark-web ranking: SecureDrop's "verified" bonus counts only when the entry matches the question, web and onion results are reranked separately (24 each), and broken Excavator links are replaced by the full address when another engine has it. Answers name matching sites that were found but not read (`[u1]`) instead of saying they do not exist.
+
 ### Removed
 - `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
 
