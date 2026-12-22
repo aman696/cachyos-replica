@@ -159,5 +159,24 @@ with tempfile.TemporaryDirectory() as td:
     except C.CachyError: bad = True
     check('cachy: layer_refs_in_use refuses on a session dir without session.json', bad)
 
+
+# layers.json: read-change-write must be atomic, or a VM boot (touch) can erase a record added by a build at that moment
+with tempfile.TemporaryDirectory() as td:
+    import threading
+    td = Path(td); (td / 'layers').mkdir(); tp = td / 'trust' / 'layers.json'
+    A = L.LayerStore(td / 'layers', tp); B = L.LayerStore(td / 'layers', tp)
+    A.save_trust({'old@1': {'key': '1'}})
+    img = td / 'new.img'; img.write_bytes(b'x')
+    orig, workers = A.load_trust, []
+    def load_then_build():
+        data = orig()
+        w = threading.Thread(target=B.record, args=('new', '2', 'k', img, {})); w.start(); workers.append(w)
+        w.join(0.5)                       # without a lock around the whole change, the build finishes here and is lost
+        return data
+    A.load_trust = load_then_build; A.touch(['old@1'])
+    for w in workers: w.join(5)
+    got = B.load_trust()
+    check('m6.5: touch() at VM boot keeps a layer recorded at the same time', set(got) == {'old@1', 'new@2'} and 'last_used' in got['old@1'], got)
+
 print('M6.4/M6.5 UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)
