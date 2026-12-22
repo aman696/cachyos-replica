@@ -350,7 +350,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/play", port);
         let t = cmd(&d, format!("sleep 0.3; python3 -m http.server --bind 127.0.0.1 {}", port), Some(url.clone()));
         go(&mut o, t.clone()).unwrap();
-        assert_eq!(opened(&d), [url.clone()]);
+        assert_eq!(opened(&d), [url]);
         go(&mut o, t).unwrap(); // after a code change: old one stopped, new one started
         assert_eq!(opened(&d).len(), 2);
         o.stop();

@@ -84,7 +84,9 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, cfg: Config, stop: &'static A
                         Action::OpenLast => {
                             // in the background: a server may need seconds to start
                             let tx = tx.clone();
-                            thread::spawn(move || tx.send(TurnEvent::Activity(crate::opener::open_last())));
+                            thread::spawn(move || {
+                                let _ = tx.send(TurnEvent::Activity(crate::opener::open_last()));
+                            });
                         }
                         Action::Compact => {
                             app.start_compact();

@@ -91,7 +91,7 @@ pub fn answer_inline(
     prompt: &str,
     history: &[Turn],
     is_code: bool,
-    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
+    chat: &mut harness::Chat,
 ) -> Result<String, String> {
     let mut msgs = Vec::new();
     for (u, a) in harness::recent(history, 2000, 2000) {
@@ -937,7 +937,7 @@ mod tests {
             chat_tool_defs(false).as_arr().unwrap().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
         assert_eq!(names, ["search", "open", "find", "bash", "read", "write", "edit", "open_result"]);
         assert!(chat_system(&Config::default()).contains("open_result") && !chat_system(&Config::default()).contains("recall"));
-        assert!(CHAT_MAX_STEPS >= 30);
+        const { assert!(CHAT_MAX_STEPS >= 30) };
     }
 
     #[test]

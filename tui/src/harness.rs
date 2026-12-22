@@ -99,12 +99,15 @@ pub fn format_history(history: &[Turn]) -> String {
         .join("\n---\n")
 }
 
+/// Asks Qwen: messages, most tokens, temperature, effort.
+pub type Chat<'a> = dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String> + 'a;
+
 pub fn route_prompt(
     prompt: &str,
     force_net: Option<&str>,
     profile_override: Option<&str>,
     history: &[Turn],
-    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
+    chat: &mut Chat,
 ) -> Result<RouteDecision, String> {
     if force_net == Some("tor") {
         return Ok(RouteDecision {
@@ -429,7 +432,7 @@ pub fn synthesize_answer(
     pages: &[PageText],
     unread: &[(PageText, String)],
     history: &[Turn],
-    chat: &mut dyn FnMut(&[(String, String)], u64, f64, &str) -> Result<String, String>,
+    chat: &mut Chat,
 ) -> Result<(String, String), String> {
     if notes.is_empty() && pages.is_empty() && unread.is_empty() {
         return Ok(("The search found no readable pages and no verified notes for this question.".into(), String::new()));
@@ -503,6 +506,7 @@ pub fn iso_utc(t: std::time::SystemTime) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_cachy_research(
     repo_root: &Path,
     name: &str,
