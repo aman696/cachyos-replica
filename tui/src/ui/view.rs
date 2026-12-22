@@ -82,10 +82,10 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 let room = (width as usize).saturating_sub(7);
                 out.push(Line::from(vec![Span::styled("    ⎿ ".to_string(), dim()), Span::styled(truncate(&clean, room), dim())]));
             }
-            Block::Thinking { text, started, secs } => {
+            Block::Thinking { text, secs, .. } => {
                 let st = th.accent().add_modifier(Modifier::ITALIC);
                 let head = match secs {
-                    None => format!("  ✻ Thinking… ({}s)", started.elapsed().as_secs()),
+                    None => "  ✻ Thinking…".to_string(), // the running time is under the input box
                     Some(s) => format!("  ✻ Thought for {:.0}s", s.max(1.0)),
                 };
                 let hint = if app.show_thinking { "  [ctrl-t to hide]" } else { "  [ctrl-t to show]" };
@@ -272,6 +272,21 @@ mod tests {
         assert!(s.contains("kestrel"), "{}", s);
         assert!(s.contains("offline ✓"));
         assert!(s.contains("esc stop"));
+    }
+
+    #[test]
+    fn view_one_timer_and_writing_speed() {
+        let mut app = App::new(Config::default());
+        app.start_turn("question");
+        app.busy_t0 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(7)).unwrap();
+        app.apply(TurnEvent::Thinking("hm".into()));
+        app.apply(TurnEvent::Usage { prompt_tokens: 1664, completion_tokens: 244, secs: 3.299 });
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        let s = screen(&t);
+        assert!(s.contains("Thinking…") && !s.contains("Thinking… ("), "{}", s);
+        assert_eq!(s.matches(" 7s").count(), 1, "{}", s);
+        assert!(s.contains("74 tok/s"), "{}", s);
     }
 
     #[test]

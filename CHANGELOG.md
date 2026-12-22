@@ -7,6 +7,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel shows the real writing speed (the engine's own timing; prompt reading no longer counts) and one running timer, under the input box.
 - Fewer commands (2026-12-22): daily use is `kestrel` and `kestrel --abliterated`. Qwen starts by itself (`--start` is accepted and does nothing). `bin/cachy` is now the development launcher (was `cachy-dev`); the frozen 1.0.0 stays in `releases/`.
 - `--abliterated` answers are written from the full pages the gate accepted plus the checked notes, with a source list; with no notes the pages are still used.
 

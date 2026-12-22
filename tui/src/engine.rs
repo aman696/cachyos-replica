@@ -555,6 +555,7 @@ pub enum StreamEvent {
     Done {
         prompt_tokens: u64,
         completion_tokens: u64,
+        /// Time spent writing the reply (the engine's own clock), not reading the prompt.
         secs: f64,
     },
 }
@@ -569,6 +570,8 @@ pub enum SseItem {
         prompt: u64,
         completion: u64,
     },
+    /// Writing time in ms; Strata sends it in a chunk of its own, before the usage chunk.
+    WriteMs(f64),
     ToolCall {
         index: u64,
         id: Option<String>,
@@ -576,6 +579,11 @@ pub enum SseItem {
         args: String,
     },
     End,
+}
+
+/// Writing time in ms from the engine's `timings`.
+fn decode_ms(v: &Val) -> Option<f64> {
+    v.get("timings").and_then(|t| t.get("predicted_ms")).and_then(|x| x.as_f64()).filter(|ms| *ms > 0.0)
 }
 
 /// Incremental parser for `text/event-stream` bodies (already de-chunked).
@@ -639,6 +647,7 @@ impl SseParser {
                     completion: u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
                 });
             }
+            out.extend(decode_ms(&v).map(SseItem::WriteMs));
         }
         out
     }
@@ -893,6 +902,7 @@ pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &m
     let mut plain_body: Vec<u8> = Vec::new();
     let mut answer = String::new();
     let (mut pt, mut ct) = (0u64, 0u64);
+    let mut write_ms: Option<f64> = None;
     let mut total = 0usize;
     let mut buf = [0u8; 8192];
     let mut ended = false;
@@ -915,6 +925,7 @@ pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &m
             *pt = prompt;
             *ct = completion;
         }
+        SseItem::WriteMs(ms) => write_ms = Some(ms),
         SseItem::ToolCall { index, id, name, args } => tools.push(index, id, name, args),
         SseItem::End => *ended = true,
     };
@@ -995,8 +1006,10 @@ pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &m
             pt = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
             ct = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
         }
+        write_ms = decode_ms(&v);
     }
-    on_event(StreamEvent::Done { prompt_tokens: pt, completion_tokens: ct, secs: t0.elapsed().as_secs_f64() });
+    let secs = write_ms.map_or_else(|| t0.elapsed().as_secs_f64(), |ms| ms / 1000.0);
+    on_event(StreamEvent::Done { prompt_tokens: pt, completion_tokens: ct, secs });
     Ok((answer, tools.finish()))
 }
 
@@ -1234,12 +1247,26 @@ mod stream_tests {
         assert_eq!(merged(evs), vec![StreamEvent::Token("Hi there".into())]);
     }
 
+    /// By hand, with Qwen running: cargo test live_speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_speed() {
+        let t0 = Instant::now();
+        let mut done = None;
+        let msgs = [("user".to_string(), "Count from 1 to 40.".to_string())];
+        chat_stream(DEFAULT_PORT, DEFAULT_MODEL, &msgs, 120, 0.0, "off", &AtomicBool::new(false), &mut |e| done = Some(e)).unwrap();
+        let Some(StreamEvent::Done { completion_tokens, secs, .. }) = done else { panic!("no usage") };
+        println!("{:.0} tok/s writing, {:.0} tok/s over the whole wait", completion_tokens as f64 / secs, completion_tokens as f64 / t0.elapsed().as_secs_f64());
+        assert!(secs < t0.elapsed().as_secs_f64() - 0.05);
+    }
+
     #[test]
     fn stream_against_mock_collects_answer() {
         let port = mock_server(vec![vec![
             (sse_delta(Some("r"), None), 0),
             (sse_delta(None, Some("A")), 0),
             (sse_delta(None, Some("B")), 0),
+            ("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_ms\":2125.0,\"predicted_ms\":3299.5}}\n\n".into(), 0),
             ("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n".into(), 0),
             ("data: [DONE]\n\n".into(), 0),
         ]]);
@@ -1250,7 +1277,7 @@ mod stream_tests {
         assert_eq!(seen[0], StreamEvent::Thinking("r".into()));
         assert!(seen.contains(&StreamEvent::Token("A".into())));
         assert!(seen.contains(&StreamEvent::Token("B".into())));
-        assert!(matches!(seen.last(), Some(StreamEvent::Done { prompt_tokens: 3, completion_tokens: 2, .. })));
+        assert!(matches!(seen.last(), Some(StreamEvent::Done { prompt_tokens: 3, completion_tokens: 2, secs }) if *secs == 3.2995), "speed uses the engine's writing time");
     }
 
     #[test]
