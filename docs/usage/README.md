@@ -1,10 +1,10 @@
 # Usage
 
-For daily use you only need `kestrel` and `kestrel --abliterated`. The complete guide for the VMs is [`m5/USAGE.md`](../../m5/USAGE.md) (also frozen in `releases/cachy-1.0.0/m5/USAGE.md`).
+For daily use you only need `kestrel` and `kestrel --abliterated`. The complete guide for the VMs is [`vm/USAGE.md`](../../vm/USAGE.md).
 
 | Task | Command |
 |---|---|
-| Create from manifest | `bin/cachy create m5/examples/c-dev.toml` |
+| Create from manifest | `bin/cachy create vm/examples/c-dev.toml` |
 | Start / shell / stop | `bin/cachy start NAME`, `bin/cachy shell NAME` (Ctrl-] detaches), `bin/cachy stop NAME` |
 | Run a command | `bin/cachy exec NAME -- make test` |
 | Checkpoint / rollback | `bin/cachy checkpoint NAME`, `bin/cachy rollback NAME ID` |
@@ -12,9 +12,9 @@ For daily use you only need `kestrel` and `kestrel --abliterated`. The complete 
 | Inspect | `bin/cachy list`, `bin/cachy status NAME --measure`, `bin/cachy history NAME` |
 | Remove | `bin/cachy destroy NAME` |
 
-Example manifests: `m5/examples/`.
+Example manifests: `vm/examples/`.
 
-## 1.1.0-dev additions
+## Network, search and kestrel
 
 | Task | Command / manifest key |
 |---|---|
@@ -22,8 +22,7 @@ Example manifests: `m5/examples/`.
 | Onion research through Tor | `network = "tor"` (needs the local Tor service) |
 | Reach another session's service | `services = ["searxng"]` → `http://searxng.cachy/` inside the guest |
 | Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent\|hybrid] [--extras on\|off] [--model ID]`, then `cachy-research show NAME` (or read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`), `cachy-research approve NAME`, `cachy-research build NAME`; old job files: `cachy-research prune --days 30 [--dry-run]` |
-| Layers | `layers = ["NAME@KEY", …]` in the manifest; `cachy gc-layers [--budget 30G] [--yes]` frees space (never deletes a layer a session uses) |
 | SearXNG VM | `cachy-research searxng start\|stop\|status` |
 | Daily use | `kestrel`, `kestrel --abliterated` (see `kestrel --help`) |
 
-Qwen must be running for search (`qwen --no-web` or `qwen --abliterated --no-web`); stop it afterwards with `qwen --stop`.
+kestrel starts and stops Qwen by itself. For `cachy-research` by hand, start it first (`qwen --no-web` or `qwen --abliterated --no-web`) and stop it afterwards with `qwen --stop`.

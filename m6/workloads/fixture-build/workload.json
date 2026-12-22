@@ -1,2 +1,0 @@
-{"source": "m3/fixture-src", "description": "Initial discovery for the held-out test: build only, no tests",
- "must": ["gcc", "binutils", "make", "glibc", "bash"], "must_not": ["nodejs", "python"]}

@@ -1,8 +1,8 @@
 # Contributing
 
-## Workflow (per milestone)
+## Workflow
 
-1. Branch from `main`: `feature/<milestone>-<topic>` (e.g. `feature/m6.1-inventory`), `fix/…`, `docs/…`, `chore/…`.
+1. Branch from `main`: `feature/<topic>`, `fix/…`, `docs/…`, `chore/…`.
 2. Write the design and acceptance criteria first (`docs/architecture/` or `docs/decisions/`).
 3. Implement; keep commits atomic.
 4. Run `make test` and `make lint`, plus `make test-kvm` when guest, launcher or image code changed.
@@ -14,11 +14,11 @@
 
 ## Commits
 
-[Conventional Commits](https://www.conventionalcommits.org/): `feat(m6): …`, `fix(m5): …`, `docs: …`, `test: …`, `build: …`, `chore: …`. The body says why, and what was verified.
+[Conventional Commits](https://www.conventionalcommits.org/): `feat(kestrel): …`, `fix(vm): …`, `docs: …`, `test: …`, `build: …`, `chore: …`. The body says why, and what was verified.
 
 ## Versions
 
-Semantic Versioning. `main` carries the latest stable release plus merged, tested work. Development version is in `VERSION` (currently `1.1.0-dev`). Frozen releases in `releases/` are never modified; a fix produces a new version.
+Semantic Versioning. `main` carries the latest stable release plus merged, tested work. Development version is in `VERSION` (currently `1.1.0-dev`). Releases are git tags (`v1.0.0`) and never change; a fix produces a new version.
 
 ## Tests
 
@@ -28,9 +28,11 @@ Semantic Versioning. `main` carries the latest stable release plus merged, teste
 | `make test-kvm` | KVM, QEMU 11, images in `/mnt/shared/AI/vm`, `trust/*.json`, AC power | no (local only) |
 | `make lint` | `ruff` and `shellcheck` on PATH (here: `uv tool install ruff` and `uv tool install shellcheck-py`, no sudo) | yes |
 
-`make lint` checks pyflakes errors and shellcheck warnings only (no style rules). It skips the milestone records (`m2/`, `m3/`, `mini/`, `m4/*.sh`), `releases/`, `search/` (deepscout lints itself) and the discovery fixtures in `m6/workloads/`.
+`make lint` checks pyflakes errors, shellcheck warnings and, when cargo has it, clippy for `tui/` (no style rules). It skips `search/`: deepscout lints itself.
 
-Host-only tests must not need KVM, images, the network, the real pacman database or credentials. Tests that read the real pacman database are separate and skip when it is absent.
+`tui/` gets no new Cargo dependencies, and `cargo test --offline` and `cargo clippy --offline … -- -D warnings` must pass.
+
+Host-only tests must not need KVM, images, the network, the real pacman database or credentials.
 
 ## Safety limits (unchanged, apply to every heavy run)
 
@@ -38,4 +40,4 @@ AC power only; `nice -n 10`; stop if MemAvailable < 1.5 GiB, commit/swap headroo
 
 ## Storage
 
-Source, git and small trust records on Linux (`~/cachyos-replica`). Images, layers, archives, persistent workspaces, checkpoints and large benchmark outputs under `/mnt/shared/AI/vm/`, in uncompressed NTFS folders. Never fall back to the Linux disk if `/mnt/shared` is missing.
+Source, git and small trust records on Linux (`~/cachyos-replica`). Images, archives, persistent workspaces, checkpoints and large benchmark outputs under `/mnt/shared/AI/vm/`, in uncompressed NTFS folders. Never fall back to the Linux disk if `/mnt/shared` is missing.

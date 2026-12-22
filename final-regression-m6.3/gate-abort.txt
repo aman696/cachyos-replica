@@ -1,2 +1,0 @@
-ENGINE GATE FAILED (selftest): launcher has no child processes; expected exactly 1 Strata server process, found 0; no engine socket listening on port 8095
-PASS  gate aborted with exit 3, stop called ['engine gate failed'], requests reaching a backend: 0

@@ -1,6 +1,6 @@
 """Run a test script as if the host had NCPU cores, without modifying the code under test.
 Small CI runners (2 cores) cannot satisfy cachy's "keep one host core free" rule with the tests' 2-CPU sample
-manifest; this simulates a larger host for os.cpu_count() only. The frozen release is not touched.
+manifest; this simulates a larger host for os.cpu_count() only.
 Usage: python3 -I -B scripts/cpu_fixture.py NCPU path/to/test.py"""
 import os, runpy, sys
 n, script = int(sys.argv[1]), os.path.abspath(sys.argv[2])

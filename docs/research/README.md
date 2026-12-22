@@ -2,12 +2,9 @@
 
 | Source | What |
 |---|---|
-| [`research/CachyOS-MicroVM-Study.md`](../../research/CachyOS-MicroVM-Study.md) | Original study: namespaces vs micro-VMs for agent isolation (checksums in `research/SHA256SUMS`) |
-| [`research/Evidence.csv`](../../research/Evidence.csv) | Evidence index for the study |
-| [`Claude-CachyOS-Handoff.md`](../../Claude-CachyOS-Handoff.md) | Handoff that started this repository (root `SHA256SUMS`) |
+| Tag `archive/pre-restructure-2026-12`: `research/`, `Claude-CachyOS-Handoff.md`, `final-regression-*/` | Original micro-VM study with evidence index, the brief that started this repository, regression summaries |
 | [`RESULTS.md`](../../RESULTS.md) | Milestone log with every measured result |
-| `final-regression-*/` | Regression summaries |
-| `*/runs/` (local only, not in Git) | Raw evidence: serial logs, exports, checkpoints, real agent conversations |
+| `runs/archive/` (local only, not in Git) | Raw evidence: serial logs, exports, checkpoints, real agent conversations |
 
 ## Failed approaches and what they taught
 

@@ -4,6 +4,8 @@
 
 The agent in the guest is assumed hostile: it knows it is virtualised and runs arbitrary code as guest root. The project code it works on is also untrusted. The design is judged by what the guest can **read, change, export and recover**.
 
+The table is about the **VMs**. `kestrel` in laptop mode is different by decision: see below.
+
 | Boundary | Enforcement |
 |---|---|
 | Host files | No shared folders, 9p or virtiofs. Data enters only by explicit import; credential-like paths are refused |
@@ -15,6 +17,13 @@ The agent in the guest is assumed hostile: it knows it is virtualised and runs a
 | Devices | No GPU, USB or host devices; `-nodefaults` |
 | Resources | systemd scope: MemoryMax, MemorySwapMax=0, CPUQuota, TasksMax; QEMU `-sandbox` seccomp |
 | Image trust | sha256 records on btrfs `/home` (`trust/`), checked at every boot; images on NTFS are not trusted by location |
+
+## kestrel: laptop mode and VM modes
+
+- **Laptop mode has full access and no OS sandbox.** The model runs commands and edits files as the user, without asking. This is the owner's decision. A planted instruction that fools the model can therefore do anything the user can.
+- **Laptop mode has no dark web**: `--net tor` and `/mode dark` are refused there.
+- **VM modes are the quarantine** for the dark web: no host mounts, framed serial export, every result checked by `search/gate.py`, and no laptop tools or memory.
+- Going from a VM mode to laptop mode starts a new chat, so research text does not reach the laptop tools.
 
 ## Rules for contributors and agents
 

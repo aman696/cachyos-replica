@@ -2,7 +2,7 @@
 # Host SearXNG for kestrel chat mode: 127.0.0.1:8890, outgoing searches through WARP (socks5h://127.0.0.1:40000).
 # Usage: searxng-host start|stop|status. Install first with scripts/install-searxng-host.sh.
 set -euo pipefail
-D=${SEARXNG_HOST_DIR:-/mnt/shared/AI/searxng-host}
+D=$(realpath -m -- "${SEARXNG_HOST_DIR:-/mnt/shared/AI/searxng-host}")   # absolute: start changes directory
 PORT=8890
 PIDF=$D/searxng.pid
 up() { (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null; }

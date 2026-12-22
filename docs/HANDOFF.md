@@ -1,205 +1,196 @@
 # Handoff for the next agent
 
-Written 2026-12-19 by Claude (Claude Code session) for whoever continues this work; status, CI, commands and next
-steps updated 2026-12-20 after the audit. Read this, then
-[AGENTS.md](../AGENTS.md) (hard rules), then [ROADMAP.md](../ROADMAP.md). The search engine has its own handoff:
-[search/HANDOFF.md](../search/HANDOFF.md). `Claude-CachyOS-Handoff.md` in the repo root is the **original** brief from
-2026-12-16 (history, not current state).
+Updated 2026-12-22, after the repo was flattened. Read this, then [AGENTS.md](../AGENTS.md) (hard rules), then
+[ROADMAP.md](../ROADMAP.md). The search engine has its own handoff: [search/HANDOFF.md](../search/HANDOFF.md).
+The original brief of 2026-12-16 is merged here; the file itself is in the git tag `archive/pre-restructure-2026-12`.
 
----
+## 1. What this project is
 
-## 1. What this project is, and why
+Two things, kept apart on purpose:
 
-Aman wants AI coding agents (Claude Code, Codex CLI, Pi with his local Qwen model) to work **freely as root** inside
-disposable machines, while his own files, credentials, chats, devices and host control stay out of reach. The design
-assumes the agent knows it is in a VM and will try anything as guest root; safety comes from what the guest can read,
-change, export and reach, not from hiding.
+1. **`kestrel`** (`tui/`, Rust): Aman's daily local agent. Laptop mode has full access to the laptop and the normal web.
+2. **Disposable KVM machines** (`vm/`, `net/`): quarantine for the dark web and for work that should not touch the laptop.
+   An agent may be root inside; Aman's files, credentials, chats, devices and host controls stay out of reach.
 
-So: KVM guests with **no network card**, built from **verified packages**, with work leaving only through a **framed
-export channel**, a narrow **relay** to the local model, and (opt-in) internet only through a **host-side filter**.
-On top of that sits **deep search**: a scout VM that researches the web and onion sites with no execution power, a
-host gate that checks everything it brings back, and a builder VM with no network that gets only the approved notes.
+Assume a guest knows it is in a VM and will try anything. Safety comes from what it can read, change, export and
+reach, not from hiding. A guest also cannot protect what it can read: a cloud agent sends its context to its provider.
 
 ## 2. Working with Aman
 
-- Electronics student. Wants **short, plain answers with numbers**. No jargon walls, no long option surveys:
-  recommend one thing.
-- He decides scope; ask before anything outward-facing, any download, any new external service, any push.
+- Electronics student. Wants **short, plain answers with numbers**. Recommend one thing, no long option lists.
+- He decides scope. Ask before any download, new external service, push or other outward-facing step.
   Approval for one thing does not carry over to the next.
-- In auto mode, end approval requests with the question in its own paragraph.
-- He uses the **fish** shell; Claude Code's own shell here is **zsh** (see gotchas).
-- His email is private: never put it in commits, requests or files. Commits use the GitHub noreply identity
+- End approval requests with the question in its own paragraph.
+- He uses **fish**. Claude Code's shell here is **zsh**.
+- His email is private: never in commits, requests or files. Commits use
   `aman696 <76240260+aman696@users.noreply.github.com>` and end with the `Co-Authored-By:` line for the model.
-- Both repos are **public** since 2026-12-22 (his decision): never commit private data. License: MIT.
+- Both repos are **public** since 2026-12-22, MIT licence. Never commit private data.
 
-## 3. Rules that must not be broken (summary; full list in AGENTS.md)
+## 3. Rules that must not be broken
 
-- No host package installs, private-project reads, GPU binding changes, account connections or credential access
-  without explicit approval. Never read `~/.pi/agent/auth.json`. Never type tokens/passwords.
-- Never run untrusted code on the host; never mount guest filesystems on the host.
-- Guests: no NIC. Internet only via `net/netproxy.py` (modes `none` / `internet` = WARP / `tor`). Never add a direct
-  path, LAN access or a non-loopback upstream.
-- Heavy runs (Qwen): AC power only, `nice -n 10`; stop if MemAvailable < 1.5 GiB, commit headroom < 2 GiB or free
-  VRAM < 300 MiB; never retry a failed run size; stop only PIDs you started; always stop the model afterwards.
-- Storage: big files on `/mnt/shared` (NTFS) **only in uncompressed folders** (`/mnt/shared/AI/vm` is fine);
-  integrity records (hashes, trust) stay on the Linux disk. If `/mnt/shared` is missing, fail, never fall back to
-  `/home`. 30 GiB cap for layers; never garbage-collect layers used by sessions.
-- `releases/cachy-1.0.0` is frozen. Never edit a release; keep `bin/cachy` (`m5/cachy.py`) working.
-- Never commit `runs/` (real conversations), VM images, credentials, trust JSON or caches.
-- Keep `~/.local/share/baloo`. Deferred by Aman: GPU passthrough, cloud credentials, the 119K relay benchmark.
-- Content limits for search: the child-abuse stop-list is fixed and not configurable; no help with weapons, attack
-  malware, drug synthesis or anything involving minors.
+The full list is in [AGENTS.md](../AGENTS.md). The ones that hurt most:
+
+- No host installs, private-project reads, GPU binding changes, account connections or credential access without his
+  explicit approval. Never read `~/.pi/agent/auth.json`. Never type tokens or passwords.
+- Never run untrusted code on the host. Never mount a guest filesystem on the host.
+- Guests have no network card. Internet only through `net/netproxy.py`. No Tor in laptop mode.
+- Heavy runs: AC power, `nice -n 10`; stop if MemAvailable < 1.5 GiB, commit or swap headroom < 2 GiB, or free VRAM
+  < 300 MiB. Never retry a failed run size. Stop only PIDs you started. Always stop the model afterwards.
+- Big files go to `/mnt/shared`, **uncompressed folders only**. If it is not mounted, fail; never fall back to `/home`.
+- Never commit `runs/`, VM images, credentials, trust JSON or caches.
+- Keep `~/.local/share/baloo`.
+- Search limits: the child-abuse stop-list is fixed and not configurable. No help with weapons, attack malware, drug
+  synthesis or anything involving minors.
 
 ## 4. The machine
 
-HP OMEN 16 (AMD, RTX 4060 Laptop 8 GB VRAM, ~30 GiB RAM), CachyOS, kernel 7.x. Local model: **Qwen4-35B-A3B**
-(UD-IQ3_XXS, Strata engine, ~90 tok/s), API on `127.0.0.1:8095`. Two variants, same model id
-`qwen4-35b-a3b-ud-iq3_xxs`: start with `qwen --no-web` or `qwen --abliterated --no-web` (Aman prefers abliterated for
-search runs), stop with `qwen --stop`. The relay refuses engines with MCP, hence `--no-web`.
-A Qwen3.8-9B exists (`/mnt/shared/AI/models/qwen3.8-9b-llamacpp`); Aman dropped the "9B swarm" idea on 2026-12-19.
-Since 2026-12-20 there is a Linux `llama-server` (b13526, CUDA) at `/mnt/shared/AI/tools/llama-b13526/` and
-MiroThinker-v1.5-30B at `/mnt/shared/AI/models/mirothinker-v1.5-30b/` (launcher `/mnt/shared/AI/models/run-mirothinker.sh`).
-The relay accepts it only with `CACHY_ALLOW_LLAMA_SERVER=1` (loopback, `--no-webui`, `--no-webui-mcp-proxy`, no
-tools/agent/MCP/media/static-file flags); the default stays Strata `--offline`.
+HP OMEN 16-xd0xxx: Ryzen 7 7840HS, 32 GB RAM (~30 GiB usable), Radeon 780M, RTX 4060 Laptop 8 GB. CachyOS, kernel 7.x.
+
+**Model:** Qwen4-35B-A3B (UD-IQ3_XXS) on the Strata engine, ~90 tok/s, `127.0.0.1:8095`. Two variants, normal and
+abliterated, with the same model id `qwen4-35b-a3b-ud-iq3_xxs`. `kestrel` starts and stops it. By hand:
+`qwen --no-web`, `qwen --abliterated --no-web`, `qwen --stop`. The relay refuses engines with MCP, hence `--no-web`.
+
+**Optional second engine:** `llama-server` b13526 (CUDA) in `/mnt/shared/AI/tools/llama-b13526/` with
+MiroThinker-v1.5-30B (`/mnt/shared/AI/models/run-mirothinker.sh`). The relay takes it only with
+`CACHY_ALLOW_LLAMA_SERVER=1` and strict flags. The default stays Strata `--offline`.
 
 | Where | What |
 |---|---|
-| `~/cachyos-replica` | this repo (main checkout, branch `main`) |
-| `~/deepscout` | working clone of the search engine repo (also checked out as submodule `search/`) |
-| `/mnt/shared/AI/vm/` | VM images, sessions (`cachy-sessions`), layers (`cachy-layers`), index, search jobs (`cachy-research-jobs`), search VMs (`cachy-research`), test homes (`cachy-test/…`) |
-| `/mnt/shared/AI/vm/deepscout-deps/` | search extras: 19 wheels + 2 reranker models (hashes in `search/deps/deps.lock`) |
-| `/mnt/shared/AI/qwen4/` | Qwen4/Strata project (own docs: `docs/LINUX-HANDOFF.md`, `FINDINGS*.md`) |
-| `trust/` (this repo, btrfs) | trusted image hashes; JSON git-ignored |
+| `~/cachyos-replica` | this repo |
+| `~/deepscout` | working clone of the search engine (also the submodule `search/`) |
+| `/mnt/shared/AI/vm/cachy-m3/` | base and tool images |
+| `/mnt/shared/AI/vm/` | sessions (`cachy-sessions`), search jobs (`cachy-research-jobs`), search VMs (`cachy-research`), tests (`cachy-test`) |
+| `/mnt/shared/AI/vm/cachy-layers/` | old M6 images. The launcher no longer uses them; delete only if Aman says so |
+| `/mnt/shared/AI/vm/deepscout-deps/` | search extras (hashes in `search/deps/deps.lock`) |
+| `/mnt/shared/AI/qwen4/` | Qwen4 and Strata; its Linux notes are in `/mnt/shared/AI/projects/llm-work/docs/LINUX-HANDOFF.md` |
+| `trust/` | hashes of trusted images, on btrfs; JSON is git-ignored |
 
-## 5. Repositories, branches, CI
+**GPU passthrough** is deferred. Seen on 2026-12-16: AMD drives the internal panel, HDMI is wired to NVIDIA, and the RTX
+graphics and audio functions are alone in IOMMU group 14. Before any approved try, check this again and require: a
+working host display, a correct CUDA sample, 10 clean guest cycles and proven host driver recovery. It would take the
+RTX away from Strata.
 
-- **aman696/cachyos-replica** (public): VMs, network filter, relay, M2–M6, `bin/*`. Default branch `main`;
-  feature branches per milestone; Conventional Commits; merge with `--no-ff`. Tag `v1.0.0`. `VERSION` = 1.1.0-dev.
-- **aman696/deepscout** (public, created 2026-12-19): the search engine, history split out of `search/` with
-  `git subtree split`. Used here as a **git submodule at `search/`**, pinned to a commit. To update the pin:
-  `git -C search fetch && git -C search checkout origin/main && git add search && git commit`.
-- CI: `make test` on GitHub for cachy; the cachy CI does not check out the submodule, so
-  `scripts/test-host.sh` prints `SKIP search-unit` there. deepscout has its own CI (171 search + 32 upgrade checks,
-  plus `./lint.sh`). Locally `make test` runs everything (13 suites, 772 checks). Both CIs also run lint
-  (ruff pyflakes + shellcheck; locally `make lint`, tools installed with `uv tool install`, no sudo).
-- Clone fresh with `git clone … && git submodule update --init`.
+## 5. Repository
+
+| Path | Content |
+|---|---|
+| `tui/` | `kestrel`, Rust |
+| `vm/` | `cachy.py` launcher, guest `init.c` and `agent.sh`, export parser `xfer.py`, tests, `examples/`, [USAGE.md](../vm/USAGE.md) |
+| `vm/relay/` | model relay (`relay.py`, `relay_guest.py`) and engine check (`engine_gate.py`) |
+| `net/` | host network filter, guest proxy, service channel |
+| `search/` | **deepscout** submodule |
+| `bin/`, `scripts/` | launchers; tests, lint, SearXNG install |
+| `trust/`, `docs/` | image hashes; documentation |
+| `runs/` | local evidence, git-ignored (older runs in `runs/archive/`) |
+
+Not on this branch any more, but in the tag `archive/pre-restructure-2026-12`: `m2`–`m6` (with the image builders
+`m3/buildbase.py` and `m4/buildpi.py`, and M6 replication and layers), `mini`, `research`, `results`, the frozen
+`releases/cachy-1.0.0` (also tag `v1.0.0`) and the regression records. To look at them:
+
+```bash
+git worktree add ../cachy-archive archive/pre-restructure-2026-12
+```
+
+Older records (`RESULTS.md`, `CHANGELOG.md`, `docs/decisions`, `docs/benchmarks`, the `m6*` architecture pages) keep the
+old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engine_gate.py` as `vm/relay/`.
+
+- Repos: **aman696/cachyos-replica** and **aman696/deepscout**. Conventional Commits, merge with `--no-ff`.
+- Search changes go to deepscout first. Then update the pin:
+  `git -C search fetch && git -C search checkout origin/main && git add search`.
+- CI runs `make test` and `make lint`. It does not check out the submodule, so `search-unit` shows `SKIP` there.
 
 ## 6. Architecture in one page
 
 ```
 host (Linux)                                         guest (KVM, direct kernel boot, no NIC)
- bin/cachy ─ m5/cachy.py ─ qemu ───────────────▶ read-only verified base image + tmpfs overlay
+ bin/cachy ─ vm/cachy.py ─ qemu ──────────────▶ read-only verified base image + tmpfs overlay
    import  ─ staged files, copied in at next boot     /workspace (persistent per session)
    export  ─ framed serial channel (strict, capped) ◀─ out/ files
    relay   ─ virtio-serial ─▶ 127.0.0.1:8095 Qwen     (allowlisted API calls only; MCP/admin refused)
-   net/netproxy.py ─ per-session SOCKS socket ◀─────── guest proxy (no NIC; virtio-serial mux)
-        ├─ network="internet": Cloudflare WARP SOCKS 127.0.0.1:40000, public IPs, ports 80/443, DoH via WARP
-        ├─ network="tor": Tor SOCKS, names sent to Tor (no local DNS), v3 onions only
+   net/netproxy.py ─ per-session SOCKS socket ◀─────── guest proxy (virtio-serial mux)
+        ├─ network="internet": Cloudflare WARP 127.0.0.1:40000, public IPs, ports 80/443, DoH via WARP
+        ├─ network="tor": Tor SOCKS, names resolved by Tor, v3 onions only
         └─ services: <name>.cachy:80 ─ net/svc.py ─ another session's svc.sock (used for SearXNG)
 ```
 
-- Fail-closed: no verified WARP → no internet. WARP drop tested 2026-12-19: port 40000 closes, curl exit 7.
-- Exit IPs seen: Tor 185.220.101.110 (IsTor true); WARP 104.28.232.97 (colo BOM).
-- ADRs in `docs/decisions/` (0001 direct boot … 0011 network scope, 0012 Tor mode, 0013 scouts and gate). Architecture notes in
-  `docs/architecture/`.
+- **kestrel, laptop mode:** `bash`, `read`, `write`, `edit`, web search through host SearXNG and WARP, memory. No dark web.
+- **kestrel, VM modes:** research in the scout VM, for either model. No laptop tools, files or memory.
+  Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
+- **Deep search:** scout VM without execution power → `search/gate.py` on the host → Aman approves → builder VM
+  without network, with only the approved notes.
+- No verified WARP means no internet. Tested 2026-12-19: WARP drops, port 40000 closes, curl exits 7.
+- Decisions: [docs/decisions](decisions/README.md). More detail: [docs/architecture](architecture/README.md).
 
-## 7. Status (2026-12-20)
+## 7. How to run things
 
-| Area | State |
-|---|---|
-| M2–M5 | Done; **cachy 1.0.0 frozen** (`releases/cachy-1.0.0`) |
-| M6.1–M6.3 | Done (inventory, discovery tracer, reduced images: 13/13 pass) |
-| M6.4 config policy + secret scanner | Done (`m6/policy.py`) |
-| M6.5 content-addressed layers → release 1.1.0 | Done (`m6/layers.py`, `layers =`, `cachy gc-layers`); guest `layer-N` mount not yet tried in a live VM |
-| Audit 2026-12-20 | Four rounds, 11 findings fixed; KVM regression 11/11 on AC |
-| NET (WARP) + Tor mode | Done, live-tested |
-| Deep search S1–S6 | Done; S6 40/40 runs (plain 6.6 notes/run, short 9.6, 72 onion notes, 0 refused) |
-| Search+ | Mostly done in deepscout: hybrid driver, live deep/agent/hybrid runs, builder step live, Search+ rerun (plain 49%, short 61% answer-key coverage). Remaining list: `search/docs/PENDING.md` |
-
-Assessment given to Aman (2026-12-19): about 90% ready for his personal use, ~60% for research use, ~40% for other people.
-Since then M6.4/M6.5, the docs and the live builder step are done; still missing: his block-list and answer-key review,
-and cloud agents (only Pi with local Qwen runs in the guests).
-
-## 8. How to run things
-
-Daily use is `kestrel` (normal Qwen on the laptop) and `kestrel --abliterated` (search in the VM). Since 2026-12-22 the mode
-sets the limits, not the model (his decision): `--abliterated --chat` is allowed, and the dark web is VM-only for both. The commands below
-are for work by hand. `~/cachyos-replica/bin` is on fish's PATH.
+Daily: `kestrel`, `kestrel --abliterated` (`kestrel --help` lists the rest). By hand:
 
 ```
-cachy create FILE.toml | start NAME [--attach] | exec --timeout N NAME -- 'CMD' | stop | destroy NAME --yes | list
-cachy import NAME DIR --to /workspace/import      # staged; copied into the guest at the NEXT start
-cachy export NAME out/file … --out DIR
+cachy create FILE.toml | start NAME [--attach] | exec NAME -- CMD | stop NAME | destroy NAME --yes | list
+cachy import NAME PATH --to /workspace/import     # copied into the guest at the NEXT start
+cachy export NAME out/file --out DIR
 cachy-research searxng start|stop|status
-cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off]
-cachy-research show NAME ; cachy-research approve NAME ; cachy-research build NAME ; cachy-research prune --days 30
-cachy gc-layers [--budget 30G] [--yes]                                          # free layer space (dry run by default)
-python3 search/bench_s6.py OUT --limit=N --profiles=plain,short --driver=script    # evaluation (resumable)
-python3 search/eval/score.py OUT                                                    # answer-key coverage
-make test                                                                           # all host suites
-make lint                                                                           # ruff + shellcheck
-make test-kvm                                                                       # VM regression (AC power only)
+cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent|hybrid]
+cachy-research show NAME | approve NAME | build NAME | prune --days 30
+make test        # host tests
+make lint        # ruff + shellcheck + clippy
+make test-kvm    # real VMs, AC power only
 ```
 
-Test VMs for ad-hoc probes: `CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest`, base `base-20261216-node`, small
-manifest with `network = "tor"`. Always `stop` + `destroy` afterwards and check `cachy list` is empty.
+Test VMs for quick probes: `CACHY_HOME=/mnt/shared/AI/vm/cachy-test/nettest`, base `base-20261216-node`.
+Afterwards `stop` and `destroy`, and check that `cachy list` is empty.
 
-## 9. Decisions and the reasons behind them
+For model benchmarks: same model, prompt, cache state and power profile, at least 5 runs per condition.
+
+## 8. Decisions and reasons
 
 | Date | Decision | Why |
 |---|---|---|
-| 12-16 | KVM direct boot, verified read-only base + overlay | real kernel isolation; reproducible offline images |
-| 12-16 | Framed export only, no shared folders | guest data must never be parsed or mounted by the host |
-| 12-16 | Trust records on btrfs, not NTFS | the Windows volume must not be able to change trusted hashes |
-| 12-18 | Internet via WARP, exactly two modes (`none`/`internet`); no allowlist mode | Aman's choice: hide his home IP, keep it simple |
-| 12-19 | `tor` mode for onion research (ADR 0012); never mix WARP and Tor in one session | anonymity for journalism/privacy research |
-| 12-19 | Surface search through SearXNG **on WARP**, Tor only for onion searches/pages | speed; Aman confirmed it is intended, not a leak |
-| 12-19 | Scout has **no execution power**; gate on the host; builder has **no network** | a researching model never gets to run code, and a coding model never gets the internet |
-| 12-19 | Job files on `/mnt/shared` readable from Windows: OK; git history linked to his account: OK | Aman's call during the audit |
-| 12-19 | Search engine moved to private repo **deepscout** (submodule) | it is a project in itself; Aman will build his own harness on it (Pi is just the current harness) |
-| 12-19 | Block-list file shipped **empty** | Aman writes it himself; agents must not fill it in |
-| 12-19 | 9B swarm dropped | he only wanted faster search; parallel engines gave that (16.8 s → 2.4 s) |
-| 12-19 | Search extras: trafilatura + MiniLM-L-6 reranker; bge-m3 downloaded but **not imported** | import cap is 64 MiB/file, 128 MiB/run and safety limits are not raised; bge-m3 needs its own disk image |
-| 12-19 | Older `regex` (2026.12.10) and `tokenizers` (0.23.3) pinned | newest regex was released the same day (supply-chain caution); tokenizers 1.0 changed its API |
-| 12-20 | `llama-server` allowed only as an opt-in (`CACHY_ALLOW_LLAMA_SERVER=1`) with a strict flag check | MiroThinker benchmarking; the default engine stays Strata `--offline` |
-| 12-20 | Gate requires page snapshots and treats run.json as untrusted | the scout VM could skip the quote re-check or inject links into gate.md |
-| 12-20 | Lint = pyflakes + shellcheck warnings only, milestone records not linted | catch bugs without style churn; old milestone scripts are evidence and stay as run |
+| 12-16 | KVM direct boot, verified read-only base + overlay | own kernel; reproducible offline images |
+| 12-16 | Framed export only, no shared folders | the host must never parse or mount a guest filesystem |
+| 12-16 | Trust records on btrfs, not NTFS | the shared drive must not be able to change trusted hashes |
+| 12-18 | Internet through WARP only; no allowlist mode | hides his home IP, stays simple |
+| 12-19 | `tor` mode for onion research; never WARP and Tor in one session | anonymity |
+| 12-19 | Normal web search through SearXNG **on WARP**, Tor only for onions | speed; Aman confirmed it is not a leak |
+| 12-19 | Scout has no execution power; host gate; builder has no network | the researching model never runs code, the coding model in the VM never gets the internet |
+| 12-19 | Job files on `/mnt/shared` readable from Windows; git history linked to his account | Aman accepted both |
+| 12-19 | Search engine in its own repo, **deepscout** | a project in itself |
+| 12-19 | Block-list ships **empty** | Aman writes it himself; agents must not fill it in |
+| 12-19 | 9B swarm dropped | parallel engines gave the speed (16.8 s → 2.4 s) |
+| 12-19 | Import caps stay 64 MiB per file, 128 MiB per run | safety limits are not raised; bge-m3 gets its own disk image |
+| 12-19 | Older `regex` 2026.12.10 and `tokenizers` 0.23.3 pinned | newest regex was released that same day (supply-chain caution); tokenizers 1.0 changed its API |
+| 12-20 | `llama-server` only by opt-in with a flag check | benchmarks; default stays Strata `--offline` |
+| 12-20 | Gate needs page snapshots and distrusts `run.json` | the scout VM could skip the quote check or inject links |
+| 12-20 | Lint = pyflakes, shellcheck warnings, clippy; no style rules | catch bugs without churn |
+| 12-22 | kestrel: the **mode** sets the limits, not the model | laptop mode = full access, no dark web; VM = dark web, no laptop |
+| 12-22 | No OS sandbox (such as bubblewrap) in laptop mode | he wants full access; with thinking on, Qwen resisted 16/16 planted instructions, and 0/144 AgentDojo banking attacks worked. Neither test ran inside kestrel |
+| 12-22 | kestrel stays single-agent and single-slot | one GPU, one Qwen job at a time |
+| 12-22 | Repo flattened, old milestones moved to a tag | lean daily tool, history kept |
 
-## 10. Gotchas learned the hard way
+## 9. Gotchas
 
-- **zsh does not split unquoted variables.** `P="-a -b"; cmd $P` passes ONE argument. Use bash (`bash -c '…'`) or
-  arrays. This sent pip downloads to the wrong folder once.
-- `cachy import` into a running VM is only staged for the next boot. To send a script to a running VM, base64 it
-  inside the `exec` command.
-- `git checkout main` fails while `search/` holds the submodule's files from another branch; and a branch can't be
-  checked out in two worktrees. Fast-forward with `git branch -f` or remove the worktree first.
-- `/mnt/shared` is ntfs-3g; new files only in uncompressed folders (an ntfs-3g update corrupts compressed ones).
-- The Qwen launcher refuses to start if AC power flickers ("AC power disconnected"); check
-  `/sys/class/power_supply/A*/online` and retry once AC is back.
-- Kill research runs with SIGTERM/SIGINT, not SIGKILL: `research.py` turns SIGTERM/SIGHUP into cleanup (stop +
-  destroy the scout VM). SIGKILL would leave a networked VM running.
-- Long jobs: run in the background with a watchdog for the resource limits (example used for S6: AC, MemAvailable,
-  commit headroom, VRAM checked every 3 s, SIGTERM to the process group on breach).
-- `sha256sum -c SHA256SUMS` reports `mini/replica.py: FAILED`. Expected: it was patched on purpose (RESULTS.md, line 5;
-  original kept as `mini/replica.orig.py`). `Claude-CachyOS-Handoff.md` is checksummed too: never edit it.
-- Earlier sessions' scratch files live in the session scratchpad (`/tmp/claude-1000/...`) and vanish on reboot;
-  anything worth keeping goes in a repo or on `/mnt/shared`.
+- **zsh does not split unquoted variables.** `P="-a -b"; cmd $P` passes one argument. Use bash or arrays.
+- `cachy import` into a running VM waits for the next boot. To send a script now, base64 it inside `cachy exec`.
+- `git checkout` can fail while `search/` holds files from another branch. A branch cannot be checked out in two worktrees.
+- `/mnt/shared` is ntfs-3g. An update of 2026-12-12 corrupts new **compressed** files, so use uncompressed folders.
+- If AC power is missing, the Qwen launcher waits and checks again every 2 minutes; if it drops during a run, it stops.
+  Check `/sys/class/power_supply/A*/online`.
+- Stop research runs with SIGTERM or SIGINT, never SIGKILL. SIGKILL leaves a networked VM running.
+- Long jobs: run in the background with a watchdog for the limits in section 3.
+- Scratch files in `/tmp/claude-1000/` vanish on reboot. Keep anything useful in a repo or on `/mnt/shared`.
 
-## 11. What to do next
+## 10. What is open
 
-In order of value (Aman picks; ask first for anything heavy or outward-facing). Full list with sizes:
-`search/docs/PENDING.md`.
+Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
-1. Ask Aman to write his **block-list** (`search/blocklist.txt`) and review the **draft answer keys**
-   (`search/eval/answer_keys.json`). Nobody else may fill these in.
-2. Try **layer stacking in a live VM** (`layers = [...]`, guest `layer-N` mounts); only unit-tested so far. Layer
-   `last_used` is set at creation and never updated on boot, so `gc-layers` is oldest-created-first, not true LRU.
-3. Optional benchmarks (heavy, AC power, ask first): Strata IQ4-MTP vs UD-IQ3_XXS A/B, Strata `--slots 2`, a live
-   non-English search run, MiroThinker in `script`/`hybrid` mode (in `agent` mode it emits two JSON objects per turn).
-4. Release **1.1.0** (freeze `releases/cachy-1.1.0`, tag) once Aman is happy with the above.
+**Only Aman can do:** write the block-list (`search/blocklist.txt`); review the draft answer keys
+(`search/eval/answer_keys.json`).
 
-Done since the 2026-12-19 version of this list: Search+ re-run and scoring, builder step live, ADR 0013, CHANGELOG/USAGE
-entries, M6.4, M6.5, the 2026-12-20 audit.
+**Optional, heavy, ask first:** Strata `--slots 2` benchmark (not for kestrel); a live non-English search run;
+MiroThinker in `script` or `hybrid` mode.
 
-Needs Aman: block-list content; answer-key review; native tool calling for the agent scout (a second relay tool set);
-fetching Tor-blocking pages over WARP (would break the no-mixing rule); cloud agents (credentials).
+**Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
+is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.
+
+**No longer possible as listed in PENDING.md:** the IQ4 vs IQ3 comparison (the IQ4 model was deleted on 2026-12-14) and
+layer stacking (layers were removed from the launcher).

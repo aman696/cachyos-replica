@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# cachy: create and run the VMs by hand. The frozen 1.0.0 release stays in releases/cachy-1.0.0.
+# cachy: create and run the disposable VMs by hand (vm/USAGE.md).
 here=$(dirname "$(readlink -f "$0")")
-exec python3 -I -B "$here/../m5/cachy.py" "$@"
+exec python3 -I -B "$here/../vm/cachy.py" "$@"

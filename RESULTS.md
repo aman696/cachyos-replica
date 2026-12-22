@@ -1,3 +1,5 @@
+> Paths below (`m2/` … `m6/`, `mini/`, `results/`, `releases/`, `final-regression-*/`) are as they were at the time: see tag `archive/pre-restructure-2026-12`. Local `runs/` folders are now in `runs/archive/`.
+
 # Diskless KVM test results, 2026-12-16
 
 Source: ~/Downloads/Claude-CachyOS-Handoff.zip (checksums OK). Host change: installed qemu-base 11.1.4.

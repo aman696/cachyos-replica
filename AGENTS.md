@@ -6,7 +6,7 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 ## Hard rules
 
 - Do not install host packages, read private projects, change GPU bindings or connect accounts without Aman's explicit approval.
-- Never run untrusted project code, package scriptlets or project-file parsers on the host. Discovery happens in offline guests.
+- Never run untrusted project code, package scriptlets or project-file parsers on the host.
 - Never mount a guest filesystem on the host. Guest data leaves only through the framed export channel.
 - Never read or copy `~/.pi/agent/auth.json` or any credential store. Never type tokens, passwords or API keys.
 - Never auto-restore plugins, hooks, shell startup files or tokens into a guest.
@@ -15,6 +15,14 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 - GPU passthrough, cloud credentials and the 119K benchmark retry are deferred.
 - Keep `~/.local/share/baloo`; never suggest deleting it.
 - Stop only processes you started (by PID). Always stop the model engine after a run.
+
+## kestrel (`tui/`)
+
+- **Laptop mode has full access to the laptop and no OS sandbox.** This is Aman's decision. Do not add bubblewrap or another sandbox.
+- **The VM is only for dark-web and Tor quarantine.** Never weaken it: no host mounts, export only over the framed serial channel, every result checked on the host by `search/gate.py`, no Tor in laptop mode, and a new chat when going from VM to laptop.
+- The mode sets the limits, not the model. Both models follow the same rules.
+- kestrel stays **single-agent and single-slot**: no multi-agent Qwen, no `--slots 2`.
+- **No new Cargo dependencies** in `tui/Cargo.toml`. Builds and tests must work with `--offline`.
 
 ## Resource limits for heavy runs
 
@@ -26,14 +34,15 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 ## Storage
 
 - `/mnt/shared` is NTFS (ntfs-3g). New files there only in **uncompressed** folders (an ntfs-3g update corrupts new compressed files). `/mnt/shared/AI/vm` is uncompressed.
-- Large artifacts → `/mnt/shared/AI/vm/…`. M6 layers → `/mnt/shared/AI/vm/cachy-layers/` (30 GiB cap). If `/mnt/shared` is not mounted, fail; never fall back to `/home`.
+- Large artifacts → `/mnt/shared/AI/vm/…`. If `/mnt/shared` is not mounted, fail; never fall back to `/home`.
 - Trust records stay on btrfs `/home` in `trust/`.
 
 ## Repository
 
-- `releases/cachy-*` are frozen and read-only. Never edit; make a new version.
-- `runs/` directories are local evidence (real conversations); never commit them.
+- `vm/` is the VM launcher, `vm/relay/` the model relay and engine check, `net/` the network filter, `tui/` kestrel.
+- Keep `bin/cachy` (`vm/cachy.py`) and `bin/kestrel` working throughout development.
+- Old milestones, the image builders and release 1.0.0 are in the tags `archive/pre-restructure-2026-12` and `v1.0.0`. Keep these tags: that code is on no current branch.
+- `runs/` directories are local evidence (real conversations); never commit them. Never commit VM images, credentials, trust JSON or caches.
 - Workflow, commit style and tests: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/architecture](docs/architecture/README.md).
 - `make test` and `make lint` must stay green and CI-safe (no KVM, images, network, real pacman db or credentials).
-- Keep `bin/cachy` (`m5/cachy.py`) working throughout development.
 - The search engine is the public **deepscout** repo, a submodule at `search/`. `search/blocklist.txt` is Aman's to write: leave it empty.

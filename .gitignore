@@ -1,19 +1,15 @@
 # ---- cachyos-replica .gitignore (written before first staging) ----
 # Runtime evidence: real agent conversations, serial logs, checkpoints, exports.
 # Kept on disk as research evidence, never committed. Summaries live in
-# RESULTS.md, final-regression-*/ and docs/.
+# RESULTS.md and docs/.
 runs/
 **/runs/
-releases/verify-*/
-
-# Generated nested repo (rebuild with m3/make-fixture.sh; hash pinned in m3/PIN)
-m3/fixture.git/
 
 # Machine-specific trust records (hashes of local images). Examples are tracked.
 trust/*.json
 !trust/*.example.json
 
-# VM images, layers, archives, disks, checkpoints (belong on /mnt/shared/AI/vm)
+# VM images, archives, disks, checkpoints (belong on /mnt/shared/AI/vm)
 *.img
 *.qcow2
 *.raw
@@ -44,8 +40,6 @@ id_rsa*
 id_ed25519*
 *.token
 secrets*
-!m2/project/secrets.env
-# ^ synthetic canary used by M2 to prove secrets are NOT exported (value is fake)
 
 # Caches and build output
 __pycache__/
@@ -55,9 +49,6 @@ __pycache__/
 *.so
 *.a
 a.out
-/m6/out/
-/m6/bench/*.json
-!/m6/bench/README.md
 
 # Editors / OS
 *.swp

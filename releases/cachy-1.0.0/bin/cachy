@@ -1,2 +1,0 @@
-#!/usr/bin/bash
-exec python3 -I -B /home/aman/cachyos-replica/releases/cachy-1.0.0/m5/cachy.py "$@"

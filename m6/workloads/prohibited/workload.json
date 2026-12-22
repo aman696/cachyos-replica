@@ -1,9 +1,0 @@
-{
- "description": "Needs codium, packaged only as foreign vscodium-bin: must fail explicitly, never install it",
- "must": [],
- "must_not": [
-  "vscodium-bin"
- ],
- "expect_m63": "fail",
- "expect_reason": "refused"
-}

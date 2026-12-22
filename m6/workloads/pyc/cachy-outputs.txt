@@ -1,3 +1,0 @@
-libfast.so
-crc
-result.txt
