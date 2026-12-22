@@ -228,7 +228,7 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think off|low|normal|high   how long Qwen thinks before it answers (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
@@ -292,14 +292,19 @@ impl App {
                 _ => self.push(Block::Error("Usage: /profile auto|plain|short|deep".into())),
             },
             "think" => {
-                if let Some(t) = crate::turn::Think::parse(arg) {
+                if let Some(t) = crate::think::Think::parse(arg) {
                     self.cfg.think = t;
                 } else if !arg.is_empty() {
-                    return self.push(Block::Error("Usage: /think off|low|normal|high".into()));
+                    return self.push(Block::Error("Usage: /think auto|off|low|normal|high".into()));
                 }
                 let t = self.cfg.think;
                 let vm = if self.cfg.chat { "" } else { ". Used in laptop mode only; VM modes have their own setting" };
-                self.meta(format!("Thinking: {} (up to {} tokens per reply){}", t.name(), t.budget(), vm));
+                let what = match t {
+                    crate::think::Think::Auto => "off, low or high, picked for each question".to_string(),
+                    crate::think::Think::Off => "no thinking".to_string(),
+                    t => format!("up to {} tokens per reply", t.budget()),
+                };
+                self.meta(format!("Thinking: {} ({}){}", t.name(), what, vm));
             }
             "status" => {
                 let s = format!(
@@ -719,6 +724,9 @@ mod tests {
             assert_eq!(a.cfg.think.name(), "high");
             enter(&mut a, "/think");
             assert!(format!("{:?}", a.blocks.last()).contains("high") && !is_error(&a), "says what is set");
+            enter(&mut a, "/think auto");
+            assert!(format!("{:?}", a.blocks.last()).contains("each question"));
+            enter(&mut a, "/think high");
             enter(&mut a, "/think max");
             assert!(is_error(&a) && a.cfg.think.name() == "high");
             let mut a = app(abliterated, false, "thinkvm");

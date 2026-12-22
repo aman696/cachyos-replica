@@ -15,6 +15,7 @@ mod opener;
 mod memory;
 mod compact;
 mod sanitize;
+mod think;
 mod turn;
 mod agent;
 mod web;
@@ -88,7 +89,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                        --abliterated                   Abliterated Qwen in the VM: dark web and web, no laptop access\n\
                        --abliterated --chat            Abliterated Qwen in laptop mode\n\
                        --profile plain|short|deep      How deep research goes (laptop or VM, both models)\n\
-                       --think off|low|normal|high     How long Qwen thinks in laptop mode (default: normal)\n\
+                       --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)\n\
                        --net tor                       Dark web research in the VM (both models)\n\
                        --restart                       Switch models: stop the running one first\n\n\
                      The dark web (tor) runs only in the VM, never in laptop mode (--chat).\n\
@@ -134,7 +135,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     i += 1;
                     args.get(i).map(String::as_str)
                 });
-                cfg.think = v.and_then(turn::Think::parse).ok_or("--think needs off|low|normal|high")?;
+                cfg.think = v.and_then(think::Think::parse).ok_or("--think needs auto|off|low|normal|high")?;
             }
             "--compact-at" => {
                 i += 1;

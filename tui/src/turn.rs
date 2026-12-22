@@ -6,6 +6,7 @@ use crate::engine::{self, StreamEvent};
 use crate::harness::{self, RouteDecision, Turn};
 use crate::json;
 use crate::memory::Memory;
+use crate::think::Think;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -32,32 +33,6 @@ pub struct Config {
     /// Tokens that start compacting; 0 = compact::COMPACT_AT.
     pub compact_at: usize,
     pub think: Think,
-}
-
-/// How long Qwen may think per reply in laptop mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Think {
-    Off,
-    Low,
-    #[default]
-    Normal,
-    High,
-}
-
-impl Think {
-    const ALL: [(Think, &'static str, u64); 4] =
-        [(Think::Off, "off", 0), (Think::Low, "low", 1500), (Think::Normal, "normal", 6144), (Think::High, "high", 16_000)];
-
-    pub fn parse(s: &str) -> Option<Think> {
-        Self::ALL.iter().find(|t| t.1 == s).map(|t| t.0)
-    }
-    pub fn name(self) -> &'static str {
-        Self::ALL[self as usize].1
-    }
-    /// Thinking tokens per reply.
-    pub fn budget(self) -> u64 {
-        Self::ALL[self as usize].2
-    }
 }
 
 impl Config {
@@ -284,10 +259,14 @@ fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
     msgs
 }
 
-fn compact_limit(cfg: &Config) -> usize {
+fn deep(cfg: &Config) -> bool {
+    cfg.profile.as_deref() == Some("deep")
+}
+
+fn compact_limit(cfg: &Config, think: Think) -> usize {
     match cfg.compact_at {
         // a longer reply needs its room in the context
-        0 => compact::COMPACT_AT - cfg.think.budget().saturating_sub(Think::Normal.budget()) as usize,
+        0 => compact::COMPACT_AT - think.budget().saturating_sub(6144) as usize,
         n => n,
     }
 }
@@ -295,17 +274,17 @@ fn compact_limit(cfg: &Config) -> usize {
 /// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
 const ANSWER_MAX: u64 = 18_432;
 
-fn chat_request(cfg: &Config, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
-    let budget = cfg.think.budget();
-    let effort = if budget == 0 { "off" } else { "" };
-    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, effort, Some(budget))
+fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
+    let budget = think.budget();
+    // no budget with off: the engine reads 0 as no limit
+    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, think.effort(), Some(budget).filter(|b| *b > 0))
 }
 
 /// Let Qwen summarise what `p` removes, and tell the UI. The request starts like the last one, so the engine has
 /// already read nearly all of it.
-fn summarise(cfg: &Config, msgs: &[json::Val], p: &compact::Plan, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
+fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], p: &compact::Plan, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
     stage(tx, "compact", "Compacting the chat", StageState::Running);
-    let body = summary_request(cfg, msgs, p.cut);
+    let body = summary_request(cfg, think, msgs, p.cut);
     let res = engine::chat_stream_full(cfg.port, &body, cancel, &mut |_| {}).and_then(|(text, calls)| match text.trim() {
         t if calls.is_empty() && t.len() >= 40 => Ok(t.to_string()),
         _ => Err("Qwen wrote no summary".into()),
@@ -320,19 +299,20 @@ fn summarise(cfg: &Config, msgs: &[json::Val], p: &compact::Plan, cancel: &Atomi
     res
 }
 
-fn summary_request(cfg: &Config, msgs: &[json::Val], cut: usize) -> String {
+fn summary_request(cfg: &Config, think: Think, msgs: &[json::Val], cut: usize) -> String {
     let mut ask = msgs[..cut].to_vec();
     ask.push(engine::msg("user", compact::ASK));
-    // laptop mode: the same tools as in the chat, or the engine would read everything again
     let defs = cfg.chat.then(|| chat_tool_defs(cfg.mem().is_some()));
-    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), 6000, 0.3, "", None)
+    // laptop mode: the same tools and level as in the chat, or the engine would read everything again
+    let effort = if cfg.chat { think.effort() } else { "" };
+    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), 6000, 0.3, effort, None)
 }
 
 /// Everything but the last two turns becomes a summary.
-fn shorten(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<Vec<Turn>, String> {
+fn shorten(cfg: &Config, think: Think, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<Vec<Turn>, String> {
     let turns = history.len().saturating_sub(compact::KEEP_TURNS);
     let plan = compact::Plan { cut: 1 + 2 * turns, turns };
-    let summary = summarise(cfg, &chat_msgs(cfg, history), &plan, cancel, tx)?;
+    let summary = summarise(cfg, think, &chat_msgs(cfg, history), &plan, cancel, tx)?;
     let mut h = history.to_vec();
     compact::apply(&mut h, turns, &summary);
     Ok(h)
@@ -340,7 +320,9 @@ fn shorten(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sender<Turn
 
 /// `/compact`: summarise all but the last two turns now.
 pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
-    let end = match shorten(cfg, history, cancel, tx) {
+    // "continue": the level this chat has now
+    let think = cfg.think.resolve("continue", history, deep(cfg));
+    let end = match shorten(cfg, think, history, cancel, tx) {
         Err(_) if cancel.load(Ordering::SeqCst) => TurnEvent::Error("stopped".into()),
         _ => TurnEvent::Idle,
     };
@@ -383,7 +365,11 @@ pub fn run_chat(
     let mut turn_start = msgs.len(); // where the current prompt is
     msgs.push(engine::msg("user", &user_text(cfg, prompt)));
     let defs = chat_tool_defs(cfg.mem().is_some());
-    let limit = compact_limit(cfg);
+    let think = cfg.think.resolve(prompt, history, deep(cfg));
+    if cfg.think == Think::Auto && think != Think::Low {
+        let _ = tx.send(TurnEvent::Log(format!("thinking: {}", think.name())));
+    }
+    let limit = compact_limit(cfg, think);
     let mut counted = (0, 0); // tokens the engine counted, for this many messages
     let mut may_compact = true;
     let used = std::cell::Cell::new(0);
@@ -404,7 +390,7 @@ pub fn run_chat(
         }
         if counted.0 + compact::est_tokens(&msgs[counted.1..]) > limit {
             let plan = if may_compact { compact::plan(&msgs, turn_start, limit) } else { None };
-            match plan.map(|p| summarise(cfg, &msgs, &p, cancel, tx).map(|s| (p, s))) {
+            match plan.map(|p| summarise(cfg, think, &msgs, &p, cancel, tx).map(|s| (p, s))) {
                 Some(Ok((p, s))) => {
                     msgs = compact::rebuild(&msgs, turn_start, &p, &s);
                     turn_start = if p.cut > turn_start { 3 } else { turn_start - p.cut + 3 };
@@ -417,7 +403,7 @@ pub fn run_chat(
                 }
             }
         }
-        let body = chat_request(cfg, &msgs, if last { None } else { Some(&defs) });
+        let body = chat_request(cfg, think, &msgs, if last { None } else { Some(&defs) });
         let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
         if calls.is_empty() {
             let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
@@ -465,10 +451,10 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
         engine::chat_completions(cfg.port, &cfg.model, msgs, mt, temp, eff)
     };
     // Router and answer see only the newest turns, so older ones are summarised before they would be lost.
-    let limit = compact_limit(cfg);
+    let limit = compact_limit(cfg, Think::Low);
     let long = history.len() > harness::MAX_HISTORY_TURNS
         || (history.len() > compact::KEEP_TURNS && compact::est_tokens(&chat_msgs(cfg, history)) > limit);
-    let shorter = if long && !cfg.dry_route { shorten(cfg, history, cancel, tx).ok() } else { None };
+    let shorter = if long && !cfg.dry_route { shorten(cfg, Think::Low, history, cancel, tx).ok() } else { None };
     if cancel.load(Ordering::SeqCst) {
         return Err("stopped".into());
     }
@@ -707,22 +693,46 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_is_asked_for_at_the_level_of_the_chat() {
+        // another level changes the start of the prompt, and the engine would read everything again
+        let cfg = Config { chat: true, ..Default::default() };
+        for name in ["off", "low", "high"] {
+            let t = Think::parse(name).unwrap();
+            let b = json::parse(&summary_request(&cfg, t, &chat_msgs(&cfg, &long_history(3)), 3)).unwrap();
+            assert_eq!(b.get_str("reasoning_effort"), Some(t.effort()));
+        }
+    }
+
+    #[test]
+    fn auto_shows_the_level_it_picked() {
+        let port = mock_server(vec![done("QED.", 0), done("Fixed.", 0)]);
+        let cfg = mem_cfg("auto", port);
+        let level = |evs: &[TurnEvent]| evs.iter().any(|e| matches!(e, TurnEvent::Log(l) if l == "thinking: high"));
+        assert!(level(&events(&cfg, "prove the lemma", &[])));
+        assert!(!level(&events(&cfg, "fix the bug", &[])));
+    }
+
+    #[test]
     fn long_files_fit_in_one_reply() {
-        for (name, budget) in [("off", 0), ("low", 1500), ("normal", 6144), ("high", 16_000)] {
-            let cfg = Config { think: Think::parse(name).unwrap(), ..Default::default() };
-            assert_eq!(cfg.think.name(), name);
-            let b = json::parse(&chat_request(&cfg, &[], None)).unwrap();
+        let cfg = Config::default();
+        for name in ["off", "low", "normal", "high"] {
+            let think = Think::parse(name).unwrap();
+            let budget = think.budget() as usize;
+            let b = json::parse(&chat_request(&cfg, think, &[], None)).unwrap();
             let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
-            assert_eq!(n("thinking_budget"), budget);
+            if name == "off" {
+                assert!(b.get("thinking_budget").is_none(), "the engine reads 0 as no limit");
+            } else {
+                assert_eq!(n("thinking_budget"), budget);
+            }
+            assert_eq!(b.get_str("reasoning_effort"), Some(think.effort()));
             let on = b.get("chat_template_kwargs").and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool());
             assert_eq!(on, Some(name != "off"));
             assert!(n("max_tokens") - budget >= 16_000, "room for a file of about 50 KB");
-            assert!(compact_limit(&cfg) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
+            assert!(compact_limit(&cfg, think) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
             assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
         }
-        assert_eq!(Think::default(), Think::parse("normal").unwrap());
-        assert!(Think::parse("max").is_none());
-        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }), 60);
+        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }, Think::High), 60);
         let mut acc = engine::ToolAcc::default();
         acc.push(0, None, Some("write".into()), "x".repeat(200_000));
         acc.push(0, None, None, "END".into());
@@ -843,7 +853,7 @@ mod tests {
             let evs = events(&cfg, "capital of France?", &[]);
             assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Paris."), "{:?}", evs);
             assert!(!cfg.memory.as_ref().unwrap().recall("Paris").contains("France"), "nothing saved");
-            let req = summary_request(&cfg, &chat_msgs(&cfg, &long_history(3)), 3);
+            let req = summary_request(&cfg, Think::Low, &chat_msgs(&cfg, &long_history(3)), 3);
             assert!(!req.contains("secret-plan") && !req.contains("\"tools\"") && !req.contains("bash"), "{}", &req[..300]);
         }
     }
