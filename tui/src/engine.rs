@@ -683,7 +683,7 @@ impl ToolAcc {
         if let Some(n) = name {
             c.name.push_str(&n);
         }
-        if c.arguments.len() < 64 * 1024 {
+        if c.arguments.len() < 1024 * 1024 {
             c.arguments.push_str(&args);
         }
     }
@@ -710,6 +710,8 @@ pub fn msg(role: &str, content: &str) -> Val {
     Val::Obj(m)
 }
 
+const THINK_MAX: u64 = 6144;
+
 /// Streaming request body with full JSON messages and optional tools.
 pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str) -> String {
     let mut ctk = BTreeMap::new();
@@ -719,6 +721,9 @@ pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_to
     b.insert("messages".to_string(), Val::Arr(messages.to_vec()));
     b.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
     b.insert("temperature".to_string(), Val::Num(temperature));
+    if max_tokens > 2 * THINK_MAX {
+        b.insert("thinking_budget".to_string(), Val::Num(THINK_MAX as f64)); // the rest is for the answer
+    }
     if !reasoning_effort.is_empty() {
         b.insert("reasoning_effort".to_string(), Val::Str(reasoning_effort.to_string()));
     }
@@ -860,7 +865,7 @@ fn chat_body(model: &str, messages: &[(String, String)], max_tokens: u64, temper
 }
 
 const STREAM_MAX_BYTES: usize = 16 * 1024 * 1024;
-const STREAM_MAX_SECS: u64 = 300;
+pub const STREAM_MAX_SECS: u64 = 600;
 
 /// Streamed `/v1/chat/completions` on loopback. Emits Thinking/Token as they arrive and Done at the end.
 /// Returns the answer text (thinking excluded), or Err("stopped") when `cancel` is set.

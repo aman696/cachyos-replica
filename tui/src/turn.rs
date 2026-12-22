@@ -244,6 +244,13 @@ fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
     msgs
 }
 
+/// Tokens per reply, thinking included: a whole file of about 60 KB fits in one tool call.
+const REPLY_MAX: u64 = 24_576;
+
+fn chat_request(cfg: &Config, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
+    engine::chat_body_msgs(&cfg.model, msgs, tools, REPLY_MAX, 0.6, "")
+}
+
 /// Let Qwen summarise what `p` removes, and tell the UI. The request starts like the last one, so the engine has
 /// already read nearly all of it.
 fn summarise(cfg: &Config, msgs: &[json::Val], p: &compact::Plan, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
@@ -330,7 +337,7 @@ pub fn run_chat(
                 }
             }
         }
-        let body = engine::chat_body_msgs(&cfg.model, &msgs, if last { None } else { Some(&defs) }, 8192, 0.6, "");
+        let body = chat_request(cfg, &msgs, if last { None } else { Some(&defs) });
         let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
         if calls.is_empty() {
             let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
@@ -345,7 +352,12 @@ pub fn run_chat(
             if cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
             }
-            let (label, result) = tools(c, cancel);
+            let (label, result) = if json::parse(&c.arguments).is_ok() {
+                tools(c, cancel)
+            } else {
+                let why = "Error: your reply reached its length limit, so this call arrived incomplete and was not run. Send less at once: for a long file, write the first part, then add the rest in further calls.";
+                (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
+            };
             let _ = tx.send(TurnEvent::Activity(label));
             msgs.push(crate::web::tool_result_msg(c, &result));
         }
@@ -588,6 +600,35 @@ mod tests {
         rx.into_iter().collect()
     }
     const SUMMARY: &str = "Goal: build the rover. Exact details: the motor pin is 17.";
+
+    #[test]
+    fn a_cut_off_tool_call_is_explained() {
+        let port = mock_server(vec![tool("write", r#"{"content":"half a fi"#, 0), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut ran = false;
+        run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+            ran = true;
+            ("".into(), "".into())
+        })
+        .unwrap();
+        drop(tx);
+        assert!(!ran, "half a call is never run");
+        assert!(rx.into_iter().any(|e| matches!(e, TurnEvent::Activity(a) if a == "write: the reply was cut off ✗")));
+    }
+
+    #[test]
+    fn long_files_fit_in_one_reply() {
+        let b = json::parse(&chat_request(&Config::default(), &[], None)).unwrap();
+        let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
+        assert!(n("max_tokens") - n("thinking_budget") >= 16_000, "room for a file of about 50 KB");
+        assert!(compact::COMPACT_AT + n("max_tokens") < 131_072, "fits next to a full chat");
+        assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
+        let mut acc = engine::ToolAcc::default();
+        acc.push(0, None, Some("write".into()), "x".repeat(200_000));
+        acc.push(0, None, None, "END".into());
+        assert!(acc.finish()[0].arguments.ends_with("END"), "long arguments are kept whole");
+    }
 
     #[test]
     fn long_chat_is_compacted_before_the_answer() {

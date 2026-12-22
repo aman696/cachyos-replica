@@ -218,8 +218,9 @@ impl Agent {
 
 /// The usual local web servers. In bash they would block until the time limit, or be left running after kestrel.
 fn starts_server(cmd: &str) -> bool {
-    cmd.split(['&', ';', '|', '\n']).any(|part| {
-        let mut words = part.split_whitespace().skip_while(|w| w.contains('=')); // VAR=value in front
+    cmd.split(['&', ';', '|', '\n', '(', ')', '{', '}']).any(|part| {
+        // VAR=value and wrappers in front
+        let mut words = part.split_whitespace().skip_while(|w| w.contains('=') || matches!(*w, "nohup" | "setsid" | "exec" | "env"));
         let prog = words.next().unwrap_or("");
         let rest = words.collect::<Vec<_>>().join(" ");
         match prog.rsplit('/').next().unwrap_or("") {
@@ -392,7 +393,7 @@ mod tests {
 
     #[test]
     fn servers_are_sent_to_open_result() {
-        for c in ["python3 -m http.server 8123", "cd x && python -m http.server &", "PORT=3000 npm run dev", "flask run"] {
+        for c in ["python3 -m http.server 8123", "cd x && python -m http.server &", "PORT=3000 npm run dev", "flask run", "cd x && (python3 -m http.server 8471 >/dev/null 2>&1 &) && sleep 1", "nohup python3 -m http.server &", "{ npm start; }"] {
             assert!(starts_server(c), "{}", c);
         }
         for c in ["grep -rn http.server .", "npm run build", "pkill -f 'http.server'", "echo flask run"] {
