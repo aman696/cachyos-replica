@@ -72,6 +72,7 @@ Released versions are never edited after tagging; corrections go in a later entr
   providers, is accepted only through other evidence (`selected`) or an explicit `prefer`; otherwise it is refused and reported.
 
 ### Fixed
+- Audit fixes (2026-12-22). kestrel: page text no longer ends at `a<b` inside a script or at an unclosed `<nav>`; `read` is bounded for huge files and lines; old tool output is dropped from long chats before the context fills; Ctrl-C/SIGTERM/SIGHUP in plain mode stop the running command and clean up; a failed Qwen start stops the launcher it started; a running model of the other kind (abliterated/normal) is refused unless `--restart`; `127.1`-style and `{a,b}` hosts are refused. `m4/relay_guest.py`: a client that leaves or stops reading no longer blocks all model requests in the VM. `m6/layers.py`: load-change-write of `layers.json` is locked, so a VM boot cannot erase a record from a parallel build. CI fetches the kestrel crates before the offline build.
 - CI: cachy unit suites need ≥ 3 cores and are skipped with a reason on the 2-core runner.
 - `bin/cachy-1.0` symlink pointed at a missing path.
 - `bin/cachy` no longer hard-codes the checkout path.
