@@ -280,7 +280,8 @@ outs = [subprocess.run([sys.executable, '-I', '-B', '-c', code], capture_output=
 check('it runs', all(r.returncode == 0 for r in outs), outs[0].stderr)
 best = min((r.stdout.split() or ['999'] for r in outs), key=lambda x: float(x[0]))
 check('nothing due: no heavy modules', len(best) == 1, best)
-check('nothing due: under 20 ms', float(best[0]) < 20, best); print(f'     ({float(best[0]):.1f} ms)')
+limit = 60 if os.environ.get('CI') else 20      # GitHub's shared machines are slower
+check(f'nothing due: under {limit} ms', float(best[0]) < limit, best); print(f'     ({float(best[0]):.1f} ms)')
 
 box.cleanup()
 print('KESTREL SCHEDULE CORE:', 'PASS' if ok_all else 'FAIL')

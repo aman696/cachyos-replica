@@ -18,6 +18,7 @@ jobs:
           python-version: "3.14"
       - run: cargo fetch --locked --manifest-path tui/Cargo.toml   # make test builds kestrel with --offline
       - run: cargo clippy --offline --manifest-path tui/Cargo.toml --all-targets -- -D warnings
+      - run: sudo apt-get update -q && sudo apt-get install -yq ripgrep   # without it kestrel refuses every unattended grep
       - run: make test
       - run: pip install ruff==0.17.8   # shellcheck is preinstalled on ubuntu-latest
       - run: make lint
