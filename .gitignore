@@ -56,3 +56,7 @@ a.out
 .DS_Store
 
 tui/target/
+
+# Source files whose names match a pattern above
+!tui/src/memory/secrets.rs
+!vm/launcher/initramfs.py
