@@ -29,6 +29,8 @@ pub enum Action {
     Submit(String),
     Cancel,
     Quit,
+    OpenLast,
+    Compact,
     Confirm(bool),
 }
 
@@ -204,9 +206,17 @@ impl App {
                 }
                 self.last_route = route.route.clone();
                 self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
-                if self.history.len() > MAX_HISTORY {
+                if !self.cfg.chat && self.history.len() > MAX_HISTORY {
                     self.history.remove(0);
                 }
+            }
+            TurnEvent::Compacted { turns, summary } => {
+                crate::compact::apply(&mut self.history, turns, &summary);
+                self.meta(format!("Context was getting full: {} earlier turns are now a summary. The whole chat stays saved; /memory shows where.", turns));
+            }
+            TurnEvent::Idle => {
+                self.end_running_stages(StageState::Done);
+                self.busy = false;
             }
             TurnEvent::Error(e) => {
                 self.close_thinking();
@@ -222,14 +232,21 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Commands:\n  /mode chat|auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /clear    clear transcript & memory\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Commands:\n  /open     open the last result again\n  /mode chat|auto|direct|web|dark   sticky route override\n  /profile auto|plain|short|deep   search depth\n  /status   flags & free RAM\n  /compact  summarise the older part of this chat now\n  /memory   saved notes; /memory show NAME, /memory forget NAME\n  /clear    start a new chat (saved memory stays)\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
+            "open" => self.push(Block::Error("/open is for normal Qwen only: nothing the abliterated model makes is opened on the laptop.".into())),
+            "compact" if self.cfg.chat => self.meta("This chat is too short to compact."),
+            "compact" => self.push(Block::Error("/compact is for chat mode with normal Qwen.".into())),
+            "memory" => self.memory(arg),
             "clear" => {
+                if let Some(m) = &mut self.cfg.memory {
+                    m.refresh();
+                }
                 self.blocks.clear();
                 self.history.clear();
                 self.turn_start = 0;
                 self.top = None;
-                self.meta("Cleared transcript and memory.");
+                self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
             }
             "mode" => {
                 if arg == "chat" && self.cfg.abliterated {
@@ -283,6 +300,33 @@ impl App {
             }
             other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
         }
+    }
+
+    fn memory(&mut self, arg: &str) {
+        let Some(m) = &self.cfg.memory else {
+            return self.push(Block::Error("Memory is for normal Qwen only; the abliterated model saves nothing.".into()));
+        };
+        let res = match arg.split_once(' ').unwrap_or((arg, "")) {
+            ("", _) => {
+                let notes = Some(m.list()).filter(|l| !l.is_empty()).unwrap_or("No notes yet.\n".into());
+                Ok(format!("{}Files (notes and all chats): {}", notes, m.folder().display()))
+            }
+            ("show", n) => m.show(n),
+            ("forget", n) => m.forget(n),
+            _ => Err("Usage: /memory, /memory show NAME, /memory forget NAME".into()),
+        };
+        match res {
+            Ok(t) => self.meta(t),
+            Err(e) => self.push(Block::Error(e)),
+        }
+    }
+
+    /// `/compact`: busy without a question.
+    pub fn start_compact(&mut self) {
+        self.turn_start = self.blocks.len();
+        self.busy = true;
+        self.busy_t0 = Instant::now();
+        self.top = None;
     }
 
     pub fn mode_label(&self) -> &'static str {
@@ -354,6 +398,12 @@ impl App {
                 self.set_input(String::new());
                 if let Some(rest) = text.strip_prefix('/') {
                     let (cmd, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                    if cmd.eq_ignore_ascii_case("open") && !self.cfg.abliterated {
+                        return Action::OpenLast;
+                    }
+                    if cmd.eq_ignore_ascii_case("compact") && self.cfg.chat && self.history.len() > crate::compact::KEEP_TURNS {
+                        return Action::Compact;
+                    }
                     self.run_slash(cmd, arg.trim());
                     return if self.quit { Action::Quit } else { Action::None };
                 }
@@ -528,6 +578,61 @@ mod tests {
         a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
         a.apply(TurnEvent::Error("stopped".into()));
         assert!(!a.blocks.iter().any(|b| matches!(b, Block::Stage { state: StageState::Running, .. })), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn slash_open_asks_for_the_last_result() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.set_input("/open".into());
+        assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::OpenLast);
+        assert!(!a.blocks.iter().any(|b| matches!(b, Block::Error(_))), "{:?}", a.blocks);
+        let mut a = App::new(Config { abliterated: true, ..Default::default() });
+        a.set_input("/open".into());
+        assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::None);
+        assert!(matches!(a.blocks.last(), Some(Block::Error(_))));
+    }
+
+    #[test]
+    fn compacting_replaces_old_turns() {
+        let turn = |i: usize| Turn { user: format!("q{}", i), assistant: "a".into() };
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.history = (0..20).map(turn).collect();
+        a.start_turn("now");
+        a.apply(TurnEvent::Compacted { turns: 18, summary: "SUM".into() });
+        let route = crate::harness::RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        a.apply(TurnEvent::Finished { route, answer: "yes".into() });
+        let users: Vec<&str> = a.history.iter().map(|t| t.user.as_str()).collect();
+        assert_eq!(users[1..], ["q18", "q19", "now"]);
+        assert_eq!(a.history[0].assistant, "SUM");
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Meta(t) if t.contains("18 earlier"))), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn slash_compact_and_memory() {
+        let enter = |a: &mut App, t: &str| {
+            a.set_input(t.into());
+            a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        };
+        let last = |a: &App| format!("{:?}", a.blocks.last().unwrap());
+        let d = std::env::temp_dir().join(format!("kestrel-appmem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut a = App::new(Config { chat: true, memory: Some(crate::memory::Memory::open(d)), ..Default::default() });
+        assert_eq!(enter(&mut a, "/compact"), Action::None);
+        assert!(last(&a).contains("too short"), "{}", last(&a));
+        a.history = vec![Turn { user: "q".into(), assistant: "a".into() }; 5];
+        assert_eq!(enter(&mut a, "/compact"), Action::Compact);
+        a.cfg.memory.as_ref().unwrap().remember("editor", "Uses helix.").unwrap();
+        enter(&mut a, "/memory");
+        assert!(last(&a).contains("editor"), "{}", last(&a));
+        enter(&mut a, "/memory show editor");
+        assert!(last(&a).contains("Uses helix."), "{}", last(&a));
+        enter(&mut a, "/memory forget editor");
+        assert!(a.cfg.memory.as_ref().unwrap().list().is_empty());
+        let mut a = App::new(Config { abliterated: true, ..Default::default() });
+        for c in ["/memory", "/compact"] {
+            assert_eq!(enter(&mut a, c), Action::None);
+            assert!(matches!(a.blocks.last(), Some(Block::Error(_))), "{}", last(&a));
+        }
     }
 
     #[test]

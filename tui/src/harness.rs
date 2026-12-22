@@ -62,13 +62,6 @@ pub struct Note {
     pub mc_score: Option<f64>,
 }
 
-pub fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 pub fn slug(prefix: &str) -> String {
     let ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -472,7 +465,11 @@ pub fn jobs_root() -> PathBuf {
 }
 
 pub fn now_iso_utc() -> String {
-    let secs = now_unix();
+    iso_utc(std::time::SystemTime::now())
+}
+
+pub fn iso_utc(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let z = days + 719_468;

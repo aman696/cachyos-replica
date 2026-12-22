@@ -11,6 +11,9 @@ mod engine;
 mod harness;
 mod json;
 mod markdown;
+mod opener;
+mod memory;
+mod compact;
 mod sanitize;
 mod turn;
 mod agent;
@@ -23,6 +26,7 @@ use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::sync::mpsc;
 use std::thread;
 
@@ -68,6 +72,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         port: engine::DEFAULT_PORT,
         model: env::var("ASK_MODEL").unwrap_or_else(|_| engine::DEFAULT_MODEL.into()),
         repo_root: find_repo_root(),
+        memory: None,
+        compact_at: 0,
     };
     let mut i = 0;
     while i < args.len() {
@@ -119,6 +125,10 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.profile = Some(v.clone());
             }
+            "--compact-at" => {
+                i += 1;
+                cfg.compact_at = args.get(i).and_then(|v| v.parse().ok()).ok_or("--compact-at needs a number of tokens")?;
+            }
             s if s.starts_with("--profile=") => {
                 let v = &s["--profile=".len()..];
                 if !matches!(v, "plain" | "short" | "deep") {
@@ -160,6 +170,7 @@ fn print_events(
     out: &mut dyn Write,
     err: &mut dyn Write,
     confirm: &mut dyn FnMut(&str) -> bool,
+    history: &mut Vec<Turn>,
 ) -> Result<(RouteDecision, String), String> {
     use turn::StageState;
     let mut think_t0: Option<std::time::Instant> = None;
@@ -204,7 +215,8 @@ fn print_events(
                 let _ = out.flush();
                 wrote_tokens = true;
             }
-            TurnEvent::Usage { .. } => {}
+            TurnEvent::Usage { .. } | TurnEvent::Idle => {}
+            TurnEvent::Compacted { turns, summary } => compact::apply(history, turns, &summary),
             TurnEvent::Confirm(summary, reply) => {
                 let _ = reply.send(confirm(&summary));
             }
@@ -231,13 +243,14 @@ fn print_events(
 
 /// Run one turn on a worker thread and print it in plain mode. `stop` (Ctrl-C, SIGTERM, SIGHUP) cancels the turn, so
 /// its commands and scout VM are stopped and main still cleans up.
-fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn], stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
+fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
     let (tx, rx) = mpsc::channel();
+    let before = history.clone();
     let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
     thread::scope(|sc| {
         let (c, d) = (&cancel, &done);
         sc.spawn(move || {
-            turn::execute_turn(cfg, prompt, history, c, &tx);
+            turn::execute_turn(cfg, prompt, &before, c, &tx);
             d.store(true, Ordering::SeqCst);
         });
         sc.spawn(move || {
@@ -249,7 +262,7 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn], stop: &'static Atomi
                 thread::sleep(std::time::Duration::from_millis(50));
             }
         });
-        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| cli_confirm(s, stop))
+        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| cli_confirm(s, stop), history)
     })
 }
 
@@ -282,6 +295,11 @@ fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
     let _ = io::stderr().flush();
     let Some(line) = read_line_or_stop(stop) else { return false };
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Like eprintln!, which panics when the terminal window is closed; the clean-up must go on then.
+fn note(text: &str) {
+    let _ = writeln!(io::stderr(), "kestrel: {}", text);
 }
 
 fn main() {
@@ -324,10 +342,23 @@ fn main() {
         }
     };
 
+    // Only normal Qwen has a memory; nothing from the abliterated model is saved.
+    let mut cfg = cfg;
+    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    if let (false, Some(d)) = (cfg.abliterated, data) {
+        cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
+    }
+    LazyLock::force(&opener::OPENER); // the session starts now
     let exit_code = if !cfg.prompt.is_empty() {
         let p = cfg.prompt.join(" ");
-        match plain_turn(&cfg, &p, &[], &STOP_REQUESTED) {
-            Ok(_) => 0,
+        match plain_turn(&cfg, &p, &mut Vec::new(), &STOP_REQUESTED) {
+            Ok(_) => {
+                if io::stdin().is_terminal() && opener::OPENER.lock().unwrap().is_running() {
+                    eprint!("kestrel: what I opened is still running. Press Enter to stop it. ");
+                    let _ = read_line_or_stop(&STOP_REQUESTED);
+                }
+                0
+            }
             Err(e) => {
                 eprintln!("kestrel: {}", sanitize::clean(&e));
                 1
@@ -337,7 +368,7 @@ fn main() {
         match ui::run(cfg, &STOP_REQUESTED) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("kestrel: TUI error: {}", e);
+                note(&format!("TUI error: {}", e));
                 1
             }
         }
@@ -352,13 +383,13 @@ fn main() {
             if trimmed.is_empty() {
                 break;
             }
-            match plain_turn(&cfg, &trimmed, &history, &STOP_REQUESTED) {
+            match plain_turn(&cfg, &trimmed, &mut history, &STOP_REQUESTED) {
                 Ok((_d, ans)) => {
                     history.push(Turn {
                         user: trimmed,
                         assistant: ans,
                     });
-                    if history.len() > 12 {
+                    if !cfg.chat && history.len() > 12 {
                         history.remove(0);
                     }
                 }
@@ -368,12 +399,13 @@ fn main() {
         0
     };
 
+    opener::close();
     if web::SEARX_STARTED.load(std::sync::atomic::Ordering::SeqCst) {
-        eprintln!("kestrel: stopping the search engine we started...");
+        note("stopping the search engine we started...");
         web::searxng_host(&find_repo_root(), "stop");
     }
     if started_qwen {
-        eprintln!("kestrel: stopping Qwen server we started...");
+        note("stopping Qwen server we started...");
         engine::stop_qwen();
     }
     std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
@@ -385,6 +417,16 @@ mod tests {
     use std::fs;
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn plain_mode_compacts_its_history() {
+        let mut h: Vec<Turn> = (0..5).map(|i| Turn { user: format!("q{}", i), assistant: "a".into() }).collect();
+        let (tx, rx) = mpsc::channel();
+        tx.send(TurnEvent::Compacted { turns: 3, summary: "SUM".into() }).unwrap();
+        tx.send(TurnEvent::Error("later problem".into())).unwrap();
+        assert!(print_events(rx, &mut Vec::new(), &mut Vec::new(), &mut |_| false, &mut h).is_err());
+        assert_eq!((h.len(), h[0].assistant.as_str(), h[1].user.as_str()), (3, "SUM", "q3"));
+    }
 
     #[test]
     fn json_nested_and_unicode() {
@@ -466,7 +508,7 @@ mod tests {
         let dec = RouteDecision { route: "direct".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
         tx.send(TurnEvent::Finished { route: dec, answer: "AB".into() }).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let res = print_events(rx, &mut out, &mut err, &mut |_| false);
+        let res = print_events(rx, &mut out, &mut err, &mut |_| false, &mut Vec::new());
         assert_eq!(res.unwrap().1, "AB");
         assert_eq!(String::from_utf8(out).unwrap(), "AB\n");
         let e = String::from_utf8(err).unwrap();
@@ -485,7 +527,7 @@ mod tests {
             STOP.store(true, Ordering::SeqCst);
         });
         let t = std::time::Instant::now();
-        assert_eq!(plain_turn(&cfg, "go", &[], &STOP).unwrap_err(), "stopped");
+        assert_eq!(plain_turn(&cfg, "go", &mut Vec::new(), &STOP).unwrap_err(), "stopped");
         assert!(t.elapsed() < std::time::Duration::from_secs(8));
         let left = std::process::Command::new("pgrep").args(["-f", "^sleep 47.31$"]).output().unwrap();
         assert!(left.stdout.is_empty(), "the command is still running");

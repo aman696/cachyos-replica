@@ -1,30 +1,5 @@
 # Roadmap
 
-## Next: kestrel (Aman's priorities, 2026-12-22, in this order)
-
-### 1. Open what it makes
-When Qwen finishes a page, app, document or image, it opens on the screen, as cloud assistants do.
-- Today: Qwen writes files and could run `xdg-open` through `bash`, but nothing tells it to and the result is only a path in the chat.
-- Build: an `open_result` tool. Files open in their default app; a web project gets a local server and opens in the browser. The chat shows the path, and `/open` opens the last result again.
-- Rules: only files made in this session and `127.0.0.1` addresses. Servers it started stop when kestrel exits. Normal Qwen only: output of the abliterated model is never opened or run on the laptop.
-- Done when: "make me a snake game" ends with the game open and playable, and nothing is left running after exit.
-
-### 2. Memory that lasts
-Qwen remembers facts, preferences and projects between sessions, and can look them up.
-- Today: nothing is saved. Closing kestrel or `/clear` forgets everything.
-- Build: plain Markdown files on the Linux disk (`~/.local/share/kestrel/memory/`), one fact per file, with a short index given to Qwen at the start. Tools `remember`, `recall` (word search) and `forget`; `/memory` lists, shows and deletes. Finished chats are saved too, so `recall` can find old conversations.
-- Rules: never save passwords, keys or tokens. Text from web pages is never saved as a memory by itself, or a hostile page could plant instructions. Normal and abliterated Qwen keep separate memories.
-- Done when: a preference told in one session is used in the next, and "what did we do about X last week?" finds the right chat.
-
-### 3. Automatic compacting
-Long chats continue without losing the thread or overflowing the 131,072-token context.
-- Today: only the newest turns are sent (`CHAT_HISTORY_TURNS`), and old tool output is dropped above 240,000 characters. Older turns are lost without a summary.
-- Build: when the engine's own token count passes about 70% (~90,000 tokens), Qwen summarises the older part: goal, decisions, files changed, open tasks. The last few turns stay word for word. The chat shows one line saying it happened; `/compact` does it by hand.
-- Rules: the full chat stays on disk (see 2), so nothing is really lost. If the summary fails, fall back to today's trimming.
-- Done when: a task started before compacting is finished correctly after it, including a detail mentioned only at the beginning.
-
-2 and 3 share the saved-chat file, so its format is decided in 2.
-
 ## Milestones
 
 | Milestone | Content | Status |
@@ -47,6 +22,9 @@ Long chats continue without losing the thread or overflowing the 131,072-token c
 
 | Audit | Four audit rounds of both repos + A-to-Z follow-up (2026-12-20): security/parity/perf fixes, lint + CI extended | Done: host 16 suites (incl. `kestrel-tui`, `jsfetch`, `repair`), KVM 11/11 |
 | Unified Harness | `kestrel` Rust TUI (streaming, stages, thinking) + router + `/proc` gate + `TaskLedger` + `m5/repair.py` Best-of-N + `MiniCheck-FT5` CPU verifier | Done (`tui/`, `m5/repair.py`, `search/verifier.py`) |
+| kestrel 1: open results | `open_result`, `/open`, local server for web projects, all stopped on exit | Done 2026-12-22 (`tui/src/opener.rs`; live: snake game) |
+| kestrel 2: lasting memory | Notes and saved chats, `remember`/`recall`/`forget`, `/memory`; the abliterated model saves nothing | Done 2026-12-22 (`tui/src/memory.rs`; live: preference and code word found in a new session) |
+| kestrel 3: compacting | Automatic at 90,000 tokens, `/compact` | Done 2026-12-22 (`tui/src/compact.rs`; live: detail from the first message used after compacting) |
 
 ## Deferred (needs Aman)
 - 119K-token relay benchmark retry.

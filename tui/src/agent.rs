@@ -1,8 +1,9 @@
-//! Laptop tools for chat mode: `bash`, `read`, `write`, `edit`. Full auto: Qwen runs them without asking
+//! Laptop tools for chat mode: `bash`, `read`, `write`, `edit`, `open_result`. Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
+use crate::opener::{self, Target};
 use crate::sanitize;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -21,10 +22,11 @@ const COUNT_CAP: usize = 64 * 1024 * 1024;
 pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
- {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. Times out after 120 s.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+ {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
  {"type":"function","function":{"name":"read","description":"Read a text file. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
  {"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content (parent folders are created).","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
- {"type":"function","function":{"name":"edit","description":"Replace one exact piece of text in a file. 'old' must appear exactly once; include enough context.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}}}
+ {"type":"function","function":{"name":"edit","description":"Replace one exact piece of text in a file. 'old' must appear exactly once; include enough context.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}}},
+ {"type":"function","function":{"name":"open_result","description":"Show finished work on the user's screen. Give ONE of: 'path' = a file made in this session (page, image, document; opens in its default app) or a folder with index.html (served locally, opens in the browser; use this when the page loads other files); 'command' = a program with its own window, or a server together with 'url' (http://127.0.0.1:PORT/...), which opens when the server answers. Commands run in the foreground (no &), without a terminal, and stop when kestrel exits. Call it again to restart after a change. If it fails you get the output.","parameters":{"type":"object","properties":{"path":{"type":"string"},"command":{"type":"string"},"url":{"type":"string"}}}}}
 ]"#,
     )
     .expect("static tool defs");
@@ -32,7 +34,7 @@ pub fn tool_defs() -> Vec<Val> {
 }
 
 pub fn is_agent_tool(name: &str) -> bool {
-    matches!(name, "bash" | "read" | "write" | "edit")
+    matches!(name, "bash" | "read" | "write" | "edit" | "open_result")
 }
 
 pub struct Agent {
@@ -99,6 +101,15 @@ impl Agent {
         }
     }
 
+    fn open_target(&self, args: &Val) -> Result<Target, String> {
+        let s = |k: &str| args.get_str(k).filter(|v| !v.trim().is_empty());
+        match (s("path"), s("command")) {
+            (Some(p), None) => Ok(Target::Path(self.path(p))),
+            (None, Some(c)) => Ok(Target::Command { command: c.into(), url: s("url").map(str::to_string), cwd: self.cwd.clone() }),
+            _ => Err("open_result needs either \"path\" or \"command\" (a server also needs \"url\")".into()),
+        }
+    }
+
     /// Run one tool call: returns (activity line for the UI, result text for the model).
     pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
         let args = json::parse(&call.arguments).unwrap_or(Val::Null);
@@ -106,6 +117,10 @@ impl Agent {
         let (label, res) = match call.name.as_str() {
             "bash" => match s("command").filter(|c| !c.trim().is_empty()) {
                 None => ("$ (no command)".to_string(), Err("bash needs {\"command\": \"...\"}".to_string())),
+                Some(c) if starts_server(&c) => (
+                    format!("$ {}", short(&c, 80)),
+                    Err("not started: bash would wait for this server. Use open_result: with \"path\" = the folder that has index.html, or with \"command\" and \"url\"".into()),
+                ),
                 Some(c) => (format!("$ {}", short(&c, 80)), self.bash(&c, cancel)),
             },
             "read" | "write" | "edit" => {
@@ -128,6 +143,10 @@ impl Agent {
                 };
                 (label, res)
             }
+            "open_result" => match self.open_target(&args) {
+                Ok(t) => (opener::label(&t), opener::OPENER.lock().unwrap().open(&t, cancel)),
+                Err(e) => ("▶ open".to_string(), Err(e)),
+            },
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
         match res {
@@ -195,6 +214,21 @@ impl Agent {
             (None, None) => Err(text),
         }
     }
+}
+
+/// The usual local web servers. In bash they would block until the time limit, or be left running after kestrel.
+fn starts_server(cmd: &str) -> bool {
+    cmd.split(['&', ';', '|', '\n']).any(|part| {
+        let mut words = part.split_whitespace().skip_while(|w| w.contains('=')); // VAR=value in front
+        let prog = words.next().unwrap_or("");
+        let rest = words.collect::<Vec<_>>().join(" ");
+        match prog.rsplit('/').next().unwrap_or("") {
+            p if p.starts_with("python") => rest.contains("-m http.server"),
+            "npm" | "pnpm" | "yarn" => matches!(rest.as_str(), "start" | "dev" | "run dev" | "run start"),
+            "flask" => rest.starts_with("run"),
+            _ => false,
+        }
+    })
 }
 
 /// Numbered lines of a text file. Reads in small pieces: a huge file or a huge single line never fills memory
@@ -308,10 +342,24 @@ mod tests {
     }
 
     #[test]
-    fn defs_list_four_tools() {
+    fn defs_list_the_tools() {
         let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
-        assert_eq!(names, ["bash", "read", "write", "edit"]);
-        assert!(is_agent_tool("bash") && is_agent_tool("edit") && !is_agent_tool("search"));
+        assert_eq!(names, ["bash", "read", "write", "edit", "open_result"]);
+        assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
+    }
+
+    #[test]
+    fn open_result_reads_its_arguments() {
+        let a = Agent::new("/work".into());
+        let t = |j: &str| a.open_target(&json::parse(j).unwrap());
+        assert_eq!(t(r#"{"path":"game/index.html"}"#), Ok(Target::Path("/work/game/index.html".into())));
+        assert_eq!(
+            t(r#"{"command":"python app.py","url":"http://127.0.0.1:5000/"}"#),
+            Ok(Target::Command { command: "python app.py".into(), url: Some("http://127.0.0.1:5000/".into()), cwd: "/work".into() })
+        );
+        assert!(t("{}").is_err() && t(r#"{"url":"http://127.0.0.1:5000/"}"#).is_err() && t(r#"{"path":"a","command":"b"}"#).is_err());
+        let (label, out) = Agent::new(tmpdir("open")).run(&call("open_result", r#"{"path":"nope.html"}"#), &AtomicBool::new(false));
+        assert!(label.starts_with("▶ open ") && label.ends_with("nope.html ✗") && out.starts_with("Error"), "{} {}", label, out);
     }
 
     #[test]
@@ -340,6 +388,19 @@ mod tests {
         let (_, out) = a.run(&call("bash", r#"{"command":"yes x | head -c 200000"}"#), &AtomicBool::new(false));
         assert!(out.len() < OUT_CAP + 200, "{}", out.len());
         assert!(out.contains("bytes cut"));
+    }
+
+    #[test]
+    fn servers_are_sent_to_open_result() {
+        for c in ["python3 -m http.server 8123", "cd x && python -m http.server &", "PORT=3000 npm run dev", "flask run"] {
+            assert!(starts_server(c), "{}", c);
+        }
+        for c in ["grep -rn http.server .", "npm run build", "pkill -f 'http.server'", "echo flask run"] {
+            assert!(!starts_server(c), "{}", c);
+        }
+        let t = Instant::now();
+        let (label, out) = Agent::new(tmpdir("server")).run(&call("bash", r#"{"command":"python3 -m http.server 0"}"#), &AtomicBool::new(false));
+        assert!(t.elapsed() < Duration::from_secs(1) && label.ends_with('✗') && out.contains("open_result"), "{}", out);
     }
 
     #[test]
