@@ -28,6 +28,7 @@ fi
 # shellcheck disable=SC2086  # $fixture is a command with arguments
 run cachy-unit-cpu4   vm                     $fixture test_unit.py
 run net-unit          net                    python3 -I -B test_net.py
+run kestrel-watch     scripts                python3 -I -B test_kestrel_watch.py
 if command -v cargo >/dev/null && [ -f "$root/tui/Cargo.toml" ]; then
   if (cd "$root/tui" && cargo test --offline) >"$tmp/kestrel-tui.log" 2>&1; then
     printf 'PASS  %-24s %s\n' "kestrel-tui" "$(grep -cE '\.\.\. ok$' "$tmp/kestrel-tui.log") checks"

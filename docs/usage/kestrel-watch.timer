@@ -1,0 +1,13 @@
+# TEMPLATE, NOT ACTIVE. How to turn it on and off: see the top of kestrel-watch.service.
+
+[Unit]
+Description=Run kestrel-watch once a day
+
+[Timer]
+OnCalendar=*-*-* 13:00:00
+# A run missed while the laptop was off or asleep is made up for afterwards.
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

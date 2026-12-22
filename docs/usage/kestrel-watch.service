@@ -1,0 +1,25 @@
+# TEMPLATE, NOT ACTIVE. Nothing installs or enables this file; kestrel-watch runs by itself only after you do this:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp docs/usage/kestrel-watch.service docs/usage/kestrel-watch.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now kestrel-watch.timer
+#
+# Change ExecStart if the repo is not in ~/cachyos-replica. Try it by hand first: see docs/usage/watch.md.
+# Look at the last run:  journalctl --user -u kestrel-watch.service -n 30
+# Turn it off again:     systemctl --user disable --now kestrel-watch.timer
+
+[Unit]
+Description=Kestrel digest of new feed items, releases and search results
+Documentation=file:%h/cachyos-replica/docs/usage/watch.md
+# Qwen needs mains power; on battery the run is skipped.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=%h/cachyos-replica/scripts/kestrel-watch
+Nice=10
+IOSchedulingClass=idle
+# Several Qwen calls of up to 15 minutes; when stopped, kestrel needs time to stop Qwen.
+TimeoutStartSec=2h
+TimeoutStopSec=90
