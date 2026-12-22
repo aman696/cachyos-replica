@@ -67,6 +67,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         use_minicheck: true,
         check_engine: false,
         profile: None,
+        think: Default::default(),
         force_net: None,
         prompt: Vec::new(),
         port: engine::DEFAULT_PORT,
@@ -83,11 +84,12 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     "kestrel (native Rust)\n\n\
                      Usage: kestrel [OPTIONS] [PROMPT...]\n\n\
                      Options:\n\
-                       (default)                       Laptop mode: Qwen with full access to this laptop and the web\n\
-                       --abliterated                   Abliterated Qwen, in VM mode: no laptop access\n\
+                       (default)                       Laptop mode: full access to this laptop and the web\n\
+                       --abliterated                   Abliterated Qwen in the VM: dark web and web, no laptop access\n\
                        --abliterated --chat            Abliterated Qwen in laptop mode\n\
-                       --profile plain|short|deep      Research in the VM, and how deep (both models)\n\
-                       --net tor|internet|none         VM mode with this network (both models)\n\
+                       --profile plain|short|deep      How deep research goes (laptop or VM, both models)\n\
+                       --think off|low|normal|high     How long Qwen thinks in laptop mode (default: normal)\n\
+                       --net tor                       Dark web research in the VM (both models)\n\
                        --restart                       Switch models: stop the running one first\n\n\
                      The dark web (tor) runs only in the VM, never in laptop mode (--chat).\n\
                      Qwen starts by itself and stops when you leave. Test options: README.md"
@@ -127,6 +129,13 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.profile = Some(v.clone());
             }
+            s if s == "--think" || s.starts_with("--think=") => {
+                let v = s.strip_prefix("--think=").or_else(|| {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                });
+                cfg.think = v.and_then(turn::Think::parse).ok_or("--think needs off|low|normal|high")?;
+            }
             "--compact-at" => {
                 i += 1;
                 cfg.compact_at = args.get(i).and_then(|v| v.parse().ok()).ok_or("--compact-at needs a number of tokens")?;
@@ -162,10 +171,9 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     if mode == Some(true) && cfg.force_net.as_deref() == Some("tor") {
         return Err(format!("{}; leave out --chat", turn::NO_DARK));
     }
-    if mode == Some(true) && cfg.profile.is_some() {
-        return Err("--profile is for research in the VM; leave out --chat".into());
-    }
-    cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && cfg.profile.is_none() && !cfg.dry_route);
+    // The normal web needs no VM, however deep the research goes.
+    let web = matches!(cfg.force_net.as_deref(), None | Some("internet"));
+    cfg.chat = mode.unwrap_or(!cfg.abliterated && web && !cfg.dry_route);
     if cfg.chat {
         cfg.force_net = None;
     }
@@ -580,7 +588,9 @@ mod tests {
         assert!(a(&[]).chat);
         assert!(!a(&["--abliterated"]).chat);
         assert!(!a(&["--auto"]).chat);
-        assert!(!a(&["--force-net", "tor"]).chat && !a(&["--net", "tor"]).chat && !a(&["--net=internet"]).chat);
+        assert!(!a(&["--force-net", "tor"]).chat && !a(&["--net", "tor"]).chat && !a(&["--net=none"]).chat);
+        assert!(a(&["--net=internet"]).chat, "the normal web needs no VM");
+        assert!(!a(&["--auto", "--net=internet"]).chat);
     }
 
     #[test]
@@ -595,13 +605,25 @@ mod tests {
     }
 
     #[test]
+    fn think_option() {
+        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for v in [&["--think", "high"][..], &["--abliterated", "--chat", "--think=high"]] {
+            assert_eq!(p(v).unwrap().think.name(), "high");
+        }
+        assert!(p(&["--think"]).is_err() && p(&["--think", "max"]).is_err() && p(&["--think="]).is_err());
+    }
+
+    #[test]
     fn deep_research_for_both_models() {
         let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        for v in [&["--profile", "deep"][..], &["--abliterated", "--profile=deep"]] {
+        for v in [&["--profile", "deep"][..], &["--chat", "--profile=deep"], &["--abliterated", "--chat", "--profile=deep"]] {
             let c = p(v).unwrap();
-            assert!(!c.chat && c.profile.as_deref() == Some("deep"), "{:?}", v);
+            assert!(c.chat && c.profile.as_deref() == Some("deep"), "on the laptop: {:?}", v);
         }
-        assert!(p(&["--chat", "--profile", "deep"]).is_err(), "research never runs in laptop mode");
+        for v in [&["--net", "tor", "--profile", "deep"][..], &["--abliterated", "--profile=deep"]] {
+            let c = p(v).unwrap();
+            assert!(!c.chat && c.profile.as_deref() == Some("deep"), "in the VM: {:?}", v);
+        }
     }
 
     #[test]

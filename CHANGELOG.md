@@ -7,7 +7,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
-- kestrel: the mode, not the model, decides what a session may touch. Both models can use laptop mode (`--abliterated --chat`, `/mode chat`) and VM research (`--profile`, `--net`, `/mode auto|web|dark`). Laptop mode refuses the dark web (`/mode dark`, `--chat --net tor`, Tor commands in `bash`); VM modes have no laptop tools, `/open` or `/memory`. Going from VM to laptop mode starts a new chat.
+- kestrel: `/think off|low|normal|high` and `--think` set how long Qwen thinks per reply in laptop mode (0, 1,500, 6,144 or 16,000 tokens; default normal). The answer always keeps 18,432 tokens.
+- kestrel: deep research on the normal web runs in laptop mode (`--profile`, `/profile`, `--net internet`, `/mode web` no longer leave it); normal Qwen uses the VM only for the dark web. `kestrel --abliterated` still starts in the VM.
+- kestrel: the mode, not the model, decides what a session may touch. Both models can use laptop mode (`--abliterated --chat`, `/mode chat`) and VM research (`--net tor`, `/mode auto|dark`). Laptop mode refuses the dark web (`/mode dark`, `--chat --net tor`, Tor commands in `bash`); VM modes have no laptop tools, `/open` or `/memory`. Going from VM to laptop mode starts a new chat.
 - kestrel: `/compact` and automatic compacting work in every mode. VM modes now summarise older turns instead of forgetting them.
 - Closing the terminal window now ends kestrel and stops Qwen and everything it started (it used to hang, with Qwen still on the GPU).
 - kestrel shows the real writing speed (the engine's own timing; prompt reading no longer counts) and one running timer, under the input box.

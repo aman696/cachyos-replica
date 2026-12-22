@@ -31,6 +31,33 @@ pub struct Config {
     pub memory: Option<Memory>,
     /// Tokens that start compacting; 0 = compact::COMPACT_AT.
     pub compact_at: usize,
+    pub think: Think,
+}
+
+/// How long Qwen may think per reply in laptop mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Think {
+    Off,
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Think {
+    const ALL: [(Think, &'static str, u64); 4] =
+        [(Think::Off, "off", 0), (Think::Low, "low", 1500), (Think::Normal, "normal", 6144), (Think::High, "high", 16_000)];
+
+    pub fn parse(s: &str) -> Option<Think> {
+        Self::ALL.iter().find(|t| t.1 == s).map(|t| t.0)
+    }
+    pub fn name(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+    /// Thinking tokens per reply.
+    pub fn budget(self) -> u64 {
+        Self::ALL[self as usize].2
+    }
 }
 
 impl Config {
@@ -257,11 +284,21 @@ fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
     msgs
 }
 
-/// Tokens per reply, thinking included: a whole file of about 60 KB fits in one tool call.
-const REPLY_MAX: u64 = 24_576;
+fn compact_limit(cfg: &Config) -> usize {
+    match cfg.compact_at {
+        // a longer reply needs its room in the context
+        0 => compact::COMPACT_AT - cfg.think.budget().saturating_sub(Think::Normal.budget()) as usize,
+        n => n,
+    }
+}
+
+/// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
+const ANSWER_MAX: u64 = 18_432;
 
 fn chat_request(cfg: &Config, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
-    engine::chat_body_msgs(&cfg.model, msgs, tools, REPLY_MAX, 0.6, "")
+    let budget = cfg.think.budget();
+    let effort = if budget == 0 { "off" } else { "" };
+    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, effort, Some(budget))
 }
 
 /// Let Qwen summarise what `p` removes, and tell the UI. The request starts like the last one, so the engine has
@@ -288,7 +325,7 @@ fn summary_request(cfg: &Config, msgs: &[json::Val], cut: usize) -> String {
     ask.push(engine::msg("user", compact::ASK));
     // laptop mode: the same tools as in the chat, or the engine would read everything again
     let defs = cfg.chat.then(|| chat_tool_defs(cfg.mem().is_some()));
-    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), 6000, 0.3, "")
+    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), 6000, 0.3, "", None)
 }
 
 /// Everything but the last two turns becomes a summary.
@@ -310,6 +347,29 @@ pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sen
     let _ = tx.send(end);
 }
 
+/// The prompt with kestrel's own remarks. They are here and not in the system prompt: a changed start would make the
+/// engine read the whole chat again.
+fn user_text(cfg: &Config, prompt: &str) -> String {
+    let mut s = prompt.to_string();
+    let added = cfg.mem().map(|m| m.added()).unwrap_or_default();
+    if !added.is_empty() {
+        s.push_str(&format!("\n\n(kestrel: these notes were saved in this chat; do not save them again:\n{})", added));
+    }
+    let depth = match cfg.profile.as_deref() {
+        Some("plain") => "if this needs the web, one quick lookup is enough",
+        Some("short") => "if this needs the web, read two or three good pages before you answer",
+        Some("deep") => {
+            "the user chose deep research. If this is a question about facts, split it into parts, run at least five different searches, \
+             open and read at least eight pages from different sites (original sources first), check every important claim against a second \
+             independent source, and search again for what is still open. Then write a full, structured answer with citations, and say what is \
+             uncertain or where sources disagree. For small talk or work on files, ignore this"
+        }
+        _ => return s,
+    };
+    s.push_str(&format!("\n\n(kestrel: {}.)", depth));
+    s
+}
+
 /// Chat mode: Qwen answers directly and calls web tools itself (at most CHAT_MAX_STEPS tool steps).
 pub fn run_chat(
     cfg: &Config,
@@ -321,15 +381,9 @@ pub fn run_chat(
 ) -> Result<(RouteDecision, String), String> {
     let mut msgs = chat_msgs(cfg, history);
     let mut turn_start = msgs.len(); // where the current prompt is
-    let added = cfg.mem().map(|m| m.added()).unwrap_or_default();
-    if added.is_empty() {
-        msgs.push(engine::msg("user", prompt));
-    } else {
-        // here and not in the system prompt: a changed start would make the engine read the whole chat again
-        msgs.push(engine::msg("user", &format!("{}\n\n(kestrel: these notes were saved in this chat; do not save them again:\n{})", prompt, added)));
-    }
+    msgs.push(engine::msg("user", &user_text(cfg, prompt)));
     let defs = chat_tool_defs(cfg.mem().is_some());
-    let limit = if cfg.compact_at == 0 { compact::COMPACT_AT } else { cfg.compact_at };
+    let limit = compact_limit(cfg);
     let mut counted = (0, 0); // tokens the engine counted, for this many messages
     let mut may_compact = true;
     let used = std::cell::Cell::new(0);
@@ -411,7 +465,7 @@ fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &S
         engine::chat_completions(cfg.port, &cfg.model, msgs, mt, temp, eff)
     };
     // Router and answer see only the newest turns, so older ones are summarised before they would be lost.
-    let limit = if cfg.compact_at == 0 { compact::COMPACT_AT } else { cfg.compact_at };
+    let limit = compact_limit(cfg);
     let long = history.len() > harness::MAX_HISTORY_TURNS
         || (history.len() > compact::KEEP_TURNS && compact::est_tokens(&chat_msgs(cfg, history)) > limit);
     let shorter = if long && !cfg.dry_route { shorten(cfg, history, cancel, tx).ok() } else { None };
@@ -654,11 +708,21 @@ mod tests {
 
     #[test]
     fn long_files_fit_in_one_reply() {
-        let b = json::parse(&chat_request(&Config::default(), &[], None)).unwrap();
-        let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
-        assert!(n("max_tokens") - n("thinking_budget") >= 16_000, "room for a file of about 50 KB");
-        assert!(compact::COMPACT_AT + n("max_tokens") < 131_072, "fits next to a full chat");
-        assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
+        for (name, budget) in [("off", 0), ("low", 1500), ("normal", 6144), ("high", 16_000)] {
+            let cfg = Config { think: Think::parse(name).unwrap(), ..Default::default() };
+            assert_eq!(cfg.think.name(), name);
+            let b = json::parse(&chat_request(&cfg, &[], None)).unwrap();
+            let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
+            assert_eq!(n("thinking_budget"), budget);
+            let on = b.get("chat_template_kwargs").and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool());
+            assert_eq!(on, Some(name != "off"));
+            assert!(n("max_tokens") - budget >= 16_000, "room for a file of about 50 KB");
+            assert!(compact_limit(&cfg) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
+            assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
+        }
+        assert_eq!(Think::default(), Think::parse("normal").unwrap());
+        assert!(Think::parse("max").is_none());
+        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }), 60);
         let mut acc = engine::ToolAcc::default();
         acc.push(0, None, Some("write".into()), "x".repeat(200_000));
         acc.push(0, None, None, "END".into());
@@ -749,6 +813,16 @@ mod tests {
         let evs = events(&cfg, "run it", &[]);
         assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("$ echo lap-"))), "{:?}", evs);
         assert!(cfg.memory.as_ref().unwrap().recall("done").contains("run it"), "the chat is saved");
+    }
+
+    #[test]
+    fn the_profile_sets_how_deep_laptop_research_goes() {
+        let t = |p: Option<&str>| user_text(&Config { chat: true, profile: p.map(str::to_string), ..Default::default() }, "why?");
+        assert_eq!(t(None), "why?");
+        for p in ["plain", "short", "deep"] {
+            assert!(t(Some(p)).starts_with("why?\n\n(kestrel: "), "{}", t(Some(p)));
+        }
+        assert!(t(Some("deep")).contains("deep research") && t(Some("deep")) != t(Some("short")));
     }
 
     #[test]

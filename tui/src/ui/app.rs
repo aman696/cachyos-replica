@@ -228,7 +228,7 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Two modes, for both models:\n  laptop (chat)   full access to this laptop and the web; never the dark web\n  VM (auto, direct, web, dark)   research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep VM research goes; choosing one leaves laptop mode\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think off|low|normal|high   how long Qwen thinks before it answers (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
@@ -260,6 +260,10 @@ impl App {
                     self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
                     return;
                 }
+                if arg == "web" && self.cfg.chat {
+                    self.meta("Laptop mode already searches the web; /profile deep makes it thorough.");
+                    return;
+                }
                 let v = match arg {
                     "auto" => Some(None),
                     "direct" => Some(Some("none")),
@@ -283,17 +287,27 @@ impl App {
                 }
                 "plain" | "short" | "deep" => {
                     self.cfg.profile = Some(arg.into());
-                    let left = if std::mem::take(&mut self.cfg.chat) { ". Left laptop mode: research runs in the VM (/mode chat goes back)" } else { "" };
-                    self.meta(format!("Profile set to: {}{}", arg, left));
+                    self.meta(format!("Profile set to: {}", arg));
                 }
                 _ => self.push(Block::Error("Usage: /profile auto|plain|short|deep".into())),
             },
+            "think" => {
+                if let Some(t) = crate::turn::Think::parse(arg) {
+                    self.cfg.think = t;
+                } else if !arg.is_empty() {
+                    return self.push(Block::Error("Usage: /think off|low|normal|high".into()));
+                }
+                let t = self.cfg.think;
+                let vm = if self.cfg.chat { "" } else { ". Used in laptop mode only; VM modes have their own setting" };
+                self.meta(format!("Thinking: {} (up to {} tokens per reply){}", t.name(), t.budget(), vm));
+            }
             "status" => {
                 let s = format!(
-                    "model={} | mode={} | profile={} | minicheck={} | turns={} | MemAvailable={} MiB",
+                    "model={} | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
                     self.model_label(),
                     self.mode_label(),
                     self.cfg.profile.as_deref().unwrap_or("auto"),
+                    self.cfg.think.name(),
                     if self.cfg.use_minicheck { "on" } else { "off" },
                     self.history.len(),
                     mem_available_mib()
@@ -698,14 +712,35 @@ mod tests {
     }
 
     #[test]
-    fn profile_deep_leaves_laptop_mode() {
+    fn slash_think() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "think");
+            enter(&mut a, "/think high");
+            assert_eq!(a.cfg.think.name(), "high");
+            enter(&mut a, "/think");
+            assert!(format!("{:?}", a.blocks.last()).contains("high") && !is_error(&a), "says what is set");
+            enter(&mut a, "/think max");
+            assert!(is_error(&a) && a.cfg.think.name() == "high");
+            let mut a = app(abliterated, false, "thinkvm");
+            enter(&mut a, "/think off");
+            assert!(format!("{:?}", a.blocks.last()).contains("laptop mode"), "says that the VM does not use it");
+        }
+    }
+
+    #[test]
+    fn deep_research_and_web_stay_in_laptop_mode() {
         for abliterated in [false, true] {
             let mut a = app(abliterated, true, "deep");
             enter(&mut a, "/profile auto");
             assert!(a.cfg.chat);
             enter(&mut a, "/profile deep");
-            assert!(!a.cfg.chat && a.cfg.profile.as_deref() == Some("deep"));
-            assert_eq!(a.mode_label(), "auto");
+            assert!(a.cfg.chat && a.cfg.profile.as_deref() == Some("deep"));
+            enter(&mut a, "/mode web");
+            assert!(a.cfg.chat && a.cfg.force_net.is_none() && !is_error(&a), "the normal web needs no VM");
+            let mut a = app(abliterated, false, "deepvm");
+            enter(&mut a, "/mode web");
+            enter(&mut a, "/profile deep");
+            assert!(!a.cfg.chat && a.mode_label() == "web", "a VM session stays in the VM");
         }
     }
 

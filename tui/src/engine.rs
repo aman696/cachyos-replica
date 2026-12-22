@@ -710,10 +710,9 @@ pub fn msg(role: &str, content: &str) -> Val {
     Val::Obj(m)
 }
 
-const THINK_MAX: u64 = 6144;
-
-/// Streaming request body with full JSON messages and optional tools.
-pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str) -> String {
+/// Streaming request body with full JSON messages and optional tools. `thinking`: most tokens for thinking (None: the
+/// engine decides).
+pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str, thinking: Option<u64>) -> String {
     let mut ctk = BTreeMap::new();
     ctk.insert("enable_thinking".to_string(), Val::Bool(reasoning_effort != "off"));
     let mut b = BTreeMap::new();
@@ -721,8 +720,8 @@ pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_to
     b.insert("messages".to_string(), Val::Arr(messages.to_vec()));
     b.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
     b.insert("temperature".to_string(), Val::Num(temperature));
-    if max_tokens > 2 * THINK_MAX {
-        b.insert("thinking_budget".to_string(), Val::Num(THINK_MAX as f64)); // the rest is for the answer
+    if let Some(n) = thinking {
+        b.insert("thinking_budget".to_string(), Val::Num(n as f64));
     }
     if !reasoning_effort.is_empty() {
         b.insert("reasoning_effort".to_string(), Val::Str(reasoning_effort.to_string()));
@@ -1180,7 +1179,7 @@ mod stream_tests {
             (tc_chunk(0, Some("c9"), Some("open"), "{\"url\":\"https://a.org\"}"), 0),
             ("data: [DONE]\n\n".into(), 0),
         ]]);
-        let body = chat_body_msgs("m", &[msg("user", "hi")], Some(&tool_defs_for_test()), 100, 0.3, "low");
+        let body = chat_body_msgs("m", &[msg("user", "hi")], Some(&tool_defs_for_test()), 100, 0.3, "low", None);
         assert!(body.contains("\"tools\""), "{}", body);
         let cancel = AtomicBool::new(false);
         let mut evs = Vec::new();
