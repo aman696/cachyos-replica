@@ -300,7 +300,7 @@ impl App {
                 let t = self.cfg.think;
                 let vm = if self.cfg.chat { "" } else { ". Used in laptop mode only; VM modes have their own setting" };
                 let what = match t {
-                    crate::think::Think::Auto => "off, low or high, picked for each question".to_string(),
+                    crate::think::Think::Auto => "off, low, normal or high, picked for each question".to_string(),
                     crate::think::Think::Off => "no thinking".to_string(),
                     t => format!("up to {} tokens per reply", t.budget()),
                 };

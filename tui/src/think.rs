@@ -46,6 +46,12 @@ const DERIVATION: &[&str] = &[
     "topology", "graph theory", "tricky", "nontrivial", "non-trivial", "hard math",
 ];
 
+/// Hard engineering questions: normal. Not from Pi. They outrank FORMAT ("refactor the xml parser").
+const SYSTEMS: &[&str] = &[
+    "architect*", "concurren*", "deadlock*", "race condition*", "threat model*", "security audit*", "security review*",
+    "refactor*", "state machine*", "protocol*", "memory safety", "thread safety", "tradeoff*", "trade-off*",
+];
+
 /// A short prompt that starts like this goes on with the task before it.
 const FOLLOW_UP: &[&str] = &["continue", "go", "yes", "yeah", "yep", "ok", "okay", "sure", "again", "retry", "proceed", "next", "do", "no"];
 
@@ -65,12 +71,15 @@ fn has(text: &str, words: &[&str]) -> bool {
 
 fn pick(prompt: &str) -> Think {
     let t = prompt.to_lowercase();
+    let systems = has(&t, SYSTEMS);
     if has(&t, BUGFIX) && !has(&t, REDESIGN) {
         Think::Low
-    } else if has(&t, FORMAT) {
+    } else if has(&t, FORMAT) && !systems {
         Think::Off
     } else if has(&t, VISUAL) || (has(&t, &["design*"]) && has(&t, &["ui"])) || has(&t, DERIVATION) {
         Think::High
+    } else if systems {
+        Think::Normal
     } else {
         Think::Low
     }
@@ -178,6 +187,37 @@ mod tests {
         for (want, task) in cases {
             assert_eq!(Think::Auto.resolve(task, &[], false).name(), want, "{}", task);
         }
+    }
+
+    #[test]
+    fn engineering_questions_think_more() {
+        let cases = [
+            ("normal", "Propose an architecture for the sync service"),
+            ("normal", "Review the CONCURRENCY model of the job queue"),
+            ("normal", "can these two locks deadlock?"),
+            ("normal", "is there a race condition in this cache"),
+            ("normal", "write a threat model for the relay"),
+            ("normal", "do a security audit of gate.py"),
+            ("normal", "refactoring the xml parser into modules"),
+            ("normal", "turn the login flow into a state machine"),
+            ("normal", "design a wire protocol for the scouts"),
+            ("normal", "explain memory safety in this unsafe block"),
+            ("normal", "what are the trade-offs of sqlite here"),
+            ("normal", "tradeoffs between polling and epoll"),
+            ("high", "prove that the protocol cannot deadlock"),
+            ("high", "redesign the page layout and refactor the css"),
+            ("low", "fix the race condition in the cache"),
+            ("low", "debug the deadlock"),
+            ("low", "write a unit test for the tokenizer"),
+            ("off", "extract the csv"),
+        ];
+        for (want, task) in cases {
+            assert_eq!(Think::Auto.resolve(task, &[], false).name(), want, "{}", task);
+        }
+        let long = [turn("fix the bug", &"x".repeat(KEEP_CHARS))];
+        assert_eq!(Think::Auto.resolve("review the architecture", &long, false).name(), "low", "a long chat keeps its level");
+        let h = [turn("review the architecture", "a")];
+        assert_eq!(Think::Auto.resolve("continue", &h, false).name(), "normal");
     }
 
     #[test]
