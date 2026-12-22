@@ -31,6 +31,12 @@ pub(super) fn tool(name: &str, args: &str, prompt_tokens: u64) -> Vec<(String, u
     v
 }
 
+/// One message with several calls.
+pub(super) fn tools(calls: &[(&str, &str)]) -> Vec<(String, u64)> {
+    let one = |(i, (name, args)): (usize, &(&str, &str))| (tc_sse(&format!("c{}", i), name, args).replace("\"index\":0", &format!("\"index\":{}", i)), 0);
+    calls.iter().enumerate().map(one).chain([("data: [DONE]\n\n".into(), 0)]).collect()
+}
+
 pub(super) fn call(name: &str, args: &str) -> engine::ToolCall {
     engine::ToolCall { id: "c".into(), name: name.into(), arguments: args.into() }
 }
@@ -120,22 +126,27 @@ pub(super) fn script(path: &std::path::Path, text: &str) {
 }
 
 /// Stands in for computer-use-linux and, with another argument, for a server from mcp.toml. get_app_state shows the
-/// file `screen`; `log` gets a line per start, call and end.
+/// file `screen`; the windows are 7 (org.files) and those in the file `windows` ({"8": "zen"}). `log` gets a line per
+/// start, call and end; both ways to press a button are "click" there.
 pub(super) const FAKE_GUI: &str = r##"#!/usr/bin/env python3
 import sys, json, os
 D = os.environ["KESTREL_TEST_DIR"]; GUI = sys.argv[1] == "mcp"
 def log(s): open(D + "/log", "a").write(s + "\n")
+def windows():
+    more = json.load(open(D + "/windows")) if os.path.exists(D + "/windows") else {}
+    return [{"window_id": int(i), "app_id": a, "title": "App"} for i, a in {"7": "org.files", **more}.items()]
 log("start " + sys.argv[1])
 for line in sys.stdin:
     m = json.loads(line); k = m["method"]; p = m.get("params", {})
     if "id" not in m: continue
     if k == "initialize": r = {"protocolVersion": p["protocolVersion"], "capabilities": {}}
-    elif k == "tools/list": r = {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in (["get_app_state", "click", "type_text"] if GUI else ["add"])]}
+    elif k == "tools/list": r = {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in (["list_windows", "get_app_state", "click", "type_text"] if GUI else ["add"])]}
     else:
-        n = p["name"]; log(n)
+        n = p["name"].replace("perform_action", "click"); log(n)
+        w = [w for w in windows() if w["window_id"] == p["arguments"].get("window_id")]
         tree = [{"index": 1, "role": "label", "name": open(D + "/screen").read()}, {"index": 2, "role": "button", "name": "Go", "actions": ["click"]}] if GUI else []
-        state = json.dumps({"snapshot_id": "s", "window_context": {"app_id": "org.files", "title": "App"}, "accessibility_tree": tree})
-        r = {"content": [{"type": "text", "text": state if n == "get_app_state" else n + " done"}]}
+        state = json.dumps({"snapshot_id": "s", "window_context": w[0] if w else None, "accessibility_tree": tree})
+        r = {"content": [{"type": "text", "text": state if n == "get_app_state" else json.dumps({"windows": windows()}) if n == "list_windows" else json.dumps({"ok": bool(w) or not GUI, "message": n + " done"})}]}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 log("end " + sys.argv[1])
 "##;

@@ -1,6 +1,7 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
+use super::consent::acts_on_window;
 use super::guard::{LoopGuard, REPEATED};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::{deep, Config, TurnEvent};
@@ -17,8 +18,22 @@ const EMPTY_MAX: u32 = 2;
 /// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
 const ANSWER_MAX: u64 = 18_432;
 
-/// Runs a tool call and returns the line for the UI and the result for Qwen.
-type Tools<'a> = dyn FnMut(&engine::ToolCall, &AtomicBool) -> (String, String) + 'a;
+/// Runs a tool call and returns the line for the UI and the result for Qwen. The flag: the next call acts on the same
+/// window, so this one need not look yet at what changed.
+type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
+
+const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
+
+/// Do these two calls, one right after the other, act on the same window?
+fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
+    // Qwen sometimes sends the number as text
+    let window = |c: &engine::ToolCall| {
+        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name))?;
+        let id = args.get("window_id")?;
+        id.as_u64().or_else(|| id.as_str()?.trim().parse().ok())
+    };
+    window(a).is_some_and(|w| window(b) == Some(w))
+}
 
 fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
     let budget = think.budget();
@@ -119,14 +134,38 @@ impl ChatTurn<'_> {
         Ok(Some(text))
     }
 
-    /// Run one call, unless it is a repetition or arrived incomplete, and add its result to the messages.
-    fn run_call(&mut self, c: &engine::ToolCall, tools: &mut Tools) {
+    /// Run the calls of one message. Each gets exactly one result, also those that are not run.
+    fn run_calls(&mut self, calls: &[engine::ToolCall], tools: &mut Tools) -> Result<(), String> {
+        let mut failed = false; // in this row of actions on one window
+        for (i, c) in calls.iter().enumerate() {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            let more = calls.get(i + 1).is_some_and(|next| in_a_row(c, next));
+            if failed {
+                // the later steps were meant for a window in which the earlier ones had worked
+                let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: not run, an earlier step failed ✗", sanitize::clean(&c.name))));
+                self.msgs.push(crate::web::tool_result_msg(c, ROW_ENDED));
+            } else {
+                failed = !self.run_call(c, more, tools);
+            }
+            failed &= more;
+        }
+        Ok(())
+    }
+
+    /// Run one call, unless it is a repetition or arrived incomplete, and add its result to the messages. Did it go well?
+    fn run_call(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> bool {
         let (label, result) = if self.guard.blocks(c) {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
-            let out = tools(c, self.cancel);
-            self.guard.note(c, &out.1);
+            let out = tools(c, more, self.cancel);
+            if more && !out.1.starts_with("Error") {
+                self.guard.note_step(c);
+            } else {
+                self.guard.note(c, &out.1);
+            }
             out
         } else {
             let why = "Error: your reply reached its length limit, so this call arrived incomplete and was not run. Send less at once: for a long file, write the first part, then add the rest in further calls.";
@@ -134,6 +173,7 @@ impl ChatTurn<'_> {
         };
         let _ = self.tx.send(TurnEvent::Activity(label));
         self.msgs.push(crate::web::tool_result_msg(c, &result));
+        !result.starts_with("Error")
     }
 }
 
@@ -205,12 +245,7 @@ pub(super) fn run_chat(
         }
         turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
         turn.counted = if used.get() > 0 { (used.get(), turn.msgs.len()) } else { (0, 0) };
-        for c in &calls {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("stopped".into());
-            }
-            turn.run_call(c, tools);
-        }
+        turn.run_calls(&calls, tools)?;
         if cancel.load(Ordering::SeqCst) {
             return Err("stopped".into());
         }
@@ -235,7 +270,7 @@ mod tests {
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, rx) = mpsc::channel();
         let mut seen = Vec::new();
-        let res = run_chat(&cfg, "rbi rate?", &[], &AtomicBool::new(false), &tx, &mut |c, _| {
+        let res = run_chat(&cfg, "rbi rate?", &[], &AtomicBool::new(false), &tx, &mut |c, _, _| {
             seen.push(c.name.clone());
             ("⌕ search \"rbi rate\"".into(), "1. RBI — https://rbi.org.in/".into())
         }, &|_| Vec::new(), &[]);
@@ -253,7 +288,7 @@ mod tests {
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, rx) = mpsc::channel();
         let mut ran = false;
-        run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+        run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             ran = true;
             ("".into(), "".into())
         }, &|_| Vec::new(), &[])
@@ -270,7 +305,7 @@ mod tests {
             let port = mock_server(replies.into_iter().map(|r| done(r, 0)).collect());
             let (tx, rx) = mpsc::channel();
             let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
-            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| ("".into(), "".into()), &bad, &[]);
+            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("".into(), "".into()), &bad, &[]);
             drop(tx);
             (res.unwrap().1, rx.into_iter().filter(|e| matches!(e, TurnEvent::Retract)).count())
         };
@@ -329,6 +364,41 @@ mod tests {
     }
 
     #[test]
+    fn calls_on_one_window_are_a_row() {
+        let run = |calls: &[(&str, &str)], bad: &str| {
+            let (port, log) = mock_server_log(vec![tools(calls), done("ok", 0)]);
+            let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+            let (tx, _rx) = mpsc::channel();
+            let mut ran = Vec::new();
+            run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |c, more, _| {
+                ran.push((c.name.clone(), more));
+                ("".into(), if c.arguments.contains(bad) { "Error: no".into() } else { "done".into() })
+            }, &|_| Vec::new(), &[])
+            .unwrap();
+            let sent = json::parse(&log.lock().unwrap()[1]).unwrap();
+            let results: Vec<(String, String)> = sent.get("messages").unwrap().as_arr().unwrap().iter().filter(|m| m.get_str("role") == Some("tool"))
+                .map(|m| (m.get_str("tool_call_id").unwrap().into(), m.get_str("content").unwrap().chars().take(14).collect()))
+                .collect();
+            assert!(results.iter().enumerate().all(|(i, r)| r.0 == format!("c{}", i)) && results.len() == calls.len(), "one result per call, in order: {:?}", results);
+            (ran.iter().map(|r| if r.1 { '+' } else { '.' }).collect::<String>(), results.into_iter().map(|r| r.1).collect::<Vec<_>>())
+        };
+        let a = r#"{"window_id":7,"target":"1"}"#;
+        let text = r#"{"window_id":" 7","text":"x"}"#;
+        let bad = r#"{"window_id":7,"target":"bad"}"#;
+        let other = r#"{"window_id":8,"target":"1"}"#;
+        let flags = |calls: &[(&str, &str)]| run(calls, "bad").0;
+        assert_eq!(flags(&[("click", a), ("type_text", text), ("scroll", a), ("press_key", a)]), "+++.");
+        assert_eq!(flags(&[("click", a), ("get_app_state", a), ("click", a), ("click", other), ("click", other), ("bash", "{}")]), "...+..");
+        assert_eq!(flags(&[("click", "{}"), ("click", "{}"), ("bash", a), ("bash", a)]), "....", "no window, no row");
+        // the rest of the row is not run; what comes after it is
+        let (ran, results) = run(&[("click", a), ("click", bad), ("click", a), ("press_key", a), ("list_windows", "{}"), ("click", a)], "bad");
+        assert_eq!(ran, "++..");
+        assert_eq!(results, ["done", "Error: no", "Error: not run", "Error: not run", "done", "done"]);
+        let (ran, results) = run(&[("click", bad), ("click", other), ("click", other)], "bad");
+        assert_eq!((ran.as_str(), results.join("|").as_str()), (".+.", "Error: no|done|done"), "another window is another row");
+    }
+
+    #[test]
     fn chat_step_cap() {
         let mut resps = Vec::new();
         for i in 0..=CHAT_MAX_STEPS {
@@ -338,7 +408,7 @@ mod tests {
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, _rx) = mpsc::channel();
         let mut n = 0;
-        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("a".into(), format!("r{}", n))
         }, &|_| Vec::new(), &[]);
@@ -366,7 +436,7 @@ mod tests {
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, rx) = mpsc::channel();
         let mut n = 0;
-        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("$ make x ✗".into(), format!("Error: no rule  in 0.{}s\n[exit code 2]", n))
         }, &|_| Vec::new(), &[]);

@@ -1,0 +1,210 @@
+//! The tools of `computer-use-linux` as Qwen gets them: few parameters, and elements by name instead of by number. An
+//! element is looked up in the last reading of the window if that is a few seconds old at most, else in a new one; the
+//! program itself refuses an action whose reading is no longer its newest. Afterwards Qwen is told what changed.
+//!
+//! - `definitions`: what Qwen is offered
+//! - `actions`: the changing tools
+//! - `reading`: what is in a window
+//! - `windows`: which windows there are
+
+mod actions;
+mod definitions;
+mod reading;
+#[cfg(test)]
+mod tests;
+mod windows;
+
+use super::screen::{listing, Item, View};
+use super::tools::{clip, obj, result_text};
+use super::Mcp;
+use crate::json::Val;
+pub(super) use definitions::definition;
+use definitions::takes;
+use reading::{keep_raw, Reading, SETTLE};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+
+/// Most bytes of screen text kept for the check for web text. A longer text is cut to exactly this and counts as web text.
+pub const RAW_CAP: usize = 512 * 1024;
+/// Made here from get_app_state; the program has no such tool.
+pub(super) const WAIT_FOR: &str = "wait_for";
+const WAIT_SECS: u64 = 5;
+const WAIT_MAX: u64 = 10;
+
+/// What is kept from the last calls.
+#[derive(Default)]
+pub(super) struct Desk {
+    windows: windows::Windows,
+    /// The last window that was read.
+    last: Option<Reading>,
+    /// Actions whose effect Qwen was not told yet.
+    batch: Option<Batch>,
+    /// All text the last call read from the screen, as it came; the window's program and title first.
+    raw: String,
+}
+
+impl Desk {
+    pub(super) fn new_call(&mut self) {
+        self.raw.clear();
+    }
+}
+
+struct Batch {
+    window: u64,
+    /// What was in the window before the first of them, if it had been read.
+    before: Option<Vec<Item>>,
+}
+
+/// Why a call failed.
+pub(super) enum Fault {
+    /// Found here: a wrong argument, no such element, text that did not come.
+    Mine(String),
+    /// Said by the program.
+    Program(String),
+    /// The user stopped, or there was no answer in time: do not ask the program anything more.
+    Silent(String),
+}
+
+impl Fault {
+    pub(super) fn text(self) -> String {
+        match self {
+            Fault::Mine(s) | Fault::Program(s) | Fault::Silent(s) => s,
+        }
+    }
+
+    fn map(self, f: impl FnOnce(String) -> String) -> Fault {
+        match self {
+            Fault::Mine(s) => Fault::Mine(f(s)),
+            Fault::Program(s) => Fault::Program(f(s)),
+            Fault::Silent(s) => Fault::Silent(f(s)),
+        }
+    }
+}
+
+impl From<String> for Fault {
+    fn from(s: String) -> Fault {
+        Fault::Mine(s)
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(s: &str) -> Fault {
+        Fault::Mine(s.into())
+    }
+}
+
+/// The arguments of a call. Models sometimes send a number or a yes as text, and null for "not given".
+struct Args<'a>(&'a BTreeMap<String, Val>);
+
+impl Args<'_> {
+    fn get(&self, k: &str) -> Option<&Val> {
+        self.0.get(k).filter(|v| !matches!(v, Val::Null))
+    }
+
+    fn word(&self, k: &str) -> Option<String> {
+        self.get(k).map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string))
+    }
+
+    fn number(&self, k: &str, min: u64) -> Result<Option<u64>, String> {
+        self.get(k).map(|v| whole(v).filter(|n| *n >= min).ok_or(format!("{} must be a whole number from {}; nothing was done", k, min))).transpose()
+    }
+
+    fn yes(&self, k: &str) -> Result<bool, String> {
+        match self.get(k) {
+            None => Ok(false),
+            Some(v) => v.as_bool().or_else(|| v.as_str()?.trim().to_lowercase().parse().ok()).ok_or(format!("{} must be true or false", k)),
+        }
+    }
+}
+
+impl Mcp {
+    /// All text that the last call read from the screen, also what was left out of its result.
+    pub fn screen_text(&self) -> &str {
+        &self.desk.raw
+    }
+
+    /// `more`: another action on the same window follows at once, so this one need not say what changed.
+    pub(super) fn desktop_call(&mut self, server: usize, tool: &str, args: &BTreeMap<String, Val>, more: bool, cancel: &AtomicBool) -> Result<String, String> {
+        if let Some(k) = args.keys().find(|k| !takes(tool, k)) {
+            // through the same way out: the steps before may have changed something
+            let e = Fault::Mine(format!("{} has no parameter {}; nothing was done", tool, clip(k, 40)));
+            return self.finish(server, args, Err(e), more, cancel);
+        }
+        let res = self.desktop_tool(server, tool, &Args(args), more, cancel);
+        self.finish(server, args, res, more, cancel)
+    }
+
+    /// Complete the result: what went before an error, the window's new id, and the text for the check for web text.
+    fn finish(&mut self, server: usize, args: &BTreeMap<String, Val>, res: Result<String, Fault>, more: bool, cancel: &AtomicBool) -> Result<String, String> {
+        let id = args.get("window_id").and_then(whole);
+        let out = res.map_err(|e| {
+            let silent = matches!(e, Fault::Silent(_));
+            let program = matches!(e, Fault::Program(_));
+            let mut msg = e.text();
+            let moved = id.filter(|_| program).and_then(|id| self.moved(server, id, cancel).ok().flatten());
+            if let Some(w) = self.desk.batch.as_ref().map(|b| b.window) {
+                let seen = if silent || moved.is_some() {
+                    "not known. Read the window with get_app_state before you go on.".to_string()
+                } else {
+                    self.seen_after(server, w, None, SETTLE, false, true, cancel)
+                };
+                msg += &format!("\nWhat changed so far: {}", seen);
+            }
+            if let Some(m) = moved {
+                msg += &format!("\n{}", m);
+            }
+            msg
+        });
+        if !more || out.is_err() {
+            self.desk.batch = None;
+        }
+        if let Some(name) = id.and_then(|id| self.desk.windows.name(id)) {
+            let rest = std::mem::take(&mut self.desk.raw);
+            self.desk.raw = name + "\n";
+            keep_raw(&mut self.desk.raw, &rest);
+        }
+        out
+    }
+
+    fn desktop_tool(&mut self, server: usize, tool: &str, args: &Args, more: bool, cancel: &AtomicBool) -> Result<String, Fault> {
+        if matches!(tool, "list_windows" | "focused_window") {
+            let res = self.request(server, tool, obj([]), cancel)?;
+            let raw = raw_text(&res);
+            keep_raw(&mut self.desk.raw, &raw);
+            self.desk.windows.learn_all(&raw);
+            let out = result_text(&res);
+            return if failed(&res) { Err(Fault::Mine(out)) } else { Ok(out) };
+        }
+        let id = args.get("window_id").and_then(whole).ok_or("window_id is missing: take it from list_windows")?;
+        match tool {
+            "get_app_state" => {
+                let find = args.word("find").unwrap_or_default();
+                let offset = args.number("offset", 0)?.unwrap_or(0).min(u32::MAX as u64) as usize;
+                let view = View { find: &find, interactive_only: args.yes("interactive_only")?, offset };
+                let now = self.read_window(server, id, cancel)?;
+                let out = listing(&now.items, &view);
+                self.desk.last = Some(now);
+                Ok(out)
+            }
+            WAIT_FOR => {
+                let want = args.word("text").filter(|t| !t.trim().is_empty()).ok_or("text is missing: what to wait for")?;
+                let secs = args.number("timeout_secs", 1)?.unwrap_or(WAIT_SECS).min(WAIT_MAX);
+                self.wait_for(server, id, &want, secs, cancel)
+            }
+            _ => self.act(server, tool, id, args, more, cancel),
+        }
+    }
+}
+
+fn whole(v: &Val) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+fn failed(res: &Val) -> bool {
+    res.get("isError").and_then(Val::as_bool) == Some(true)
+}
+
+fn raw_text(res: &Val) -> String {
+    let parts = res.get("content").and_then(Val::as_arr).unwrap_or(&[]);
+    parts.iter().filter_map(|c| c.get_str("text")).collect::<Vec<_>>().join("\n")
+}

@@ -104,6 +104,7 @@ You need none of these for daily use. An empty default means "not set".
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
+| `KESTREL_GUI_INDICATOR` | `1` | `0` turns off the mark on the screen while Qwen uses a window |
 | `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` only |
 | `XDG_DATA_HOME` | `~/.local/share` | kestrel keeps its data in `kestrel/` below it |
 | `NO_COLOR` | | Any value turns colours off |

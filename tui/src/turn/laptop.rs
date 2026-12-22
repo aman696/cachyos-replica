@@ -1,7 +1,7 @@
 //! A turn in laptop mode: runs the tools Qwen calls (laptop, web, memory, computer use) and saves the chat.
 
 use super::chat::run_chat;
-use super::consent::{confirmed, describe_action, has_link, may_be_web, ACTS, GUI_ACTS, RUNS_DOWNLOAD, WEB_SEEN};
+use super::consent::{confirmed, describe_action, has_link, is_web_app, may_be_web, acts_on_window, Seen, ACTS, RUNS_DOWNLOAD, WEB_SEEN};
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::{deep, lock, Config, TurnEvent};
@@ -17,6 +17,13 @@ const DECLINED: &str = "Error: the user declined this action, so it was not done
 fn command_of(c: &engine::ToolCall) -> Option<String> {
     let args = json::parse(&c.arguments).ok().filter(|_| matches!(c.name.as_str(), "bash" | "open_result"))?;
     args.get_str("command").map(str::to_string)
+}
+
+/// Does the window still belong to the same program?
+fn still_there(m: &mut mcp::Mcp, c: &engine::ToolCall, cancel: &AtomicBool) -> bool {
+    let before = m.app_of(&c.arguments).map(str::to_string);
+    m.refresh_windows(cancel);
+    m.app_of(&c.arguments) == before.as_deref()
 }
 
 pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(RouteDecision, String), String> {
@@ -36,7 +43,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
-    let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, cancel| {
+    let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
                 let out = m.run(c, from_web && !asked);
@@ -60,13 +67,17 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 Err(why) => ("☰ plan ✗".into(), why),
             },
             (_, Some(m)) if m.is_tool(&c.name) => {
-                let verdict = match (from_web || chat_web) && mcp::is_mutating(&c.name) {
-                    false => Verdict::Go,
-                    true if GUI_ACTS.contains(&c.name.as_str()) => {
-                        m.refresh_windows(cancel);
-                        plan.check(c, m.app_of(&c.arguments))
-                    }
-                    true => Verdict::Ask(ACTS),
+                let verdict = if acts_on_window(&c.name) {
+                    m.refresh_windows(cancel);
+                    let app = m.app_of(&c.arguments);
+                    // decided before the action: the first click into a browser needs the yes, too
+                    from_web |= app.is_some_and(is_web_app);
+                    // a window that nobody knows is treated the same, but it does not mark the chat: nothing was read from it
+                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, m.meaning_of(&c.arguments)) } else { Verdict::Go }
+                } else if (from_web || chat_web) && mcp::is_mutating(&c.name) {
+                    Verdict::Ask(ACTS)
+                } else {
+                    Verdict::Go
                 };
                 let name = sanitize::clean(&c.name);
                 match verdict {
@@ -74,10 +85,15 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     Verdict::Ask(why) if !confirmed(tx, describe_action(why, c, m.window_of(&c.arguments).as_deref()), cancel) => {
                         (format!("⚙ {}: declined ✗", name), DECLINED.into())
                     }
+                    // while the question was open, the window can have closed and its id gone to another program
+                    Verdict::Ask(_) if acts_on_window(&c.name) && !still_there(m, c, cancel) => {
+                        (format!("⚙ {}: not done, the window changed ✗", name), "Error: not done, because this window closed while the user was asked. Call list_windows.".into())
+                    }
                     _ => {
-                        let out = m.run(c, cancel);
-                        // also what the short result leaves out
-                        from_web |= may_be_web(&c.name, &out.1) || may_be_web(&c.name, m.screen_text());
+                        let out = m.run_step(c, more, cancel);
+                        let window = m.window_of(&c.arguments);
+                        let seen = Seen { tool: &c.name, result: &out.1, screen: m.screen_text(), app: m.app_of(&c.arguments), window: window.as_deref() };
+                        from_web = from_web || may_be_web(&seen);
                         out
                     }
                 }
@@ -111,7 +127,7 @@ mod tests {
     use super::super::testutil::*;
     use super::super::execute_turn;
     use super::*;
-    use crate::engine::testutil::{mock_server, sse_delta};
+    use crate::engine::testutil::{mock_server, mock_server_log, sse_delta};
     use std::fs;
     use std::sync::mpsc;
 
@@ -213,5 +229,66 @@ mod tests {
         let cfg = mem_cfg("web2", mock_server(script()));
         events(&cfg, "read that page and remember the main point", &[]);
         assert!(cfg.memory.as_ref().unwrap().list().contains("evil"), "the user asked for it");
+    }
+
+    /// Runs in `isolated`: the calls of one turn in a new chat; returns the questions, all requests and the clicks so far.
+    fn desktop_turn(d: &std::path::Path, replies: Vec<Vec<(String, u64)>>, answer: bool) -> (Vec<String>, String, usize) {
+        let (port, reqs) = mock_server_log(replies.into_iter().chain([done("a", 0)]).collect());
+        let (_, asked) = talk(&gui_cfg(port), "one", &[], Some(answer));
+        let reqs = reqs.lock().unwrap().last().cloned().unwrap_or_default();
+        (asked, reqs, fs::read_to_string(d.join("log")).unwrap().matches("click\n").count())
+    }
+
+    const PLAN: &str = r#"{"steps":["Press Go"],"apps":["files","zen","discord","thunderbird"]}"#;
+
+    #[test]
+    fn an_open_browser_is_no_reason_to_ask_but_using_it_is() {
+        let Some(d) = isolated("laptop", "an_open_browser_is_no_reason_to_ask_but_using_it_is") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "2 files").unwrap();
+        fs::write(d.join("windows"), r#"{"8":"zen","9":"com.discordapp.Discord","10":"org.mozilla.Thunderbird"}"#).unwrap();
+        let go = |w: &str| tool("click", &format!(r#"{{"window_id":{},"target":"Go"}}"#, w), 0);
+        let look = |w: &str| tool("get_app_state", &format!(r#"{{"window_id":{}}}"#, w), 0);
+        let list = || tool("list_windows", "{}", 0);
+        let (asked, _, n) = desktop_turn(&d, vec![list(), look("7"), go("7"), list(), go("\"7\"")], false);
+        assert!(asked.is_empty() && n == 2, "{:?} {}", asked, n);
+        for w in ["8", "9", "10"] {
+            // read: the next action needs the plan, also in the local window
+            let (asked, reqs, n) = desktop_turn(&d, vec![look(w), go("7"), tool("plan", PLAN, 0)], false);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+            // not read, only aimed at: this very action needs it
+            let (asked, reqs, n) = desktop_turn(&d, vec![go(w), tool("plan", PLAN, 0), go(w)], false);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+        }
+        // a wrong id: not run and explained, and the chat stays free
+        let (asked, reqs, n) = desktop_turn(&d, vec![go("99"), go("7")], false);
+        assert!(asked.is_empty() && n == 3 && reqs.contains("there is no such window"), "{:?}", asked);
+        let (asked, _, n) = desktop_turn(&d, vec![go("99"), go("99"), go("99")], false);
+        assert!(asked.len() == 1 && n == 3, "never without a question: {:?}", asked);
+        // no to a plan is a no, web text or not
+        let (asked, _, n) = desktop_turn(&d, vec![tool("plan", PLAN, 0), go("7")], false);
+        assert!(asked.len() == 1 && n == 3, "{:?}", asked);
+        // with a yes it works in the browser
+        let (asked, _, n) = desktop_turn(&d, vec![tool("plan", PLAN, 0), go("8"), go("8")], true);
+        assert!(asked.len() == 1 && n == 5, "{:?}", asked);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn a_refused_step_ends_its_row() {
+        let Some(d) = isolated("laptop", "a_refused_step_ends_its_row") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "2 files").unwrap();
+        fs::write(d.join("windows"), r#"{"8":"zen"}"#).unwrap();
+        let (go, no) = (("click", r#"{"window_id":7,"target":"Go"}"#), ("click", r#"{"window_id":7,"target":"Nope"}"#));
+        let (asked, reqs, n) = desktop_turn(&d, vec![tools(&[go, go, go])], false);
+        assert!(asked.is_empty() && n == 3 && !reqs.contains("not run"), "{} {}", n, reqs);
+        let (_, reqs, n) = desktop_turn(&d, vec![tools(&[go, no, go, go])], false);
+        assert!(n == 4 && reqs.matches("not run, because an earlier action").count() == 2, "{} {}", n, reqs);
+        // the user says no to one step
+        let zen = ("click", r#"{"window_id":8,"target":"Go"}"#);
+        let (asked, reqs, n) = desktop_turn(&d, vec![tools(&[zen, zen]), tool("click", zen.1, 0), tools(&[zen, zen])], false);
+        assert!(asked.len() == 1 && n == 4 && reqs.contains("the user declined this action") && reqs.matches("not run, because an earlier action").count() == 2, "{:?} {}", asked, reqs);
+        crate::turn::stop_mcp();
     }
 }

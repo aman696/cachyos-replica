@@ -20,7 +20,10 @@ impl Mcp {
         let mut problems = Vec::new();
         let own = own_tools();
         let mut full = 0;
-        for t in list {
+        // kestrel's own wait_for reads the window again and again, so it needs only that
+        let wait = list.iter().any(|t| t.get_str("name") == Some("get_app_state")).then(|| obj([("name", text(desktop::WAIT_FOR))]));
+        let theirs = list.iter().filter(|t| !spec.preset || t.get_str("name") != Some(desktop::WAIT_FOR));
+        for t in theirs.chain(wait.as_ref().filter(|_| spec.preset)) {
             let Some(remote) = t.get_str("name").filter(|n| !n.is_empty()) else { continue };
             if spec.tools.as_ref().is_some_and(|l| !l.iter().any(|n| n == remote)) {
                 continue;
@@ -59,7 +62,7 @@ impl Mcp {
             problems.push(format!("{} tools left out: too many tools in total. Choose some with tools = [...]", full));
         }
         let has = |n: &&String| list.iter().any(|t| t.get_str("name") == Some(n.as_str()));
-        let missing: Vec<&str> = spec.tools.iter().flatten().filter(|n| !has(n)).map(String::as_str).collect();
+        let missing: Vec<&str> = spec.tools.iter().flatten().filter(|n| !has(n) && !(spec.preset && *n == desktop::WAIT_FOR)).map(String::as_str).collect();
         if !missing.is_empty() {
             problems.push(format!("it has no tool {}", missing.join(", ")));
         }

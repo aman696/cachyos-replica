@@ -49,22 +49,62 @@ pub(super) fn hash(s: &str) -> u64 {
     h.finish()
 }
 
-/// The acting tools of the built-in server; every other changing tool is from mcp.toml. (One that is missing here only
-/// leads to more questions.)
-pub(super) const GUI_ACTS: [&str; 6] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key"];
+/// Does this tool of the built-in server act on a window? (Every other changing tool is from mcp.toml.)
+pub(super) fn acts_on_window(tool: &str) -> bool {
+    mcp::PRESET_ACTS.contains(&tool)
+}
 
-/// May this result hold text from strangers? Always with servers from mcp.toml; else if the screen shows a link, a web or
-/// mail address, or a program that shows such text (browsers often leave out the "https://").
-pub(super) fn may_be_web(tool: &str, result: &str) -> bool {
-    (mcp::is_mutating(tool) && !GUI_ACTS.contains(&tool)) || has_link(result) || shows_strangers_text(result)
+/// What a tool call showed Qwen.
+pub(super) struct Seen<'a> {
+    pub(super) tool: &'a str,
+    pub(super) result: &'a str,
+    /// All text the call read from the screen, also what the short result leaves out.
+    pub(super) screen: &'a str,
+    /// The program whose window it was about, and that window with its title; None: not known.
+    pub(super) app: Option<&'a str>,
+    pub(super) window: Option<&'a str>,
+}
+
+/// May this hold text from strangers? Always with servers from mcp.toml. A window counts if its program is a browser, mail
+/// or chat program or not known, or if it shows a link, a web or mail address or the name of such a program (browsers often
+/// leave out the "https://"). The list of windows does not count: a browser that is only open says nothing about the task.
+pub(super) fn may_be_web(s: &Seen) -> bool {
+    if matches!(s.tool, "list_windows" | "focused_window") {
+        return false;
+    }
+    let read = !s.result.starts_with("Error");
+    (mcp::is_mutating(s.tool) && !acts_on_window(s.tool))
+        || s.app.map_or(read, is_web_app)
+        || s.screen.len() >= mcp::RAW_CAP // cut, and nobody looked at the rest
+        || [s.result, s.screen, s.window.unwrap_or("")].iter().any(|t| has_link(t) || shows_strangers_text(t))
+}
+
+/// Names of programs that show text from strangers, as a whole word.
+const APPS: [&str; 28] = [
+    "firefox", "zen", "chrome", "chromium", "brave", "librewolf", "vivaldi", "opera", "edge", "epiphany", "falkon", "qutebrowser", "browser",
+    "thunderbird", "evolution", "geary", "kmail", "mail", "inbox", "discord", "telegram", "slack", "signal", "element", "whatsapp", "teams",
+    "matrix", "reddit",
+];
+
+/// Is this the id of a browser, mail or chat program? An empty id counts too: nobody knows whose window that is.
+pub(super) fn is_web_app(id: &str) -> bool {
+    // also inside a longer word: firefoxdeveloperedition, kmail2, TelegramDesktop, mailspring
+    const PARTS: [&str; 21] = [
+        "firefox", "chrom", "brave", "librewolf", "vivaldi", "epiphany", "browser", "mail", "thunderbird", "evolution", "discord", "telegram", "slack", "whatsapp",
+        "waterfox", "zapzap", "ferdi", "outlook", "messenger", "skype", "betterbird",
+    ];
+    // short or common words, in an app id only
+    const MORE: [&str; 44] = [
+        "geary", "floorp", "thorium", "konqueror", "midori", "palemoon", "icecat", "seamonkey", "navigator", "netsurf", "dillo", "nyxt", "luakit", "ladybird", "helium",
+        "kontact", "vesktop", "webcord", "legcord", "riot", "fractal", "nheko", "neochat", "fluffychat", "dino", "gajim", "pidgin", "hexchat", "konversation",
+        "polari", "akregator", "liferea", "newsflash", "zulip", "mattermost", "tutanota", "beeper", "caprine", "viber", "wechat", "cinny", "rambox", "wavebox", "steam",
+    ];
+    let low = id.to_lowercase();
+    let mut words = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    words.peek().is_none() || words.any(|w| APPS.contains(&w) || MORE.contains(&w) || PARTS.iter().any(|p| w.contains(p)))
 }
 
 fn shows_strangers_text(screen: &str) -> bool {
-    const APPS: [&str; 28] = [
-        "firefox", "zen", "chrome", "chromium", "brave", "librewolf", "vivaldi", "opera", "edge", "epiphany", "falkon", "qutebrowser", "browser",
-        "thunderbird", "evolution", "geary", "kmail", "mail", "inbox", "discord", "telegram", "slack", "signal", "element", "whatsapp", "teams",
-        "matrix", "reddit",
-    ];
     const ENDS: [&str; 22] = [
         "com", "org", "net", "edu", "gov", "io", "dev", "app", "ai", "co", "me", "info", "in", "uk", "de", "eu", "us", "xyz", "site", "online", "blog", "page",
     ];
@@ -135,15 +175,51 @@ mod tests {
     use crate::sanitize;
     use std::fs;
 
+    /// Something from the window of a local program.
+    fn seen<'a>(tool: &'a str, result: &'a str) -> Seen<'a> {
+        Seen { tool, result, screen: "", app: Some("org.files"), window: Some("org.files \"App\"") }
+    }
+
     #[test]
     fn text_of_strangers_on_the_screen() {
         for s in ["Mozilla Firefox - page - text: click 4", "address evil.org/page", "Thunderbird: Inbox", "mail from a@b.example.com", "see https://x.y"] {
-            assert!(may_be_web("get_app_state", s), "{}", s);
+            assert!(may_be_web(&seen("get_app_state", s)), "{}", s);
         }
         for s in ["Kate: main.rs, notes.txt", "Settings > Display 1.5", "Dolphin: Documents"] {
-            assert!(!may_be_web("get_app_state", s), "{}", s);
+            assert!(!may_be_web(&seen("get_app_state", s)), "{}", s);
         }
-        assert!(may_be_web("other_tool", "ok") && !may_be_web("click", "ok"));
+        assert!(may_be_web(&seen("other_tool", "ok")) && !may_be_web(&seen("click", "ok")) && !may_be_web(&seen("scroll", "ok")));
+    }
+
+    #[test]
+    fn only_a_window_that_was_read_counts() {
+        let list = r#"{"windows":[{"app_id":"zen","title":"evil.org https://evil.org"}]}"#;
+        for t in ["list_windows", "focused_window"] {
+            assert!(!may_be_web(&Seen { screen: list, app: None, ..seen(t, list) }), "{}", t);
+        }
+        for t in ["get_app_state", "wait_for", "click"] {
+            assert!(may_be_web(&Seen { app: Some("org.mozilla.firefox"), ..seen(t, "button \"Go\"") }), "{}", t);
+            assert!(may_be_web(&Seen { app: None, ..seen(t, "button \"Go\"") }), "{}: nobody knows whose window it is", t);
+            assert!(!may_be_web(&Seen { app: None, ..seen(t, "Error: no such window") }), "{}: nothing was read", t);
+            assert!(may_be_web(&Seen { screen: "see https://a.org", ..seen(t, "ok") }), "{}: not in the short result", t);
+            assert!(may_be_web(&Seen { window: Some("org.kde.kate \"https://a.org - Kate\""), ..seen(t, "ok") }), "{}: the title", t);
+            assert!(may_be_web(&Seen { screen: &"x".repeat(mcp::RAW_CAP), ..seen(t, "ok") }), "{}: cut", t);
+            assert!(!may_be_web(&Seen { screen: &"x".repeat(mcp::RAW_CAP - 1), ..seen(t, "ok") }), "{}", t);
+        }
+    }
+
+    #[test]
+    fn programs_with_text_of_strangers() {
+        for id in [
+            "org.mozilla.firefox", "firefoxdeveloperedition", "zen", "zen-beta", "app.zen_browser.zen", "google-chrome", "chrome-abc-Default", "Brave-browser", "microsoft-edge",
+            "org.gnome.Epiphany", "org.mozilla.Thunderbird", "org.gnome.Evolution", "org.kde.kmail2", "com.discordapp.Discord", "org.telegram.desktop", "TelegramDesktop",
+            "Slack", "signal-desktop", "im.riot.Riot", "teams-for-linux", "", " ",
+        ] {
+            assert!(is_web_app(id), "{}", id);
+        }
+        for id in ["org.gnome.Calculator", "org.gnome.TextEditor", "org.kde.kate", "foot", "org.kde.dolphin", "libreoffice-calc", "zenity", "code"] {
+            assert!(!is_web_app(id), "{}", id);
+        }
     }
 
     #[test]
@@ -152,6 +228,10 @@ mod tests {
         assert!(q.ends_with("type_text\n  text: \"a\\nb \\u{9d}hidden\\u{202e}x\\u{200b}\"\n  window: 7"), "{}", q);
         assert_eq!(sanitize::clean(&q), q, "nothing is lost when it is drawn");
         let long = describe_action(ACTS, &call("type_text", &format!(r#"{{"a":"{}","z":"end"}}"#, "x".repeat(5000))), None);
+        // the longest known arguments cannot push the key out of sight
+        let x = "x".repeat(5000);
+        let args = format!(r#"{{"nth":"{x}","press_after":"Return","target":"{x}","text":"{x}","window_id":7}}"#);
+        assert!(describe_action(ACTS, &call("type_text", &args), None).contains("\n  press_after: \"Return\""));
         assert!(long.contains("4602 more characters not shown") && long.contains("z: \"end\"") && long.len() < 1000, "{}", long);
     }
 

@@ -1,8 +1,8 @@
 //! Notices when Qwen repeats itself: the same call with the same result, again and again.
 
-use super::consent::{hash, GUI_ACTS};
+use super::consent::{acts_on_window, hash};
 use crate::{engine, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The same call with the same result this often in one turn: the next one is not run.
 const SAME_MAX: u32 = 3;
@@ -18,6 +18,8 @@ pub(super) struct LoopGuard {
     seen: HashMap<(String, String), (u64, u32)>,
     /// Hash of the last good result of a command, times included; 0 if only the times changed.
     timed: HashMap<(String, String), u64>,
+    /// Calls inside the row of actions that runs now, see `note_step`.
+    row: HashSet<(String, String)>,
 }
 
 impl LoopGuard {
@@ -26,18 +28,36 @@ impl LoopGuard {
         (c.name.clone(), json::parse(&c.arguments).map_or_else(|_| c.arguments.trim().to_string(), |v| v.to_json()))
     }
 
+    /// A call inside a row is counted apart: its short result differs from the one the same call gives at the end.
+    fn step_key(c: &engine::ToolCall) -> (String, String) {
+        let (name, args) = Self::key(c);
+        (name + " (in a row)", args)
+    }
+
     pub(super) fn blocks(&self, c: &engine::ToolCall) -> bool {
-        self.seen.get(&Self::key(c)).is_some_and(|s| s.1 >= self.limit(c))
+        [Self::key(c), Self::step_key(c)].iter().any(|k| self.seen.get(k).is_some_and(|s| s.1 >= self.limit(c)))
+    }
+
+    /// An action went well and more of the same message follow in this window. Its result does not say yet what changed,
+    /// so it proves nothing: pressing 1 twice is no repetition. It counts once per row, and only until a result shows
+    /// something new; a row that comes again and again without any effect is still stopped.
+    pub(super) fn note_step(&mut self, c: &engine::ToolCall) {
+        let key = Self::step_key(c);
+        if self.row.insert(key.clone()) {
+            self.seen.entry(key).or_insert((0, 0)).1 += 1;
+        }
     }
 
     pub(super) fn limit(&self, c: &engine::ToolCall) -> u32 {
-        let waits = c.name == "bash" && c.arguments.contains("sleep");
-        if waits || GUI_ACTS.contains(&c.name.as_str()) || self.timed.get(&Self::key(c)) == Some(&0) { SAME_MAX_LOOSE } else { SAME_MAX }
+        let waits = c.name == "wait_for" || (c.name == "bash" && c.arguments.contains("sleep"));
+        if waits || acts_on_window(&c.name) || self.timed.get(&Self::key(c)) == Some(&0) { SAME_MAX_LOOSE } else { SAME_MAX }
     }
 
     pub(super) fn note(&mut self, c: &engine::ToolCall, result: &str) {
+        self.row.clear();
         let key = Self::key(c);
-        let h = hash(&steady(result, c.name == "bash"));
+        // (wait_for may say how long it took)
+        let h = hash(&steady(result, matches!(c.name.as_str(), "bash" | "wait_for")));
         // 0: two good results of a command differed only in their times
         let raw = hash(result).max(1);
         if c.name == "bash" && !result.starts_with("Error") {
@@ -53,7 +73,8 @@ impl LoopGuard {
         }
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall");
+        // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall") || (c.name == "wait_for" && !self.seen.contains_key(&key));
         if !looks && (c.name == "bash" || !result.starts_with("Error")) {
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
@@ -155,6 +176,63 @@ mod tests {
             g.note(&look, "page 5");
         }
         assert!(g.blocks(&click) || g.blocks(&look), "nothing moves any more");
+    }
+
+    #[test]
+    fn waiting_for_a_window_ends() {
+        let wait = call("wait_for", r#"{"window_id":7,"text":"Done"}"#);
+        let click = call("click", r#"{"window_id":7,"target":"Go"}"#);
+        let mut g = LoopGuard::default();
+        for i in 0..SAME_MAX_LOOSE {
+            assert!(!g.blocks(&wait), "{}", i);
+            g.note(&wait, &format!("Not there after {}.{} s", 10, i));
+        }
+        assert!(g.blocks(&wait), "the time in the text is nothing new");
+        // another text to wait for does not make a useless click useful
+        let mut g = LoopGuard::default();
+        for i in 0..SAME_MAX_LOOSE {
+            g.note(&click, "Nothing visible changed");
+            g.note(&call("wait_for", &format!(r#"{{"text":"{}"}}"#, i)), "Not there");
+        }
+        assert!(g.blocks(&click));
+        // but what it finds the second time shows that something moves
+        g.note(&wait, "Not there");
+        g.note(&wait, "text \"Done\"");
+        assert!(!g.blocks(&click));
+    }
+
+    #[test]
+    fn steps_in_a_row_are_no_repetition_but_rows_are() {
+        let one = call("click", r#"{"window_id":7,"target":"1"}"#);
+        let mut g = LoopGuard::default();
+        // 1111... with a visible end each time
+        for i in 0..30 {
+            for _ in 0..15 {
+                assert!(!g.blocks(&one), "row {}", i);
+                g.note_step(&one);
+            }
+            g.note(&one, &format!("click: done. text box: {}", i));
+        }
+        // the same row without any effect
+        let mut rows = 0;
+        while !g.blocks(&one) {
+            g.note_step(&one);
+            g.note_step(&one);
+            g.note(&one, "click: done. Nothing visible changed");
+            rows += 1;
+            assert!(rows < 20, "never stopped");
+        }
+        assert!(rows >= SAME_MAX_LOOSE as usize - 1, "{}", rows);
+        // two actions that swap places
+        let two = call("click", r#"{"window_id":7,"target":"2"}"#);
+        let mut g = LoopGuard::default();
+        for _ in 0..SAME_MAX_LOOSE + 1 {
+            for (a, b) in [(&one, &two), (&two, &one)] {
+                g.note_step(a);
+                g.note(b, "Nothing visible changed");
+            }
+        }
+        assert!(g.blocks(&one) && g.blocks(&two));
     }
 
     #[test]

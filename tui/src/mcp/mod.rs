@@ -19,17 +19,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
+use desktop::Fault;
+pub use desktop::RAW_CAP;
 use tools::{clip, obj, result_text, text};
 
 const PRESET: &str = "computer-use-linux";
 /// From the README of github.com/agent-sh/computer-use-linux; not tried here with the real program.
 const PRESET_ARGS: [&str; 1] = ["mcp"];
-const PRESET_READS: [&str; 3] = ["list_windows", "focused_window", "get_app_state"];
-const PRESET_ACTS: [&str; 6] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key"];
+pub const PRESET_READS: [&str; 4] = ["list_windows", "focused_window", "get_app_state", "wait_for"];
+pub const PRESET_ACTS: [&str; 7] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"];
+const INDICATOR: &str = "KESTREL_GUI_INDICATOR";
 /// Screenshots are not offered to the model, and always off.
 const SHOT_ON: &str = "include_screenshot";
 
-/// May this tool change something? Only the preset's three reading tools may not; configured servers cannot take their
+/// May this tool change something? Only the preset's reading tools may not; configured servers cannot take their
 /// names (see `add_tools`).
 pub fn is_mutating(tool_name: &str) -> bool {
     !PRESET_READS.contains(&tool_name)
@@ -115,44 +118,46 @@ impl Mcp {
         self.tools.iter().any(|t| t.name == name)
     }
 
-    /// Run one tool call: returns (activity line for the UI, result text for the model).
-    pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
+    /// Run one tool call: returns (activity line for the UI, result text for the model). `more`: the next call of the same
+    /// message acts on the same window, so the result need not say yet what changed; the last one, or one that fails,
+    /// reports for all.
+    pub fn run_step(&mut self, call: &ToolCall, more: bool, cancel: &AtomicBool) -> (String, String) {
         let args = clip(&call.arguments, 80);
         let label = format!("⚙ {} {}", clip(&call.name, 64), if args == "{}" { "" } else { &args }).trim_end().to_string();
-        match self.call(call, cancel) {
+        match self.call(call, more, cancel) {
             Ok(out) => (label, out),
             Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
         }
     }
 
-    fn call(&mut self, call: &ToolCall, cancel: &AtomicBool) -> Result<String, String> {
+    fn call(&mut self, call: &ToolCall, more: bool, cancel: &AtomicBool) -> Result<String, String> {
         let tool = self.tools.iter().find(|t| t.name == call.name).ok_or("unknown tool")?;
         let (server, remote) = (tool.server, tool.remote.clone());
-        self.desk.raw.clear();
+        self.desk.new_call();
         let given = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
         let Ok(Val::Obj(args)) = json::parse(given) else {
             return Err("the arguments must be one JSON object".into());
         };
         if self.servers[server].preset {
-            return self.desktop_call(server, &remote, &args, cancel);
+            return self.desktop_call(server, &remote, &args, more, cancel);
         }
-        let res = self.request(server, &remote, Val::Obj(args), cancel)?;
+        let res = self.request(server, &remote, Val::Obj(args), cancel).map_err(Fault::text)?;
         let out = result_text(&res);
         if res.get("isError").and_then(Val::as_bool) == Some(true) { Err(out) } else { Ok(out) }
     }
 
     /// One call to a server, with its own name for the tool.
-    fn request(&mut self, server: usize, remote: &str, args: Val, cancel: &AtomicBool) -> Result<Val, String> {
+    fn request(&mut self, server: usize, remote: &str, args: Val, cancel: &AtomicBool) -> Result<Val, Fault> {
         let server = &mut self.servers[server];
         let acts = !server.preset || is_mutating(remote);
         let params = obj([("name", text(remote)), ("arguments", args)]);
         server.request("tools/call", params, Instant::now() + self.limits.call, cancel).map_err(|e| match e {
             // the server may have done it all the same
-            Fail::Stopped if acts => "stopped by user; the action may still have happened".to_string(),
-            Fail::Timeout if acts => format!("no answer within {} s; the action may still have happened", self.limits.call.as_secs()),
-            Fail::Stopped => "stopped by user".into(),
-            Fail::Timeout => format!("no answer within {} s", self.limits.call.as_secs()),
-            Fail::Other(e) => e,
+            Fail::Stopped if acts => Fault::Silent("stopped by user; the action may still have happened".into()),
+            Fail::Timeout if acts => Fault::Silent(format!("no answer within {} s; the action may still have happened", self.limits.call.as_secs())),
+            Fail::Stopped => Fault::Silent("stopped by user".into()),
+            Fail::Timeout => Fault::Silent(format!("no answer within {} s", self.limits.call.as_secs())),
+            Fail::Other(e) => Fault::Program(e),
         })
     }
 }
@@ -171,7 +176,13 @@ pub fn gui_installed() -> bool {
 
 fn preset(command: String) -> Spec {
     let tools = PRESET_READS.iter().chain(&PRESET_ACTS).map(|t| t.to_string()).collect();
-    Spec { name: PRESET.into(), command, args: PRESET_ARGS.map(String::from).to_vec(), env: Vec::new(), tools: Some(tools), preset: true }
+    Spec { name: PRESET.into(), command, args: PRESET_ARGS.map(String::from).to_vec(), env: indicator(std::env::var(INDICATOR).ok().as_deref()), tools: Some(tools), preset: true }
+}
+
+/// The program marks each action on the screen, which takes time. KESTREL_GUI_INDICATOR=0 turns that off, only for it.
+fn indicator(wish: Option<&str>) -> Vec<(String, String)> {
+    let off = wish.is_some_and(|w| w.trim() == "0");
+    off.then(|| ("COMPUTER_USE_LINUX_INDICATOR".to_string(), "0".to_string())).into_iter().collect()
 }
 
 /// Only absolute folders of PATH count: never a program from the working directory.
@@ -224,8 +235,9 @@ mod tests {
     fn preset_offers_only_its_tools() {
         let s = Spec { command: "python3".into(), args: spec("preset").args, ..preset(String::new()) };
         let (mut m, p) = start(vec![s], Duration::from_secs(20));
-        assert_eq!(names(&m), ["list_windows", "click", "type_text", "get_app_state"]);
-        assert!(p.len() == 1 && p[0].contains("no tool focused_window"), "{:?}", p);
+        // wait_for is made here from get_app_state, and the server is not blamed for not having it
+        assert_eq!(names(&m), ["list_windows", "click", "type_text", "get_app_state", "wait_for"]);
+        assert!(p.len() == 1 && p[0].contains("no tool focused_window") && !p[0].contains("wait_for"), "{:?}", p);
         assert!(!m.tool_defs()[3].to_json().contains("screenshot"));
         for t in ["screenshot", "run_shell", "bash"] {
             assert!(!m.is_tool(t) && call(&mut m, t, "{}").1.contains("unknown tool"));
@@ -247,12 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn only_three_tools_are_harmless() {
+    fn only_the_reading_tools_are_harmless() {
         assert!(PRESET_READS.iter().all(|t| !is_mutating(t)));
         assert!(PRESET_ACTS.iter().all(|t| is_mutating(t)));
         for t in ["", "x", "fake_list_windows", "List_windows", "get_app_state2"] {
             assert!(is_mutating(t), "{}", t);
         }
+    }
+
+    #[test]
+    fn the_indicator_can_be_turned_off() {
+        assert_eq!(indicator(Some("0")), [("COMPUTER_USE_LINUX_INDICATOR".to_string(), "0".to_string())]);
+        assert!([None, Some(""), Some("1")].iter().all(|w| indicator(*w).is_empty()));
     }
 
     #[test]

@@ -315,7 +315,7 @@ mod tests {
                 stop.store(true, Ordering::SeqCst);
             });
             let t = Instant::now();
-            (m.run(&slow, &stop).1, t.elapsed())
+            (m.run_step(&slow, false, &stop).1, t.elapsed())
         });
         assert!(out.contains("stopped by user") && took < Duration::from_millis(500), "{} {:?}", out, took);
         assert_eq!(call(&mut m, "fake_echo", r#"{"text":"next"}"#).1, "echo next");

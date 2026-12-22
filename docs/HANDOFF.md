@@ -123,7 +123,9 @@ host (Linux)                                         guest (KVM, direct kernel b
   security and visual design; high only for proofs and hard maths. Never off with links, sums, file paths, deep research, or
   the abliterated model in laptop mode.
 - **Computer use (`mcp/`, `turn/plan.rs`):** on by default (`--no-computer-use`), laptop mode only, also for the servers in
-  `mcp.toml`. Once web text is in the chat, Qwen needs one yes for its plan; risky buttons and terminals ask by themselves. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
+  `mcp.toml`. Once web text is in the chat, Qwen needs one yes for its plan; risky buttons and terminals ask by themselves.
+  A browser, mail or chat window counts as web text when it is read or used, not when it is only open. Several actions on one window in one
+  message run as a row that ends at the first error (`turn/chat.rs`). Details and gaps: [usage/computer-use.md](usage/computer-use.md).
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
   Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
@@ -201,8 +203,8 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
-**This branch:** merge `refactor/lean-kestrel` after Aman's OK. `computer-use-linux` was only tested against a fake server;
-it is not installed. `--low-ram` with the abliterated model is not measured.
+**This branch:** merge `refactor/lean-kestrel` after Aman's OK. `computer-use-linux` was only tried on Hyprland; this repo does not
+install it. `--low-ram` with the abliterated model is not measured.
 
 **Only Aman can do:** write the block-list (`search/blocklist.txt`); review the draft answer keys
 (`search/eval/answer_keys.json`).

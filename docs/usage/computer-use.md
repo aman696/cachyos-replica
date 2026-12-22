@@ -29,9 +29,29 @@ kestrel looks for `computer-use-linux` on `PATH` (absolute folders only) and sta
 
 ## What Qwen may use
 
-| Looking (never asks) | Changing something |
-|---|---|
-| `list_windows`, `focused_window`, `get_app_state` | `activate_window`, `click`, `set_value`, `perform_action`, `type_text`, `press_key` |
+Looking never asks:
+
+| Tool | Parameters | What it does |
+|---|---|---|
+| `list_windows`, `focused_window` | | Open windows with their ids; the one with the keyboard |
+| `get_app_state` | `window_id`, `find`, `interactive_only`, `offset` | Reads a window. For large ones: only lines with a text, only what can be used, or go on after so many lines |
+| `wait_for` | `window_id`, `text`, `timeout_secs` (at most 10) | Waits until a line with this text is there |
+
+Changing something:
+
+| Tool | Parameters | What it does |
+|---|---|---|
+| `activate_window` | `window_id` | Brings a window to the front |
+| `click` | `window_id`, `target`, `nth` | Presses a button or another element by its name |
+| `set_value` | `window_id`, `target`, `value`, `nth`, `press_after` | Replaces the text of a field. Qwen is told if reading it back did not confirm the text |
+| `type_text` | `window_id`, `text`, `target`, `nth`, `press_after` | Types into the field with the focus, or into `target` |
+| `press_key` | `window_id`, `key` | Presses a key or a combination |
+| `perform_action` | `window_id`, `target`, `action`, `nth` | Runs another action of an element |
+| `scroll` | `window_id`, `direction`, `pages`, `target`, `nth` | Scrolls up, down, left or right |
+
+`press_after` is a key pressed right after the text, for example `Return`, so that typing and submitting is one step.
+
+`scroll` needs a mouse device. On Hyprland without access to `/dev/uinput`, kestrel presses PageUp or PageDown instead; that only works up and down (arrow keys could move a slider), and only where the window reacts to these keys.
 
 ### Buttons by name
 
@@ -39,9 +59,19 @@ The program numbers all elements of a window, and the numbers change whenever th
 
 1. `get_app_state` gives Qwen a short list with one element per line: `button "3"`, `text box #2 (focused): "12"`. With `find` it shows only matching lines, for large windows.
 2. Qwen names what it wants: `click` with `target: "3"`.
-3. kestrel reads the window again, finds that name and clicks with the number it has now. If the window is read again in between, the program refuses the click.
+3. kestrel finds that name in its last reading of the window, if that is less than 8 seconds old, and else reads the window again. Web pages are always read again, and so is a window before the mouse is used: a page could have renamed or moved a button in the meantime. If the reading is out of date, the program refuses the click, and kestrel reads again and tries once more.
 4. If no element has the name, or several have it, nothing is clicked. Qwen gets the names there are, or picks one of the equal ones with `nth`.
 5. The result says what was clicked and what changed in the window, so that Qwen can notice a mistake.
+
+Elements that offer an action of their own are pressed through it, without the mouse; the mouse is only the second choice.
+
+If a window's id is no longer valid, Qwen is told to list the windows again, or gets the new id.
+
+### Several steps at once
+
+Qwen can put several actions on the same window into one message. kestrel then waits until the window has come to rest and reports once what changed (seven clicks in the calculator: 1.1 s instead of 3.1 s). If one of them fails, is refused or you decline it, the rest of that row is not done. Each step still asks if it has to (see below).
+
+The program shows a small indicator while Qwen acts. `KESTREL_GUI_INDICATOR=0 kestrel` turns it off; you then see less of what Qwen is doing.
 
 Your question shows the same name and the window's title. Clicks by position, right clicks and double clicks are not offered. Qwen can still choose the wrong name, so check important results yourself.
 
@@ -53,8 +83,9 @@ Other tools of the program are not offered. Qwen gets text only: screenshots are
 
 It still asks by itself before:
 
-- a click on a button named like buying, paying, ordering, deleting, removing, sending, publishing or installing;
-- typing into a terminal, where text can run commands;
+- using an element named like buying, paying, ordering, deleting, removing, sending, publishing or installing (clicking it, or typing into it). Its tooltip counts too, and so does a button without a name that Qwen has not read;
+- Shift+Delete;
+- anything in a terminal except scrolling and bringing it to the front: text can run commands, and so can "Paste";
 - a tool of your own servers (`mcp.toml`), once web text may be in the chat.
 
 For an app that is not in the plan, Qwen has to show a new plan. The yes covers **all** windows of an app, also those that were open before.
@@ -64,16 +95,23 @@ For an app that is not in the plan, Qwen has to show a new plan. The yes covers 
 If Qwen acts without a plan, kestrel refuses twice and reminds it; after that it asks for each action. This is enforced once text from the web may be in the chat, until you start a new chat. It begins when:
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
-- a window's text shows a link, a web or mail address, or the name of a browser, mail or chat program. The list of open windows counts too, so with a browser open Qwen asks from the start;
+- Qwen read a window of a browser, mail or chat program, or wants to act in one. This is decided before the action, so already the first click there needs your yes;
+- a window that Qwen read (also after an action) shows a link, a web or mail address or the name of such a program in its text or title, belongs to an unknown program, or has more than 512 KiB of text;
 - a server from `mcp.toml` returned anything;
 - `recall` returned an older chat with a link;
 - the chat was resumed with `/resume`.
+
+A browser that is only open in the background is no reason to ask: the list of windows does not count.
+
+An action on a window that kestrel does not find in the list is refused, and asked about if Qwen insists. If you say no to a plan, nothing more is done on the screen in that turn, with or without web text.
 
 A single question shows the tool and its arguments; what is cut is marked. `y` works only after 0.7 seconds, so that a key you were typing does not count. `n`, Enter and Esc mean no.
 
 **What this does not cover:**
 
 - `write` and `edit` never ask, and `bash` asks only before it runs a download. Laptop mode has full access by decision.
+- The list of windows shows Qwen the titles of all windows, and a web page chooses its own title. A page that is only open in the background could try to give Qwen orders that way, and kestrel would not ask because of it.
+- Browser, mail and chat programs are recognised by a list of names. One that is missing there counts only when its text shows one of the other signs.
 - Text from strangers in a window that shows none of these signs does not start the questions.
 - Web text that Qwen reads from a file (for example a saved dossier or digest) does not start them either.
 

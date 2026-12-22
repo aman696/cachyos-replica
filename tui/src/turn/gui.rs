@@ -35,7 +35,7 @@ pub fn stop_mcp() {
 /// The servers' tools, and `plan` if there are windows to act on.
 fn offered(m: &Mcp) -> Vec<json::Val> {
     let mut defs = m.tool_defs();
-    if super::consent::GUI_ACTS.iter().any(|t| m.is_tool(t)) {
+    if crate::mcp::PRESET_ACTS.iter().any(|t| m.is_tool(t)) {
         defs.push(super::plan::tool_def());
     }
     defs
@@ -147,7 +147,8 @@ mod tests {
         assert_eq!(started(&evs), 0);
         let (tx, _rx) = mpsc::channel();
         compact_now(&c, &past(&["one", "two", "three", "four"]), &AtomicBool::new(false), &tx);
-        assert_eq!(log(), "start mcp\nget_app_state\nget_app_state\nclick\nget_app_state\n", "looked up right before, checked right after");
+        let calls = log();
+        assert!(calls.starts_with("start mcp\nget_app_state\n") && calls.matches("click\n").count() == 1 && calls.ends_with("get_app_state\n"), "checked right after: {}", calls);
         // the engine only keeps what it has read if the start of the prompt stays the same
         let defs: Vec<String> = reqs.lock().unwrap().iter().map(|r| json::parse(r).unwrap().get("tools").unwrap().to_json()).collect();
         assert!(defs.len() == 5 && defs.iter().all(|x| *x == defs[0]) && defs[0].contains("get_app_state"));
@@ -163,7 +164,7 @@ mod tests {
         let (c, _) = cfg(vec![done("a", 0)]);
         let (tx, _rx) = mpsc::channel();
         let lent = Lent::get(&c, &AtomicBool::new(false), &tx).unwrap();
-        assert_eq!(lent.defs().len(), 4, "with plan");
+        assert_eq!(lent.defs().len(), 6, "with plan and wait_for");
         stop_mcp();
         drop(lent);
         assert!(lock(&MCP).mcp.is_none() && log().matches("end mcp").count() == 2, "{}", log());
