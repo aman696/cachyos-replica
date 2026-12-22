@@ -22,6 +22,7 @@ mod compact;
 mod sanitize;
 mod cite;
 mod files;
+mod pdf;
 mod plain;
 mod project;
 mod schedule;

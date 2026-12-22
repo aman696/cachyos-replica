@@ -2,6 +2,7 @@
 
 use super::{Agent, OUT_CAP};
 use crate::files;
+use crate::pdf;
 use crate::sanitize;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -80,9 +81,13 @@ impl Agent {
     }
 }
 
-/// Numbered lines of a text file. Reads in small pieces: a huge file or a huge single line never fills memory
-/// or the model's context.
-pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+/// Numbered lines of a text file, or of the text of a PDF.
+pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool) -> Result<String, String> {
+    read_with(p, offset, limit, cancel, None)
+}
+
+/// `pdftotext` None: look for it on PATH.
+fn read_with(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, pdftotext: Option<&str>) -> Result<String, String> {
     let err = |e: std::io::Error| format!("{}: {}", p.display(), e);
     let meta = std::fs::metadata(p).map_err(err)?;
     if meta.is_dir() {
@@ -92,6 +97,18 @@ pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Re
         return Err(format!("{} is not a regular file", p.display()));
     }
     let mut r = BufReader::with_capacity(64 * 1024, std::fs::File::open(p).map_err(err)?);
+    // by its first bytes, not by its name
+    if r.fill_buf().map_err(err)?.starts_with(pdf::MAGIC) {
+        let text = pdf::extract_file(p, cancel, pdftotext)?;
+        let cut = text.chars().count() >= pdf::TEXT_KEEP;
+        return number_lines(text.as_bytes(), offset, limit, Some(cut)).map_err(err);
+    }
+    number_lines(r, offset, limit, None).map_err(err)
+}
+
+/// Reads in small pieces: a huge file or a huge single line never fills memory or the model's context.
+/// `pdf`: it is the text of a PDF, and whether that was cut. Then the last line says how to go on, so a long one is read to its end.
+fn number_lines(mut r: impl BufRead, offset: Option<u64>, limit: Option<u64>, pdf: Option<bool>) -> std::io::Result<String> {
     let from = offset.unwrap_or(1).max(1);
     let n = limit.unwrap_or(READ_LINES as u64).min(READ_LINES as u64);
     let mut out = String::new();
@@ -99,7 +116,7 @@ pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Re
     let (mut no, mut len, mut shown, mut scanned) = (1u64, 0usize, 0u64, 0usize);
     let (mut full, mut counted_all) = (false, true);
     loop {
-        let buf = r.fill_buf().map_err(err)?;
+        let buf = r.fill_buf()?;
         let eof = buf.is_empty();
         if eof && len == 0 {
             break;
@@ -141,6 +158,16 @@ pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Re
         }
     }
     let total = no - 1;
+    if let Some(cut) = pdf.filter(|_| shown > 0) {
+        let last = from - 1 + shown;
+        if last < total {
+            out.push_str(&format!("[lines {} to {} of {} in this PDF. If the whole document matters, read on with offset {}; when the chat gets full, your notes replace the older parts]\n", from, last, total, last + 1));
+        }
+        if cut {
+            out.push_str(&format!("[PDF text cut after {} characters (line {}); the rest is missing]\n", pdf::TEXT_KEEP, total));
+        }
+        return Ok(sanitize::clean(&out));
+    }
     if shown == 0 {
         return Ok(format!("(no lines; file has {} lines)", total));
     }
@@ -179,6 +206,23 @@ pub(super) fn edit_file(p: &Path, old: &str, new: &str) -> Result<String, String
 mod tests {
     use crate::agent::tests::{call, tmpdir};
     use super::*;
+    use crate::pdf::testutil::FakePdf;
+    use std::path::PathBuf;
+
+    fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+        super::read_file(p, offset, limit, &AtomicBool::new(false))
+    }
+
+    /// A file that starts like a PDF, in the folder of the fake pdftotext.
+    fn pdf_file(f: &FakePdf, name: &str) -> PathBuf {
+        let p = f.0.join(name);
+        std::fs::write(&p, "%PDF-1.7\nraw bytes\n").unwrap();
+        p
+    }
+
+    fn read_pdf(f: &FakePdf, p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+        read_with(p, offset, limit, &AtomicBool::new(false), Some(&f.bin()))
+    }
 
     #[test]
     fn glob_finds_files() {
@@ -266,6 +310,75 @@ mod tests {
         std::fs::write(&p, "").unwrap();
         assert_eq!(read_file(&p, None, None).unwrap(), "(no lines; file has 0 lines)");
         assert!(read_file(Path::new("/dev/zero"), None, None).unwrap_err().contains("not a regular file"));
+    }
+
+    #[test]
+    fn pdf_is_read_in_pages() {
+        let f = FakePdf::new("read-pages", "for i in {1..9}; do echo \"line $i of the datasheet\"; done");
+        let p = pdf_file(&f, "a.pdf");
+        let out = read_pdf(&f, &p, None, None).unwrap();
+        assert!(out.starts_with("1\tline 1 of the datasheet\n") && out.ends_with("9\tline 9 of the datasheet\n"), "{}", out);
+        assert_eq!(read_pdf(&f, &p, Some(3), Some(2)).unwrap(), "3\tline 3 of the datasheet\n4\tline 4 of the datasheet\n[lines 3 to 4 of 9 in this PDF. If the whole document matters, read on with offset 5; when the chat gets full, your notes replace the older parts]\n");
+        assert_eq!(read_pdf(&f, &p, Some(9), Some(5)).unwrap(), "9\tline 9 of the datasheet\n");
+        assert_eq!(read_pdf(&f, &p, Some(10), None).unwrap(), "(no lines; file has 9 lines)");
+    }
+
+    #[test]
+    fn long_pdf_stays_under_the_cap() {
+        let f = FakePdf::new("read-long", "yes 'one row of a very long table' | head -n 5000");
+        let p = pdf_file(&f, "a.pdf");
+        let out = read_pdf(&f, &p, None, None).unwrap();
+        assert!(out.len() < OUT_CAP + 500 && out.contains("use offset/limit"), "{}", out.len());
+        // following the notes reads every line once
+        let (mut next, mut seen) = (Some(1), 0);
+        while let Some(from) = next {
+            let out = read_pdf(&f, &p, Some(from), None).unwrap();
+            seen += out.lines().filter(|l| l.ends_with("\tone row of a very long table")).count();
+            next = out.split("read on with offset ").nth(1).map(|r| r.split(';').next().unwrap().parse().unwrap());
+        }
+        assert_eq!(seen, 5000);
+        assert_eq!(read_pdf(&f, &p, Some(5000), None).unwrap(), "5000\tone row of a very long table\n");
+    }
+
+    #[test]
+    fn cut_pdf_text_is_named_on_every_page() {
+        // 100 characters a line: the text ends after line 20000
+        let f = FakePdf::new("read-cut", "yes \"$(printf 'x%.0s' {1..99})\" | head -n 30000");
+        let p = pdf_file(&f, "a.pdf");
+        for (offset, limit) in [(None, None), (Some(5), Some(1)), (Some(20_000), None)] {
+            let out = read_pdf(&f, &p, offset, limit).unwrap();
+            assert!(out.ends_with("\n[PDF text cut after 2000000 characters (line 20000); the rest is missing]\n"), "{:?}: {}", offset, out);
+            assert_eq!(out.contains("read on with offset"), offset != Some(20_000), "{:?}: {}", offset, out);
+        }
+    }
+
+    #[test]
+    fn first_bytes_make_a_pdf_not_the_name() {
+        let f = FakePdf::new("read-magic", "echo 'this text came from the fake pdftotext, not from the file'");
+        assert!(read_pdf(&f, &pdf_file(&f, "notes.txt"), None, None).unwrap().starts_with("1\tthis text came"));
+        let p = f.0.join("text.pdf");
+        for (bytes, out) in [("plain\n", "1\tplain\n"), ("%PDF", "1\t%PDF\n"), (" %PDF-1.7", "1\t %PDF-1.7\n"), ("", "(no lines; file has 0 lines)")] {
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(read_pdf(&f, &p, None, None).unwrap(), out);
+        }
+    }
+
+    #[test]
+    fn pdf_errors() {
+        let f = FakePdf::new("read-errors", "echo ' 1 '");
+        let p = pdf_file(&f, "a.pdf");
+        assert_eq!(read_pdf(&f, &p, None, None).unwrap_err(), pdf::NO_TEXT);
+        let out = read_with(&p, None, None, &AtomicBool::new(false), Some("/nonexistent/pdftotext"));
+        assert_eq!(out.unwrap_err(), pdf::NOT_INSTALLED);
+    }
+
+    #[test]
+    fn reading_a_pdf_can_be_stopped() {
+        let f = FakePdf::new("read-stop", "sleep 30");
+        let p = pdf_file(&f, "a.pdf");
+        let start = std::time::Instant::now();
+        let out = read_with(&p, None, None, &AtomicBool::new(true), Some(&f.bin())).unwrap_err();
+        assert!(out.contains("stopped") && start.elapsed().as_secs() < 5, "{} after {:?}", out, start.elapsed());
     }
 
     #[test]

@@ -17,7 +17,8 @@ pub use search::{searxng_host, SEARX_STARTED};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
-use javascript::{on_path, JS_LIMIT};
+pub(crate) use javascript::{on_path, Group};
+use javascript::JS_LIMIT;
 use pages::Pages;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -51,7 +52,7 @@ pub fn tool_defs() -> Val {
     json::parse(
         r#"[
  {"type":"function","function":{"name":"search","description":"Search the web (surface web, via our SearXNG). Returns titles, URLs and snippets.","parameters":{"type":"object","properties":{"q":{"type":"string","description":"search query"},"time_range":{"type":"string","enum":["day","week","month","year"]},"categories":{"type":"string","enum":["general","news","it","science"]}},"required":["q"]}}},
- {"type":"function","function":{"name":"open","description":"Open a web page (http/https URL, usually from search results) and read its text. Returns a page id like P1 and the start of the text.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
+ {"type":"function","function":{"name":"open","description":"Open a web page (http/https URL, usually from search results) and read its text. Returns a page id like P1 and the start of the text. PDFs work too. To read a long page or PDF to its end, open it again with offset.","parameters":{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","description":"optional: characters to skip, to read on in a long page"}},"required":["url"]}}},
  {"type":"function","function":{"name":"find","description":"Find the passages most relevant to a query inside opened pages (all, or one page id).","parameters":{"type":"object","properties":{"q":{"type":"string"},"page":{"type":"string","description":"optional page id, e.g. P2"}},"required":["q"]}}},
  {"type":"function","function":{"name":"links","description":"List the links of opened pages, to go on from a page to the ones it links to. Open a link to read it.","parameters":{"type":"object","properties":{"page":{"type":"string","description":"optional page id, e.g. P2"},"find":{"type":"string","description":"optional: only links with these words in their text or address"}}}}}
 ]"#,
@@ -78,6 +79,8 @@ pub struct Web {
     pub js_bin: Option<PathBuf>,
     /// Hard wall-time limit of one lightpanda run.
     pub js_limit: Duration,
+    /// pdftotext, for PDFs. None: not installed.
+    pub pdf_bin: Option<String>,
 }
 
 impl Default for Web {
@@ -93,6 +96,7 @@ impl Default for Web {
             deep: false,
             js_bin: on_path("lightpanda"),
             js_limit: JS_LIMIT,
+            pdf_bin: crate::pdf::find_bin(),
         }
     }
 }
@@ -141,7 +145,11 @@ impl Web {
                 let Some(url) = arg(call, "url") else { return ("↗ open (no url)".into(), "Error: open needs {\"url\": \"https://...\"}.".into()) };
                 let mut label = format!("↗ open {}", short_url(&sanitize::clean(&url)));
                 let mut js = false;
-                let res = self.open(&url, cancel, &mut js);
+                let offset = json::parse(&call.arguments).ok().and_then(|a| a.get("offset")?.as_u64()).filter(|o| *o > 0);
+                if let Some(o) = offset {
+                    label.push_str(&format!(" from {}", o));
+                }
+                let res = self.open(&url, offset.map(|o| o as usize), cancel, &mut js);
                 if js {
                     label.push_str(" · JavaScript");
                 }

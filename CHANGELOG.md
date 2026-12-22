@@ -31,6 +31,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
 
 ### Added
+- kestrel reads PDFs with the system's `pdftotext`, if it is installed: `open` (up to 12 MiB, through WARP, searchable with `find`) and `read` (up to 32 MiB, with `offset` and `limit`). At most 2,000,000 characters of text, 15 s, and Esc stops it. A long PDF is read in parts: each part names the offset to read on from (`open` has an `offset` too), and automatic compacting keeps notes on the document and that offset. A cut text and a scanned PDF without text are named as such.
 - kestrel shortcuts: `kestrel deep` (deep research on the laptop), `kestrel dark` (Tor research in the VM, always with the abliterated model), `kestrel abl` (abliterated model in laptop mode) and `kestrel watch`. They count only as the first word; `kestrel -- dark matter?` is a prompt.
 - Switching models: `/model` lists them, `/model NAME` switches without leaving the chat, `--model NAME` starts with one, `kestrel models` lists. Own models go into `models.toml`. See `docs/usage/models.md`.
 - kestrel asks before `bash` runs something from the internet once web text is in the chat (`curl ... | bash` and the like).

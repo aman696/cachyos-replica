@@ -292,6 +292,20 @@ mod tests {
     }
 
     #[test]
+    fn private_pdfs_are_not_read() {
+        let private = [".ssh/key.pdf", ".mozilla/x.pdf", "work/x.pem"];
+        let h = home("pdf", &[&private[..], &["work/datasheet.pdf"]].concat());
+        for f in private.iter().chain(&["work/datasheet.pdf"]) {
+            fs::write(h.join(f), "%PDF-1.7\nSECRET\n").unwrap();
+        }
+        symlink(h.join(".ssh/key.pdf"), h.join("work/report.pdf")).unwrap();
+        for f in private.iter().chain(&["work/report.pdf"]) {
+            assert!(read(&h, &h, f), "{}", f);
+        }
+        assert!(!read(&h, &h, "work/datasheet.pdf"));
+    }
+
+    #[test]
     fn searches_above_a_private_place_are_refused() {
         let h = home("above", &[".config/chromium/x", ".config/sway/config", ".claude.json", "work/a.txt", "data/kestrel/x"]);
         let w = h.join("work");
