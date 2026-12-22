@@ -14,7 +14,7 @@ pub fn unread(answer: &str, read: &[String], known: &str) -> Vec<String> {
         let label = head.strip_prefix("not read").map(|r| r.trim_start_matches(['*', '_', ' ']));
         if label.is_some_and(|r| r.is_empty() || r.starts_with(':')) {
             marked = true;
-        } else if head.starts_with("sources") || line.starts_with('#') {
+        } else if head.starts_with("sources") || line.starts_with('#') || bold_label(line) {
             marked = false;
         }
         if !marked {
@@ -56,6 +56,12 @@ pub fn urls(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// `**Conclusion:** ...` or `**Conclusion**` alone on its line, but not a link in bold.
+fn bold_label(line: &str) -> bool {
+    let Some((label, rest)) = line.strip_prefix("**").and_then(|l| l.split_once("**")) else { return false };
+    !label.contains("http") && (label.ends_with(':') || rest.starts_with(':') || rest.trim().is_empty())
 }
 
 /// `k` (from `key`) is on this computer: the whole host counts, so not localhost.evil.com or localhost:80@evil.com.
@@ -130,7 +136,11 @@ mod tests {
         for l in ["Not read", "Not read:", "## Not read", "**Not read:**", "**Not read**:", "_Not read_", "- Not read: https://b.com/2"] {
             assert!(un(&format!("{}\nhttps://a.com/1", l), &[]).is_empty(), "{}", l);
         }
-        assert_eq!(un("## Not read\n- https://a.com/1\n\n## Conclusion\nhttps://c.com/3", &[]), ["https://c.com/3"]);
+        for h in ["## Conclusion", "**Conclusion:**", "**Conclusion**", "**Conclusion**: so", "**Conclusion:** so"] {
+            assert_eq!(un(&format!("**Not read:**\n- https://a.com/1\n\n{}\nhttps://c.com/3", h), &[]), ["https://c.com/3"], "{}", h);
+        }
+        let list = "Not read:\n**[A](https://a.com/1)**\n**https://b.com/2**\n**B** is a shop\nhttps://c.com/3\n- **C:** https://d.com/4";
+        assert!(un(list, &[]).is_empty(), "bold entries of the list");
     }
 
     #[test]

@@ -139,6 +139,9 @@ pub fn grep(base: &Path, shown: &str, text: &str, filter: Option<&str>, ignore_c
     let (files, cut) = if base.is_dir() { walk(base, cancel)? } else { (vec![base.to_path_buf()], false) };
     let (mut out, mut n) = (String::from("[ripgrep is not installed: searched for the pattern as plain text]\n"), 0);
     'all: for f in files {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped by user".into());
+        }
         let rel = name(&f, base, "");
         if !f.is_file() || filter.is_some_and(|g| !rel.is_empty() && !matches(g, &rel)) {
             continue;
@@ -216,6 +219,8 @@ mod tests {
         assert!(!g(None, true).contains("bin:"));
         assert!(grep(&d.join("b.txt"), "b.txt", "hello", None, false, &no).unwrap().contains("b.txt:1:"), "one file");
         assert!(grep(&d.join("b.txt"), "b.txt", "hello", None, false, &AtomicBool::new(true)).is_err(), "Esc stops it");
+        fs::write(d.join("empty"), "").unwrap();
+        assert!(grep(&d.join("empty"), "empty", "x", None, false, &AtomicBool::new(true)).is_err(), "also between files without a line");
         assert!(grep(&d, "", "zzz", None, false, &no).unwrap().contains("No matches"));
     }
 }

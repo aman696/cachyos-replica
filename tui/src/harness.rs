@@ -541,9 +541,7 @@ pub fn run_cachy_research(
     cancel: &AtomicBool,
     status: &mut dyn FnMut(&str),
 ) -> (PathBuf, Val, Option<String>) {
-    if search_vm(repo_root, "status") != "searxng: running" {
-        SEARCH_VM.lock().unwrap_or_else(|e| e.into_inner()).push(repo_root.to_path_buf()); // the run starts it
-    }
+    let was_up = search_vm(repo_root, "status") == "searxng: running";
     let bin = repo_root.join("bin").join("cachy-research");
     let mut cmd = Command::new(bin);
     cmd.args(["run", name, query, "--net", net, "--profile", profile, "--driver", "hybrid"]);
@@ -600,6 +598,10 @@ pub fn run_cachy_research(
             last_err = Some(msg.clone());
             status(&msg);
         }
+    }
+    // a run that failed early did not start it
+    if !was_up && !["", "searxng:", "searxng: stopped"].contains(&search_vm(repo_root, "status").as_str()) {
+        SEARCH_VM.lock().unwrap_or_else(|e| e.into_inner()).push(repo_root.to_path_buf());
     }
     let job_dir = jobs_root().join(name);
     let gp = job_dir.join("gate.json");
