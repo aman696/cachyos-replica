@@ -156,6 +156,10 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         }
         i += 1;
     }
+    // Chat mode gives the model bash and files on the laptop: only normal Qwen gets that. Abliterated works in the VM.
+    if cfg.abliterated && mode == Some(true) {
+        return Err("--chat is for normal Qwen only: the abliterated model never gets access to the laptop".into());
+    }
     cfg.chat = mode.unwrap_or(!cfg.abliterated && cfg.force_net.is_none() && !cfg.dry_route);
     Ok(cfg)
 }
@@ -539,7 +543,8 @@ mod tests {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         assert!(a(&[]).chat);
         assert!(!a(&["--abliterated"]).chat);
-        assert!(a(&["--abliterated", "--chat"]).chat);
+        let bad: Vec<String> = ["--chat", "--abliterated"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&bad).is_err());
         assert!(!a(&["--auto"]).chat);
         assert!(!a(&["--force-net", "tor"]).chat);
     }

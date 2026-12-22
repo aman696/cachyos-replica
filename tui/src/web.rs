@@ -176,7 +176,19 @@ fn element_end(low: &str, name: &str, from: usize) -> Option<usize> {
 
 /// HTML to readable text: drops script/style/nav/etc, keeps block structure as lines. Returns (title, text).
 pub fn html_to_text(html: &str) -> (String, String) {
-    const SKIP: [&str; 10] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "form", "iframe", "select"];
+    let (title, text) = extract_text(html, false);
+    if text.chars().count() < 200 {
+        // Forums (Discourse) keep the readable page in <noscript>.
+        let (_, full) = extract_text(html, true);
+        if full.len() > text.len() {
+            return (title, full);
+        }
+    }
+    (title, text)
+}
+
+fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
+    const SKIP: [&str; 9] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "iframe", "select"];
     const BLOCK: [&str; 24] = [
         "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "section", "article", "header",
         "main", "aside", "blockquote", "pre", "table", "dd",
@@ -214,7 +226,7 @@ pub fn html_to_text(html: &str) -> (String, String) {
                 i = close_tag_end(&low, &name, i).unwrap_or(b.len());
                 continue;
             }
-            if !closing && SKIP.contains(&name.as_str()) && !inner.ends_with('/') {
+            if !closing && SKIP.contains(&name.as_str()) && !(keep_noscript && name == "noscript") && !inner.ends_with('/') {
                 // Never closed: ignore the tag and keep the text, instead of dropping the rest of the page.
                 if unclosed < 20 {
                     match element_end(&low, &name, i) {
@@ -593,6 +605,11 @@ mod tests {
             let (_, x) = html_to_text(h);
             assert!(x.contains("before") && x.contains("AFTER") && !x.contains("x()"), "{} => {}", h, x);
         }
+        let post = "The November release brings a new kernel. ".repeat(8);
+        assert!(html_to_text(&format!("<body><script>x</script><noscript><p>{}</p></noscript></body>", post)).1.contains("November release"));
+        assert!(!html_to_text(&format!("<body><p>{}</p><noscript>enable js</noscript></body>", post)).1.contains("enable js"));
+        // ASP.NET sites (rbi.org.in) wrap the whole page in one form
+        assert!(html_to_text("<form id=f><p>repo rate</p></form>").1.contains("repo rate"));
         let (_, x) = html_to_text("<nav>m1<nav>m2</nav>m3<script>'</nav>'</script></nav><p>AFTER</p>");
         assert!(x.contains("AFTER") && !x.contains("m1") && !x.contains("m2") && !x.contains("m3"), "{}", x);
         // many unclosed tags stay fast

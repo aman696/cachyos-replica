@@ -396,8 +396,8 @@ pub fn check_model(port: u16, want_abliterated: bool) -> Result<(), String> {
 
 fn model_matches(running_abliterated: bool, want_abliterated: bool) -> Result<(), String> {
     match (running_abliterated, want_abliterated) {
-        (true, false) => Err("the abliterated model is running, but normal Qwen was asked for; use --abliterated, or --restart to switch".into()),
-        (false, true) => Err("normal Qwen is running, but the abliterated model was asked for; add --restart to switch".into()),
+        (true, false) => Err("the abliterated model is running, but normal Qwen was asked for; use --abliterated to work with it".into()),
+        (false, true) => Err("normal Qwen is running, but the abliterated model was asked for".into()),
         _ => Ok(()),
     }
 }

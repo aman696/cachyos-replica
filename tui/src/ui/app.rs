@@ -232,6 +232,10 @@ impl App {
                 self.meta("Cleared transcript and memory.");
             }
             "mode" => {
+                if arg == "chat" && self.cfg.abliterated {
+                    self.push(Block::Error("Chat mode is for normal Qwen only: the abliterated model never gets access to the laptop.".into()));
+                    return;
+                }
                 if arg == "chat" {
                     self.cfg.chat = true;
                     self.cfg.force_net = None;
@@ -536,6 +540,9 @@ mod tests {
         assert!(!a.cfg.chat);
         a.run_slash("mode", "chat");
         assert!(a.cfg.chat && a.cfg.force_net.is_none());
+        let mut a = App::new(Config { abliterated: true, ..Default::default() });
+        a.run_slash("mode", "chat");
+        assert!(!a.cfg.chat && matches!(a.blocks.last(), Some(Block::Error(_))));
     }
 
     #[test]
