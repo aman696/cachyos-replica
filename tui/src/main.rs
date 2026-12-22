@@ -1,7 +1,8 @@
 //! kestrel: local Qwen agent TUI for cachyos-replica.
 //!
 //! - `cli.rs`: commands and options; `plain.rs`: plain and pipe mode
-//! - `engine/`: `/proc` engine gate (`vm/relay/engine_gate.py` rules), loopback streaming Qwen client, Qwen lifecycle
+//! - `engine/`: `/proc` engine gate (`vm/relay/engine_gate.py` rules), loopback streaming Qwen client, model servers
+//! - `model.rs`: the list of models, which one fits which mode, switching
 //! - `turn/`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
 //! - `harness/`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
@@ -16,6 +17,7 @@ mod markdown;
 mod opener;
 mod mcp;
 mod memory;
+mod model;
 mod compact;
 mod sanitize;
 mod cite;
@@ -34,7 +36,7 @@ use std::io::{self, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use turn::Config;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -55,9 +57,11 @@ fn note(text: &str) {
     let _ = writeln!(io::stderr(), "kestrel: {}", text);
 }
 
-/// `--check-engine`: only say whether the engine on `port` is safe to use.
-fn check_engine(port: u16) -> ! {
-    match engine::verify_port(port) {
+/// `--check-engine`: only say whether the engine on `port` is safe to use. A llama-server only counts when --model names
+/// one, or with CACHY_ALLOW_LLAMA_SERVER=1 and no --model.
+fn check_engine(port: u16, model: &engine::Model) -> ! {
+    let res = if *model == engine::Model::default() { engine::verify_port(port) } else { engine::verify_port_for(port, model) };
+    match res {
         Ok(()) => {
             println!("OK 127.0.0.1:{}", port);
             std::process::exit(0);
@@ -72,7 +76,9 @@ fn check_engine(port: u16) -> ! {
 /// Use the running Qwen or start it; ends kestrel when there is none to use.
 fn attach_engine(cfg: &Config) -> engine::EngineUse {
     let mut qwen = engine::EngineUse::new(cfg.port, engine::qwen_dir(), env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
-    let init_res = qwen.attach(cfg.abliterated, cfg.low_ram, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
+    // The llama-server models are read from a slow drive.
+    let wait_s = if cfg.engine.is_llama_server() { 300 } else { 150 };
+    let init_res = qwen.attach(&cfg.engine, cfg.low_ram, cfg.restart, wait_s, &STOP_REQUESTED, &mut |s| {
         note(s);
     });
     if let Err(why) = init_res {
@@ -96,11 +102,11 @@ fn load_session_data(cfg: &mut Config) {
 }
 
 /// One prompt, the full screen, or plain mode. Returns the exit code.
-fn run(cfg: Config) -> i32 {
+fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     if !cfg.prompt.is_empty() {
         plain::run_prompt(&cfg, &STOP_REQUESTED)
     } else if !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
-        match ui::run(cfg, &STOP_REQUESTED) {
+        match ui::run(cfg, qwen, &STOP_REQUESTED) {
             Ok(()) => 0,
             Err(e) => {
                 note(&format!("TUI error: {}", e));
@@ -108,7 +114,7 @@ fn run(cfg: Config) -> i32 {
             }
         }
     } else {
-        plain::run_lines(&cfg, &STOP_REQUESTED)
+        plain::run_lines(cfg, qwen, &STOP_REQUESTED)
     }
 }
 
@@ -145,13 +151,17 @@ fn main() {
         }
     };
     if cfg.check_engine {
-        check_engine(cfg.port);
+        check_engine(cfg.port, &cfg.engine);
     }
-    let qwen = attach_engine(&cfg);
+    if cfg.list_models {
+        println!("{}\nUse one: kestrel --model NAME, or /model NAME in a chat.", model::list(&engine::models(), &engine::skipped_models(), None));
+        std::process::exit(0);
+    }
+    let qwen = Mutex::new(attach_engine(&cfg)); // /model switches it on another thread
     load_session_data(&mut cfg);
     LazyLock::force(&opener::OPENER); // the session starts now
-    let exit_code = run(cfg);
-    clean_up(qwen);
+    let exit_code = run(cfg, &qwen);
+    clean_up(qwen.into_inner().unwrap_or_else(PoisonError::into_inner));
     std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }
 

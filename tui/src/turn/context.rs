@@ -2,7 +2,7 @@
 
 use super::gui::running_defs;
 use super::prompt::{chat_msgs, chat_tool_defs};
-use super::{deep, stage, Config, StageState, TurnEvent};
+use super::{deep, stage, Config, StageState, TurnEvent, NO_MODEL};
 use crate::harness::Turn;
 use crate::think::Think;
 use crate::{compact, engine, json};
@@ -19,9 +19,17 @@ pub(super) fn compact_limit(cfg: &Config, think: Think) -> usize {
 
 /// If compacting fails: above CTX_MAX chars, old tool output is dropped until
 /// CTX_TARGET is reached (far below the limit, so the cached prefix does not change at every step).
-pub(super) const CTX_MAX: usize = 240_000;
-pub(super) const CTX_TARGET: usize = 120_000;
+const CTX_MAX: usize = 240_000;
+const CTX_TARGET: usize = 120_000;
+/// The context in tokens that they are for.
+const CTX_TOKENS: usize = 131_072;
 const REMOVED: &str = "[old tool output removed to save space; run the tool again if you need it]";
+
+/// CTX_MAX and CTX_TARGET, less for a model with a smaller context.
+pub(super) fn max_chars(cfg: &Config) -> (usize, usize) {
+    let part = |n: usize| n / 1000 * (cfg.engine.ctx as usize).min(CTX_TOKENS) / CTX_TOKENS * 1000;
+    (part(CTX_MAX), part(CTX_TARGET))
+}
 
 /// Shorten the oldest tool results and tool-call arguments. The last call and its result always stay.
 pub(super) fn trim_msgs(msgs: &mut [json::Val], max: usize, target: usize) {
@@ -68,7 +76,8 @@ pub(super) fn drop_oldest(msgs: &mut Vec<json::Val>, mut turn_start: usize, max:
 /// already read nearly all of it.
 pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], p: &compact::Plan, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
     stage(tx, "compact", "Compacting the chat", StageState::Running);
-    let body = summary_request(cfg, think, msgs, mcp, p.cut);
+    let ask = fitting(cfg, &msgs[..p.cut], 1 + 2 * p.turns, tx);
+    let body = summary_request(cfg, think, &ask, mcp, ask.len());
     let res = engine::chat_stream_full(cfg.port, &body, cancel, &mut |_| {}).and_then(|(text, calls)| match text.trim() {
         t if calls.is_empty() && t.len() >= 40 => Ok(t.to_string()),
         _ => Err("Qwen wrote no summary".into()),
@@ -81,6 +90,21 @@ pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[j
         Err(e) => stage(tx, "compact", format!("Compacting failed ({}); oldest parts are left out instead", e), StageState::Failed),
     }
     res
+}
+
+/// What the model can read of the part to summarise: a chat can come from a model with a larger context. Such a chat is
+/// not in the engine's cache, so leaving out its beginning costs nothing more.
+fn fitting(cfg: &Config, old: &[json::Val], turn_start: usize, tx: &Sender<TurnEvent>) -> Vec<json::Val> {
+    let mut v = old.to_vec();
+    if (cfg.engine.ctx as usize) < CTX_TOKENS {
+        let (max, target) = max_chars(cfg);
+        trim_msgs(&mut v, max, target);
+        let left_out = (turn_start - drop_oldest(&mut v, turn_start, max)) / 2;
+        if left_out > 0 {
+            let _ = tx.send(TurnEvent::Log(format!("the {} oldest turns do not fit the model {} and are not in the summary", left_out, cfg.engine.name)));
+        }
+    }
+    v
 }
 
 /// Tokens for a summary: 900 words full of names and numbers need up to about 2,500, thinking included 4,000.
@@ -111,6 +135,10 @@ pub(super) fn shorten(cfg: &Config, think: Think, history: &[Turn], mcp: &[json:
 
 /// `/compact`: summarise all but the last two turns now.
 pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
+    if cfg.no_model {
+        let _ = tx.send(TurnEvent::Error(NO_MODEL.into()));
+        return;
+    }
     // "continue": the level this chat has now
     let think = cfg.think.resolve("continue", history, deep(cfg), cfg.abliterated && cfg.chat);
     // the tools of the last turn. Servers that do not run yet are not started: then the engine has not read this chat either
@@ -126,7 +154,7 @@ pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sen
 mod tests {
     use super::super::testutil::*;
     use super::*;
-    use crate::engine::testutil::mock_server;
+    use crate::engine::testutil::{mock_server, mock_server_log};
     use std::sync::mpsc;
 
     #[test]
@@ -194,6 +222,22 @@ mod tests {
         assert!(matches!(&evs[1..3], [TurnEvent::Compacted { turns: 8, summary }, TurnEvent::Stage { state: StageState::Done, .. }] if summary == SUMMARY), "{:?}", evs);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Token(t) if t.contains("rover"))), "the summary is not shown as an answer");
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Pin 17."), "{:?}", evs);
+    }
+
+    #[test]
+    fn a_chat_from_a_larger_model_is_cut_to_fit_the_summary() {
+        let small = engine::Model { name: "small".into(), ctx: 32_768, compact_at: 22_000, ..Default::default() };
+        let (port, asked) = mock_server_log(vec![done(SUMMARY, 0), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, compact_at: small.compact_at, engine: small, ..Default::default() };
+        assert_eq!((max_chars(&cfg), max_chars(&Config::default())), ((60_000, 30_000), (CTX_MAX, CTX_TARGET)));
+        let evs = events(&cfg, "go", &long_history(40));
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Log(l) if l.contains("oldest turns do not fit the model small"))), "{:?}", evs);
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { turns: 38, .. })), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "ok"), "{:?}", evs);
+        let b = json::parse(&asked.lock().unwrap()[0]).unwrap();
+        let msgs = b.get("messages").and_then(|m| m.as_arr()).unwrap();
+        assert_eq!((msgs[0].get_str("role"), msgs[1].get_str("role")), (Some("system"), Some("user")));
+        assert!(msgs.iter().map(|m| m.to_json().len()).sum::<usize>() < 65_000 && msgs.len() > 20, "{}", msgs.len());
     }
 
     #[test]

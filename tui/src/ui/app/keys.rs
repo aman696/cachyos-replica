@@ -33,6 +33,9 @@ impl App {
     /// Enter: send the prompt, or run a slash command.
     fn submit(&mut self) -> Action {
         let text = self.input.trim().to_string();
+        if self.switching.is_some() && matches!(text.as_str(), "/quit" | "/exit" | "/q") {
+            return Action::Quit;
+        }
         if text.is_empty() || self.busy {
             return Action::None;
         }
@@ -49,6 +52,9 @@ impl App {
             }
             if cmd.eq_ignore_ascii_case("compact") && self.history.len() > crate::compact::KEEP_TURNS {
                 return Action::Compact;
+            }
+            if cmd.eq_ignore_ascii_case("model") {
+                return self.model(arg.trim());
             }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };

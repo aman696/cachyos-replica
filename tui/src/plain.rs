@@ -2,12 +2,14 @@
 // Write with `let _ = writeln!(…)`, not println!/eprintln!: those panic when the terminal is closed, and the release
 // build then aborts before the clean-up of Qwen and the VMs.
 
+use crate::engine::{self, Model};
 use crate::harness::{RouteDecision, Turn};
+use crate::model::{self, Switcher};
 use crate::turn::{self, Config, TurnEvent};
 use crate::{compact, opener, sanitize};
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 
 /// `kestrel PROMPT`: one answer. Returns the exit code.
@@ -28,9 +30,9 @@ pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     }
 }
 
-/// Prompts line by line from stdin. Returns the exit code.
-pub fn run_lines(cfg: &Config, stop: &'static AtomicBool) -> i32 {
-    let _ = writeln!(io::stdout(), "kestrel plain mode (empty line or Ctrl-D to exit).");
+/// Prompts line by line from stdin, and `/model`. Returns the exit code.
+pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static AtomicBool) -> i32 {
+    let _ = writeln!(io::stdout(), "kestrel plain mode (empty line or Ctrl-D to exit, /model to list or switch models).");
     let mut history = Vec::new();
     loop {
         let _ = write!(io::stdout(), "\nask> ");
@@ -40,7 +42,14 @@ pub fn run_lines(cfg: &Config, stop: &'static AtomicBool) -> i32 {
         if trimmed.is_empty() {
             break;
         }
-        match plain_turn(cfg, &trimmed, &mut history, stop) {
+        if let Some(name) = model_command(&trimmed) {
+            let _ = match switch_model(&mut cfg, engine, name, &engine::find_model, &history, stop) {
+                Ok(t) => writeln!(io::stdout(), "{}", sanitize::clean(&t)),
+                Err(e) => writeln!(io::stderr(), "kestrel: {}", sanitize::clean(&e)),
+            };
+            continue;
+        }
+        match plain_turn(&cfg, &trimmed, &mut history, stop) {
             Ok((_d, ans)) => {
                 history.push(Turn {
                     user: trimmed,
@@ -53,6 +62,45 @@ pub fn run_lines(cfg: &Config, stop: &'static AtomicBool) -> i32 {
         }
     }
     0
+}
+
+/// `/model` or `/model NAME`: the name, or nothing.
+fn model_command(line: &str) -> Option<&str> {
+    line.strip_prefix("/model").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(str::trim)
+}
+
+/// Without a name: the list. `stop` ends kestrel, so it ends the switch and also the way back to the old model.
+fn switch_model<S: Switcher>(
+    cfg: &mut Config,
+    engine: &Mutex<S>,
+    name: &str,
+    find: &dyn Fn(&str) -> Result<Model, String>,
+    history: &[Turn],
+    stop: &AtomicBool,
+) -> Result<String, String> {
+    if name.is_empty() {
+        let running = (!cfg.no_model).then_some(&cfg.engine);
+        return Ok(format!("{}\nSwitch: /model NAME", model::list(&engine::models(), &engine::skipped_models(), running)));
+    }
+    let want = find(name)?;
+    model::check_mode(cfg, &want)?;
+    let _ = writeln!(io::stderr(), "● Switching to {}", sanitize::clean(&want.name));
+    let (t0, cancel, low_ram) = (std::time::Instant::now(), AtomicBool::new(false), cfg.low_ram);
+    let done = thread::scope(|sc| {
+        let worker = sc.spawn(|| {
+            model::switch(engine, want, low_ram, &cancel, &mut |s| {
+                let _ = writeln!(io::stderr(), "  ⎿ {}", sanitize::clean(s));
+            })
+        });
+        while !worker.is_finished() {
+            if stop.load(Ordering::SeqCst) {
+                cancel.store(true, Ordering::SeqCst); // again and again: the engine sets it back
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    });
+    model::take_over(cfg, history, &done).map(|t| format!("{} ({}s)", t, t0.elapsed().as_secs()))
 }
 
 /// Plain/pipe mode: stages and thinking to `err`, answer tokens to `out` as they arrive.
@@ -194,7 +242,7 @@ fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine;
+    use crate::model::testutil::{find, Fake};
 
     #[test]
     fn plain_mode_compacts_its_history() {
@@ -241,6 +289,31 @@ mod tests {
         let left = std::process::Command::new("pgrep").args(["-f", "^sleep 47.31$"]).output().unwrap();
         assert!(left.stdout.is_empty(), "the command is still running");
         assert!(read_line_or_stop(&STOP).is_none());
+    }
+
+    #[test]
+    fn model_command_in_plain_mode() {
+        assert_eq!([model_command("/model"), model_command("/model  miro "), model_command("/models"), model_command("model x")], [Some(""), Some("miro"), None, None]);
+        let engine = Mutex::new(Fake::new("qwen"));
+        let mut cfg = Config { chat: true, ..Default::default() };
+        let never = AtomicBool::new(false);
+        let go = |cfg: &mut Config, name: &str| switch_model(cfg, &engine, name, &find, &[], &never);
+        assert!(go(&mut cfg, "").unwrap().contains("* qwen "));
+        assert!(go(&mut cfg, "miro").unwrap().contains("now miro"));
+        assert_eq!((cfg.model.as_str(), cfg.compact_at), ("id-miro", 45_000));
+        assert!(go(&mut cfg, "nope").unwrap_err().contains("no model"));
+        cfg.chat = false;
+        assert!(go(&mut cfg, "miro").unwrap_err().contains("laptop mode only"));
+        assert_eq!(*engine.lock().unwrap().log.lock().unwrap(), ["miro"], "refused ones do not reach the engine");
+    }
+
+    #[test]
+    fn stopping_plain_mode_ends_a_switch_and_the_way_back() {
+        let engine = Mutex::new(Fake { slow: vec!["miro", "qwen"], ..Fake::new("qwen") });
+        let mut cfg = Config { chat: true, ..Default::default() };
+        let e = switch_model(&mut cfg, &engine, "miro", &find, &[], &AtomicBool::new(true)).unwrap_err();
+        assert!(e.contains("No model is running") && cfg.no_model, "{}", e);
+        assert_eq!(*engine.lock().unwrap().log.lock().unwrap(), ["miro", "qwen"]);
     }
 
     #[test]

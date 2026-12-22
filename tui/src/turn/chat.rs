@@ -1,6 +1,6 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
-use super::context::{compact_limit, drop_oldest, summarise, trim_msgs, CTX_MAX, CTX_TARGET};
+use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::guard::{LoopGuard, REPEATED};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::{deep, Config, TurnEvent};
@@ -62,8 +62,9 @@ impl ChatTurn<'_> {
                 _ if self.cancel.load(Ordering::SeqCst) => return Err("stopped".into()),
                 failed => {
                     self.may_compact &= failed.is_none();
-                    trim_msgs(&mut self.msgs, CTX_MAX, CTX_TARGET);
-                    self.turn_start = drop_oldest(&mut self.msgs, self.turn_start, CTX_MAX);
+                    let (max, target) = max_chars(self.cfg);
+                    trim_msgs(&mut self.msgs, max, target);
+                    self.turn_start = drop_oldest(&mut self.msgs, self.turn_start, max);
                 }
             }
             if compact::est_tokens(&self.msgs) != before {

@@ -1,6 +1,6 @@
 # Usage
 
-For daily use you only need `kestrel`; `kestrel deep`, `kestrel dark`, `kestrel abl` and `kestrel watch` are shortcuts for its modes. More: [kestrel watch](watch.md) (news and releases digest), [computer use](computer-use.md) (optional, off by default). The complete guide for the VMs is [`vm/USAGE.md`](../../vm/USAGE.md).
+For daily use you only need `kestrel`; `kestrel deep`, `kestrel dark`, `kestrel abl` and `kestrel watch` are shortcuts for its modes. More: [kestrel watch](watch.md) (news and releases digest), [switching models](models.md), [computer use](computer-use.md) (optional, off by default). The complete guide for the VMs is [`vm/USAGE.md`](../../vm/USAGE.md).
 
 | Task | Command |
 |---|---|

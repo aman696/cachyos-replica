@@ -135,7 +135,9 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
 
 fn header(app: &App, area: Rect, f: &mut Frame) {
     let th = app.theme;
-    let engine = if app.engine_ok {
+    let engine = if app.cfg.no_model {
+        Span::styled("/model starts one".to_string(), th.warn())
+    } else if app.engine_ok {
         Span::styled("offline ✓".to_string(), col(&th, Color::Green))
     } else {
         Span::styled("engine ?".to_string(), th.warn())
@@ -161,7 +163,9 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
     f.render_widget(blk, area);
     let iw = inner.width as usize;
     if app.input.is_empty() {
-        let ph = if app.busy { "working… (esc to stop)" } else { "ask anything…" };
+        let ph = if app.switching.is_some() {
+            "switching the model… type on, send it afterwards (esc to go back)"
+        } else if app.busy { "working… (esc to stop)" } else { "ask anything…" };
         f.render_widget(Paragraph::new(Line::from(vec![Span::styled("> ".to_string(), th.accent()), Span::styled(ph.to_string(), dim())])), inner);
         if app.confirm.is_none() && inner.width > 2 {
             f.set_cursor_position((inner.x + 2, inner.y));
@@ -194,6 +198,7 @@ fn hint(app: &App, area: Rect, f: &mut Frame) {
     if app.busy {
         parts.push(format!("{} {}s", spinner(app), app.busy_t0.elapsed().as_secs()));
     }
+    parts.extend(app.busy_hint().map(str::to_string));
     parts.push("esc stop · ctrl-t thinking · pgup/pgdn scroll · /help".to_string());
     if app.top.is_some() {
         parts.push("↓ more below".to_string());
@@ -305,6 +310,29 @@ mod tests {
         assert!(s.contains("Thinking…") && !s.contains("Thinking… ("), "{}", s);
         assert_eq!(s.matches(" 7s").count(), 1, "{}", s);
         assert!(s.contains("74 tok/s"), "{}", s);
+    }
+
+    #[test]
+    fn view_switching_the_model() {
+        let mut app = App::for_tests(Config { chat: true, ..Default::default() });
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut show = |app: &mut App| {
+            t.draw(|f| draw(f, app)).unwrap();
+            screen(&t)
+        };
+        assert!(show(&mut app).contains(" qwen · offline ✓ · chat"));
+        app.start_switch(&crate::model::testutil::find("miro").unwrap());
+        app.busy_t0 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(7)).unwrap();
+        app.apply(TurnEvent::Log("Starting the model miro offline...".into()));
+        let s = show(&mut app);
+        assert!(s.contains("Switching to miro") && s.contains("⎿ Starting the model miro") && s.contains(" 7s") && s.contains("type on"), "{}", s);
+        app.begin_stop();
+        app.input = "next".into();
+        let s = show(&mut app);
+        assert!(s.contains("cancelled, going back to qwen") && s.contains("send it when the model is ready"), "{}", s);
+        (app.busy, app.switching, app.cfg.no_model) = (false, None, true);
+        let s = show(&mut app);
+        assert!(s.contains("no model · /model starts one") && !s.contains("offline ✓"), "{}", s);
     }
 
     #[test]

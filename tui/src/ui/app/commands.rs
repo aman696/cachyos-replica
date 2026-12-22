@@ -4,7 +4,7 @@ use super::saved::{cwd, NO_CHANGES};
 use super::{App, Block};
 use crate::think::Think;
 
-const HELP: &str = "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nStart options: --computer-use (Qwen may use desktop windows; laptop mode only) · --low-ram (start Qwen with less RAM)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
+const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --computer-use (Qwen may use desktop windows; laptop mode only) · --low-ram (start Qwen with less RAM) · --model NAME\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
 
 impl App {
     pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
@@ -53,6 +53,10 @@ impl App {
         }
         if self.cfg.computer_use && matches!(arg, "auto" | "direct" | "dark") {
             return self.push(Block::Error("Computer use works in laptop mode only, so this session stays there. For the VM modes, restart kestrel without --computer-use.".into()));
+        }
+        if self.cfg.engine.is_llama_server() && !self.cfg.no_model && matches!(arg, "auto" | "direct" | "dark") {
+            let other = if arg == "dark" { "abliterated" } else { "qwen" };
+            return self.push(Block::Error(format!("{}. Switch the model first: /model {}, then /mode {}.", crate::model::laptop_only(&self.cfg.engine), other, arg)));
         }
         if arg == "dark" && self.cfg.chat {
             self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
@@ -116,8 +120,9 @@ impl App {
 
     fn show_status(&mut self) {
         let mut s = format!(
-            "model={} | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
+            "model={} (id {}) | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
             self.model_label(),
+            self.cfg.model,
             self.mode_label(),
             self.cfg.profile.as_deref().unwrap_or("auto"),
             self.cfg.think.name(),
@@ -129,6 +134,9 @@ impl App {
             if on {
                 s.push_str(&format!(" | {}=on", name));
             }
+        }
+        if self.cfg.low_ram && self.cfg.engine.is_llama_server() {
+            s.push_str(" (no effect on this model)");
         }
         self.meta(s);
     }

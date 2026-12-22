@@ -24,9 +24,10 @@ A command counts only as the first word. For a prompt that starts with one: `kes
 
 | Option | What it does |
 |---|---|
+| `--model NAME` | Starts with another model; `kestrel models` lists them. In a chat: `/model`, `/model NAME` |
 | `--low-ram` | Starts Qwen with less RAM: about 7 GiB more stays free, at 63 instead of 89 tokens/s (measured with the normal model only) |
 | `--computer-use` | Qwen may use desktop windows, laptop mode only. Needs a program that is not installed by this repo ([guide](docs/usage/computer-use.md)) |
-| `--restart` | Stops a running Qwen first. Needed to switch models or to turn on `--low-ram` |
+| `--restart` | Stops a running Qwen first. Needed to start with another model than the running one, or to turn on `--low-ram` |
 | `--profile plain\|short\|deep` | How deep research goes |
 | `--think auto\|off\|low\|normal\|high` | How much Qwen thinks in laptop mode (default `auto`) |
 | `--abliterated` | Abliterated Qwen in the VM; with `--chat` in laptop mode |
@@ -99,8 +100,9 @@ You need none of these for daily use. An empty default means "not set".
 |---|---|---|
 | `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
 | `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
-| `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine |
-| `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine (also for the VM relay) |
+| `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
+| `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
+| `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
 | `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` only |
 | `XDG_DATA_HOME` | `~/.local/share` | kestrel keeps its data in `kestrel/` below it |

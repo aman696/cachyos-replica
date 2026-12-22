@@ -53,7 +53,7 @@ def md(s):
 
 
 def check_url(url):
-    """The address with odd characters percent-encoded. http(s) and public hosts only, like url_allowed in tui/src/web.rs."""
+    """The address with odd characters percent-encoded. http(s) and public hosts only, like url_allowed in tui/src/web/address.rs."""
     url = str(url).strip()
     if len(url) > 2000 or '\\' in url or any(unicodedata.category(c)[0] == 'C' for c in url):
         raise Problem('malformed address')

@@ -12,7 +12,7 @@ pub(super) fn uses_tor(cmd: &str) -> bool {
         || starts_dark_kestrel(&low)
 }
 
-/// `kestrel dark`, or the abliterated VM mode, whose router may pick the dark web by itself.
+/// `kestrel dark`, or a VM mode whose router may pick the dark web by itself.
 fn starts_dark_kestrel(low: &str) -> bool {
     low.split(['&', ';', '|', '\n', '(', ')']).any(|part| {
         let mut words = part.split_whitespace().map(|w| w.trim_matches(['"', '\'', '`']));
@@ -20,7 +20,10 @@ fn starts_dark_kestrel(low: &str) -> bool {
             return false;
         }
         let rest: Vec<&str> = words.collect();
-        rest.first() == Some(&"dark") || (rest.contains(&"--abliterated") && !rest.contains(&"--chat"))
+        // with one of these the router has no choice
+        let fixed = rest.iter().any(|w| matches!(*w, "--net=none" | "--net=internet" | "--force-net=none" | "--force-net=internet"))
+            || rest.windows(2).any(|w| matches!(w[0], "--net" | "--force-net") && matches!(w[1], "none" | "internet"));
+        rest.first() == Some(&"dark") || (rest.contains(&"--abliterated") && !rest.contains(&"--chat")) || (rest.contains(&"--auto") && !fixed)
     })
 }
 
@@ -76,12 +79,14 @@ mod tests {
             "cd /tmp && ~/cachyos-replica/bin/kestrel dark --plain hi".into(),
             "bash -c \"kestrel dark hi\"".into(),
             "kestrel --plain --abliterated hi".into(),
+            "kestrel --auto --model abliterated hi".into(),
+            "kestrel --plain --auto hi".into(),
         ];
         for c in &bad {
             assert!(uses_tor(c), "{}", c);
         }
         for c in ["git log --oneline | grep factor", "grep -rn '.onion' src", "cachy-research run x 'q' --net internet", "ls 19050",
-            "kestrel abl --plain hi", "kestrel --abliterated --chat hi", "cd kestrel && grep -rn dark src", "ls ~/kestrel; echo dark"] {
+            "kestrel abl --plain hi", "kestrel --abliterated --chat hi", "kestrel --plain --auto --net none hi", "kestrel --model abliterated hi", "cd kestrel && grep -rn dark src", "ls ~/kestrel; echo dark"] {
             assert!(!uses_tor(c), "{}", c);
         }
         for tool in ["bash", "open_result"] {

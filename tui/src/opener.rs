@@ -263,6 +263,7 @@ fn output_file() -> std::io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::testutil::free_port;
 
     /// A folder and an opener whose "desktop" only writes down what it was asked to open.
     fn setup(tag: &str) -> (PathBuf, Opener) {
@@ -280,9 +281,6 @@ mod tests {
     }
     fn go(o: &mut Opener, t: Target) -> Result<String, String> {
         o.open(&t, &AtomicBool::new(false))
-    }
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
     fn cmd(d: &Path, command: String, url: Option<String>) -> Target {
         Target::Command { command, url, cwd: d.to_path_buf() }

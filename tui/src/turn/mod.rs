@@ -17,6 +17,7 @@ pub use gui::stop_mcp;
 #[cfg(test)]
 pub use research::answer_inline;
 
+use crate::engine::Model;
 use crate::harness::{RouteDecision, Turn};
 use crate::memory::Memory;
 use crate::think::Think;
@@ -36,16 +37,26 @@ pub struct Config {
     pub plain: bool,
     pub use_minicheck: bool,
     pub check_engine: bool,
+    /// Only print the models.
+    pub list_models: bool,
     pub profile: Option<String>,
     pub force_net: Option<String>,
     pub prompt: Vec<String>,
     pub port: u16,
+    /// The model that runs. Its id, limit and flag for requests are in `model`, `compact_at` and `abliterated`, because
+    /// options can change them.
+    pub engine: Model,
+    /// After a failed switch: `engine` does not run any more, and nothing else does.
+    pub no_model: bool,
+    /// `model` in API requests.
     pub model: String,
     pub repo_root: PathBuf,
     /// Use `mem()`: only laptop mode may read or write it.
     pub memory: Option<Memory>,
     /// Tokens that start compacting; 0 = compact::COMPACT_AT.
     pub compact_at: usize,
+    /// --compact-at; 0 = not given.
+    pub asked_compact_at: usize,
     pub think: Think,
     /// project::context, read once per chat: a changed prompt start would make the engine read everything again.
     /// Used in laptop mode only.
@@ -64,6 +75,7 @@ impl Config {
 }
 
 pub const NO_DARK: &str = "the dark web never runs in laptop mode, only in the VM";
+const NO_MODEL: &str = "no model is running. /model NAME starts one, /model lists them";
 const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +115,8 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
         Err(NO_DARK.into())
     } else if cfg.computer_use && !gui::gui_allowed(cfg) {
         Err(NO_GUI.into())
+    } else if cfg.no_model {
+        Err(NO_MODEL.into())
     } else if cfg.chat {
         laptop::laptop_turn(cfg, prompt, history, cancel, tx)
     } else {
@@ -143,5 +157,19 @@ mod tests {
         let cfg = Config { chat: true, force_net: Some("tor".into()), port: 1, ..Default::default() };
         let evs = events(&cfg, "q", &[]);
         assert!(matches!(&evs[..], [TurnEvent::Error(e)] if e.contains("dark web")), "{:?}", evs);
+    }
+
+    #[test]
+    fn without_a_model_every_turn_says_so() {
+        for chat in [false, true] {
+            let cfg = Config { chat, no_model: true, port: 1, ..Default::default() };
+            let evs = events(&cfg, "q", &[]);
+            assert!(matches!(&evs[..], [TurnEvent::Error(e)] if e.contains("/model NAME")), "{:?}", evs);
+            let (tx, rx) = std::sync::mpsc::channel();
+            compact_now(&cfg, &testutil::long_history(5), &AtomicBool::new(false), &tx);
+            drop(tx);
+            let evs: Vec<TurnEvent> = rx.into_iter().collect();
+            assert!(matches!(&evs[..], [TurnEvent::Error(e)] if e.contains("/model NAME")), "{:?}", evs);
+        }
     }
 }

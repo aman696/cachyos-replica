@@ -7,6 +7,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- The big source files are split by responsibility (`tui/src/*/`, `vm/launcher/`, `scripts/kestrel_watch/`; in deepscout the scout, agent, gate and tests).
+- Several kestrel windows share one Qwen: it stops with the last of them, and only if kestrel started it.
+- Leaving laptop mode for a VM mode starts a new chat.
+- `cachy start` reports a failed start at once and with the reason.
 - The repo is flat now: `m5/` is `vm/`, and the relay and engine check from `m4/` are `vm/relay/`. Entries below use the old paths.
 - `kestrel --help` lists the shortcuts first. `README.md` is a cheat sheet with a table of all environment variables.
 - kestrel deep research keeps more: 12 search results per query (else 8), 18 open pages (else 10) and 9,000 characters shown per page (else 6,000).
@@ -28,9 +32,11 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ### Added
 - kestrel shortcuts: `kestrel deep` (deep research on the laptop), `kestrel dark` (Tor research in the VM, always with the abliterated model), `kestrel abl` (abliterated model in laptop mode) and `kestrel watch`. They count only as the first word; `kestrel -- dark matter?` is a prompt.
+- Switching models: `/model` lists them, `/model NAME` switches without leaving the chat, `--model NAME` starts with one, `kestrel models` lists. Own models go into `models.toml`. See `docs/usage/models.md`.
+- kestrel asks before `bash` runs something from the internet once web text is in the chat (`curl ... | bash` and the like).
 - `kestrel --low-ram` starts Qwen with the launcher's `--lowram 6`: 63 instead of 89 tokens/s, about 7 GiB more free RAM. Not measured with the abliterated model. A running Qwen without it needs `--restart`.
 - `kestrel watch` (`scripts/kestrel-watch`): a daily digest of new feed items, GitHub releases and search results. It fetches only through WARP, calls kestrel without tools and is off by default. See `docs/usage/watch.md`.
-- `kestrel --computer-use`: an MCP client over stdio for `computer-use-linux` and the servers in `mcp.toml`, in laptop mode only. Once web text is in the chat, each changing action needs a yes. Tested with a fake server only. See `docs/usage/computer-use.md`.
+- `kestrel --computer-use`: an MCP client over stdio for `computer-use-linux` and the servers in `mcp.toml`, in laptop mode only. Once web text is in the chat, each changing action needs a yes. Tested live on Hyprland (a text field) and with a fake server only. See `docs/usage/computer-use.md`.
 - `/dossier`, `/dossier save NAME`, `/dossier show NAME`: keep an answer with its sources. Older versions are kept. Dossiers are not part of the memory that Qwen sees.
 - `bash` in laptop mode runs under a memory limit (`KESTREL_BASH_MEM`, default 4G, `off` turns it off). It is not a sandbox.
 - Web search in laptop mode takes a time range (day, week, month, year) and a category (general, news, it, science).

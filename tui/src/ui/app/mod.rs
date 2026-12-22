@@ -1,12 +1,14 @@
 //! kestrel UI state: transcript blocks, input line, scroll, confirm prompt. Pure (no terminal I/O).
 //!
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `commands.rs` slash commands, `saved.rs` the slash
-//! commands for file changes, chats, notes and dossiers.
+//! commands for file changes, chats, notes and dossiers, `model.rs` the one that switches the model.
 
 mod commands;
 mod keys;
+mod model;
 mod saved;
 
+use crate::engine::{self, Model};
 use crate::harness::Turn;
 use crate::markdown::Theme;
 use crate::turn::{Config, StageState, TurnEvent};
@@ -40,6 +42,7 @@ pub enum Action {
     Quit,
     OpenLast,
     Compact,
+    Switch(Box<Model>),
     Confirm(bool),
 }
 
@@ -73,6 +76,10 @@ pub struct App {
     undo: Vec<Snapshot>,
     /// The names behind the numbers of the last `/resume` list.
     listed: Vec<String>,
+    /// The model that is being started (`busy` is set, too).
+    pub switching: Option<String>,
+    /// engine::find_model; tests have their own.
+    find: fn(&str) -> Result<Model, String>,
 }
 
 impl App {
@@ -102,7 +109,14 @@ impl App {
             current_prompt: String::new(),
             undo: Vec::new(),
             listed: Vec::new(),
+            switching: None,
+            find: engine::find_model,
         }
+    }
+    /// With the models of model::testutil.
+    #[cfg(test)]
+    pub fn for_tests(cfg: Config) -> Self {
+        Self { find: crate::model::testutil::find, ..Self::new(cfg) }
     }
     fn push(&mut self, b: Block) {
         self.blocks.push(b);
@@ -115,6 +129,9 @@ impl App {
 
     /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
     pub fn begin_stop(&mut self) {
+        if self.switching.is_some() {
+            return self.cancel_switch();
+        }
         if let Some((_, tx)) = self.confirm.take() {
             let _ = tx.send(false);
         }
@@ -257,8 +274,8 @@ impl App {
         }
     }
 
-    /// `/compact`: busy without a question.
-    pub fn start_compact(&mut self) {
+    /// `/compact` and `/model NAME`: busy without a question.
+    pub fn start_job(&mut self) {
         self.turn_start = self.blocks.len();
         self.busy = true;
         self.busy_t0 = Instant::now();
@@ -278,8 +295,12 @@ impl App {
     }
 
     pub fn model_label(&self) -> String {
-        let base = if self.cfg.model.is_empty() { "qwen4" } else { self.cfg.model.as_str() };
-        if self.cfg.abliterated { format!("{} (abliterated)", base) } else { base.to_string() }
+        let name = &self.cfg.engine.name;
+        match self.cfg.abliterated && !name.contains("abliterated") {
+            _ if self.cfg.no_model => "no model".into(),
+            true => format!("{} (abliterated)", name),
+            false => name.clone(),
+        }
     }
 }
 

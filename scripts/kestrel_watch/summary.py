@@ -28,7 +28,7 @@ def make_prompt(items):
 def ask_kestrel(prompt):
     if prompt.startswith('-') or len(prompt.encode()) > PROMPT_CAP:
         raise Problem('the prompt cannot be passed to kestrel')
-    # --auto --net none: the "direct" route of tui/src/turn.rs, without tools. Never call kestrel in another way here.
+    # --auto --net none: the "direct" route of tui/src/turn/research.rs, without tools. Never call kestrel in another way here.
     try:
         p = subprocess.Popen([KESTREL, '--plain', '--auto', '--net', 'none', prompt], stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd='/')
