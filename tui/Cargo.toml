@@ -2,6 +2,7 @@
 name = "kestrel"
 version = "0.2.0"
 edition = "2021"
+license = "MIT"
 description = "kestrel: local Qwen agent TUI for cachyos-replica (streaming, research stages, offline engine gate)"
 
 [[bin]]

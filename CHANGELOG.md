@@ -18,6 +18,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
 
 ### Added
+- MIT license.
 - kestrel memory (normal Qwen only): `remember`, `recall` and `forget` tools, one Markdown file per note and every finished chat in `~/.local/share/kestrel` (readable only by the user); `/memory` lists, shows and deletes notes. Lines that look like passwords or keys are never written; after reading web pages Qwen cannot change notes unless the user asked for it.
 - kestrel automatic compacting: above 90,000 tokens (the engine's count) Qwen replaces the older part of the chat with a summary and goes on, also in the middle of a long tool run; the last two turns stay word for word. `/compact` does it by hand. If the summary fails, old tool output and the oldest turns are left out as before.
 - kestrel opens what it makes (normal Qwen only): the `open_result` tool opens files in their default app, serves a folder with `index.html` on 127.0.0.1, or runs a program or local server and opens its address; `/open` shows the last result again. Only files made since kestrel started, only addresses on this laptop, never the home folder; programs and servers stop when kestrel exits.

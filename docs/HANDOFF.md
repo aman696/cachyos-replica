@@ -30,7 +30,7 @@ host gate that checks everything it brings back, and a builder VM with no networ
 - He uses the **fish** shell; Claude Code's own shell here is **zsh** (see gotchas).
 - His email is private: never put it in commits, requests or files. Commits use the GitHub noreply identity
   `aman696 <76240260+aman696@users.noreply.github.com>` and end with the `Co-Authored-By:` line for the model.
-- Both repos are **public** since 2026-12-22 (his decision): never commit private data. No license without him.
+- Both repos are **public** since 2026-12-22 (his decision): never commit private data. License: MIT.
 
 ## 3. Rules that must not be broken (summary; full list in AGENTS.md)
 
@@ -201,5 +201,4 @@ Done since the 2026-12-19 version of this list: Search+ re-run and scoring, buil
 entries, M6.4, M6.5, the 2026-12-20 audit.
 
 Needs Aman: block-list content; answer-key review; native tool calling for the agent scout (a second relay tool set);
-fetching Tor-blocking pages over WARP (would break the no-mixing rule); cloud agents (credentials); any public release
-or license.
+fetching Tor-blocking pages over WARP (would break the no-mixing rule); cloud agents (credentials).
