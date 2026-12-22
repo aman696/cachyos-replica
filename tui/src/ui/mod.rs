@@ -3,7 +3,7 @@
 pub mod app;
 pub mod view;
 
-use crate::engine::Model;
+use crate::engine::{self, Model};
 use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Config, TurnEvent};
 use app::{Action, App};
@@ -53,6 +53,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     fn start_turn(&mut self, app: &mut App, prompt: String) {
         app.start_turn(&prompt);
         let (cfg, hist, tx, c) = (app.cfg.clone(), app.history.clone(), self.tx.clone(), self.new_cancel());
+        if let (Some(n), false) = (engine::battery_note(), cfg!(test)) {
+            app.apply(TurnEvent::Activity(n.into()));
+        }
         thread::spawn(move || turn::execute_turn(&cfg, &prompt, &hist, &c, &tx));
     }
 

@@ -192,6 +192,9 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'stati
     thread::scope(|sc| {
         let (c, d) = (&cancel, &done);
         sc.spawn(move || {
+            if let (Some(n), false) = (crate::engine::battery_note(), cfg!(test)) {
+                let _ = tx.send(TurnEvent::Activity(n.into()));
+            }
             turn::execute_turn(cfg, prompt, &before, c, &tx);
             d.store(true, Ordering::SeqCst);
         });

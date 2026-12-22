@@ -12,7 +12,7 @@
 [Unit]
 Description=Kestrel digest of new feed items, releases and search results
 Documentation=file:%h/cachyos-replica/docs/usage/watch.md
-# Qwen needs mains power; on battery the run is skipped.
+# On battery the run is skipped, to save power; --on-battery changes that.
 ConditionACPower=true
 
 [Service]

@@ -190,7 +190,8 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 - `cachy import` into a running VM waits for the next boot. To send a script now, base64 it inside `cachy exec`.
 - `git checkout` can fail while `search/` holds files from another branch. A branch cannot be checked out in two worktrees.
 - `/mnt/shared` is ntfs-3g. An update of 2026-12-12 corrupts new **compressed** files, so use uncompressed folders.
-- If AC power is missing, the Qwen launcher waits and checks again every 2 minutes; if it drops during a run, it stops.
+- Qwen also runs on battery (since 2026-12-22); kestrel shows a warning in the chat. Only the launcher's benchmarks (`--test`)
+  still wait for AC power and stop when it drops; `make test-kvm` refuses to start without it.
   Check `/sys/class/power_supply/A*/online`.
 - Stop research runs with SIGTERM or SIGINT, never SIGKILL. SIGKILL leaves a networked VM running.
 - Long jobs: run in the background with a watchdog for the limits in section 3.

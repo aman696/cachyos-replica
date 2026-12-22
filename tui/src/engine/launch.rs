@@ -52,13 +52,16 @@ fn not_for_llama(name: &str) -> bool {
     n.starts_with("LLAMA_") || n.contains("MCP")
 }
 
-/// Why the start of `model` may take long: the Strata launcher waits, without a word here, until the laptop has mains power.
-pub(super) fn power_hint(model: &Model) -> &'static str {
-    if !model.is_llama_server() && on_battery(Path::new("/sys/class/power_supply")) {
-        " (the laptop is on battery: plug it in, Qwen starts only on mains power)"
-    } else {
-        ""
-    }
+const SUPPLIES: &str = "/sys/class/power_supply";
+
+/// The warning for a chat on battery power: once, and again after the charger was in between.
+pub fn battery_note() -> Option<&'static str> {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    note_once(on_battery(Path::new(SUPPLIES)), &TOLD)
+}
+
+fn note_once(battery: bool, told: &AtomicBool) -> Option<&'static str> {
+    (!told.swap(battery, Ordering::SeqCst) && battery).then_some("⚠ On battery: the model drains it fast and runs slower. Plug in for full speed.")
 }
 
 /// Like `on_ac` in qwen4_linux.py, but a computer without a mains device in the list is not "on battery".
@@ -150,7 +153,7 @@ pub(super) fn wait_started(mut child: Child, model: &Model, wait_s: u64, stop: &
             return Err(format!("the launcher of the model {} ended early ({}){}", model.name, st, hint));
         }
         if Instant::now() >= deadline {
-            break format!("timed out waiting {}s for the model {}; stopped it again{}", wait_s, model.name, power_hint(model));
+            break format!("timed out waiting {}s for the model {}; stopped it again{}", wait_s, model.name, if on_battery(Path::new(SUPPLIES)) { " (on battery, loading takes longer)" } else { "" });
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -178,6 +181,13 @@ mod tests {
         set("ACAD", "Mains\n", "1\n");
         assert!(!on_battery(&d));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_battery_warning_comes_once_per_unplugging() {
+        let told = AtomicBool::new(false);
+        let said: Vec<bool> = [false, true, true, false, true].iter().map(|b| note_once(*b, &told).is_some()).collect();
+        assert_eq!(said, [false, true, false, false, true]);
     }
 
     fn launcher(script: &str) -> Child {
