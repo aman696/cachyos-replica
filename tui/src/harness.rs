@@ -417,9 +417,15 @@ fn cited_sources(answer: &str, notes: &[Note], pages: &[PageText], unread: &[(Pa
     if by_url.is_empty() {
         return String::new();
     }
-    let mut out = String::from("\n\n**Sources**\n");
-    for (url, ids) in by_url {
-        out.push_str(&format!("- {} `{}`\n", ids.iter().map(|i| format!("[{}]", i)).collect::<Vec<_>>().join(" "), url.replace('`', "")));
+    let (seen, read): (Vec<_>, Vec<_>) = by_url.into_iter().partition(|(_, ids)| ids.iter().all(|i| i.starts_with('u')));
+    let mut out = String::new();
+    for (head, list) in [("Sources", read), ("Found but not read (no sources)", seen)] {
+        if !list.is_empty() {
+            out.push_str(&format!("\n\n**{}**\n", head));
+        }
+        for (url, ids) in list {
+            out.push_str(&format!("- {} `{}`\n", ids.iter().map(|i| format!("[{}]", i)).collect::<Vec<_>>().join(" "), url.replace('`', "")));
+        }
     }
     out
 }

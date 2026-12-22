@@ -113,6 +113,19 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 }
                 out.extend(ls);
             }
+            Block::Diff(t) => {
+                for l in crate::sanitize::clean(t).lines() {
+                    let st = match l.as_bytes().first() {
+                        _ if l.starts_with("--- ") || l.starts_with("+++ ") => Style::default().add_modifier(Modifier::BOLD),
+                        Some(b'+') => col(&th, Color::Green),
+                        Some(b'-') => col(&th, Color::Red),
+                        Some(b'@') => th.accent(),
+                        _ => dim(),
+                    };
+                    let l = l.replace('\t', "    ");
+                    out.push(Line::from(Span::styled(format!("  {}", truncate(&l, (width as usize).saturating_sub(3))), st)));
+                }
+            }
             Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
             Block::Meta(t) => out.extend(markdown::wrap_plain(t, "  ", "  ", dim(), dim(), width)),
         }

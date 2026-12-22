@@ -1,7 +1,8 @@
-//! Laptop tools for chat mode: `bash`, `read`, `write`, `edit`, `open_result`. Full auto: Qwen runs them without asking
+//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`. Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 use crate::engine::ToolCall;
+use crate::files;
 use crate::json::{self, Val};
 use crate::opener::{self, Target};
 use crate::sanitize;
@@ -25,6 +26,8 @@ pub fn tool_defs() -> Vec<Val> {
         r#"[
  {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
  {"type":"function","function":{"name":"read","description":"Read a text file. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+ {"type":"function","function":{"name":"glob","description":"Find files by name. Patterns: * ? [a-z] {a,b} and ** for any folders; without a slash the pattern is for the file name in any folder. Skips .git, target, node_modules and __pycache__.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder to search; default: the working directory"}},"required":["pattern"]}}},
+ {"type":"function","function":{"name":"grep","description":"Search the text of files with a regular expression (ripgrep). Returns file:line:text. Skips what git ignores.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"file or folder; default: the working directory"},"glob":{"type":"string","description":"only these files, e.g. *.rs"},"case_insensitive":{"type":"boolean"}},"required":["pattern"]}}},
  {"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content (parent folders are created).","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
  {"type":"function","function":{"name":"edit","description":"Replace one exact piece of text in a file. 'old' must appear exactly once; include enough context.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}}},
  {"type":"function","function":{"name":"open_result","description":"Show finished work on the user's screen. Give ONE of: 'path' = a file made in this session (page, image, document; opens in its default app) or a folder with index.html (served locally, opens in the browser; use this when the page loads other files); 'command' = a program with its own window, or a server together with 'url' (http://127.0.0.1:PORT/...), which opens when the server answers. Commands run in the foreground (no &), without a terminal, and stop when kestrel exits. Call it again to restart after a change. If it fails you get the output.","parameters":{"type":"object","properties":{"path":{"type":"string"},"command":{"type":"string"},"url":{"type":"string"}}}}}
@@ -35,12 +38,14 @@ pub fn tool_defs() -> Vec<Val> {
 }
 
 pub fn is_agent_tool(name: &str) -> bool {
-    matches!(name, "bash" | "read" | "write" | "edit" | "open_result")
+    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result")
 }
 
 pub struct Agent {
     pub cwd: PathBuf,
     pub timeout: Duration,
+    /// Files changed in this turn.
+    pub undo: crate::undo::Snapshot,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -88,7 +93,7 @@ impl Capped {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT }
+        Agent { cwd, timeout: BASH_TIMEOUT, undo: Default::default() }
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -125,6 +130,21 @@ impl Agent {
                 ),
                 Some(c) => (format!("$ {}", short(&c, 80)), self.bash(&c, cancel)),
             },
+            "glob" | "grep" => {
+                let Some(p) = s("pattern").filter(|p| !p.is_empty()) else {
+                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {} needs a \"pattern\"", call.name));
+                };
+                let path = s("path").filter(|p| !p.trim().is_empty());
+                let place = path.as_ref().map_or(String::new(), |d| format!(" in {}", short(d, 40)));
+                let label = format!("◆ {} {}{}", call.name, short(&p, 60), place);
+                let path = path.unwrap_or_default();
+                let res = if call.name == "glob" {
+                    self.glob(&p, &path, cancel)
+                } else {
+                    self.grep(&p, &path, s("glob").as_deref(), args.get("case_insensitive").and_then(|v| v.as_bool()) == Some(true), cancel)
+                };
+                (label, res.map(|r| sanitize::clean(&r)))
+            }
             "read" | "write" | "edit" => {
                 let Some(p) = s("path").filter(|p| !p.trim().is_empty()) else {
                     return (format!("{} (no path) ✗", call.name), format!("Error: {} needs a \"path\"", call.name));
@@ -132,6 +152,9 @@ impl Agent {
                 let icon = if call.name == "read" { "▤" } else { "✎" };
                 let label = format!("{} {} {}", icon, call.name, short(&p, 70));
                 let full = self.path(&p);
+                if call.name != "read" {
+                    self.undo.record(&full);
+                }
                 let res = match call.name.as_str() {
                     "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64())),
                     "write" => match s("content") {
@@ -158,19 +181,87 @@ impl Agent {
         }
     }
 
+    fn glob(&self, pattern: &str, path: &str, cancel: &AtomicBool) -> Result<String, String> {
+        // an absolute pattern: search from its last folder without wildcards
+        if path.is_empty() && pattern.starts_with(['/', '~']) {
+            let wild = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+            if let Some(i) = pattern[..wild].rfind('/') {
+                return self.glob(&format!("./{}", &pattern[i + 1..]), &pattern[..i.max(1)], cancel);
+            }
+        }
+        files::glob(&self.path(path), path, pattern, cancel)
+    }
+
+    fn grep(&self, pattern: &str, path: &str, filter: Option<&str>, ignore_case: bool, cancel: &AtomicBool) -> Result<String, String> {
+        let base = self.path(path);
+        if !base.exists() {
+            return Err(format!("{} does not exist", base.display()));
+        }
+        // the pattern is an argument and never part of the script
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", &format!("rg \"$@\" 2>&1 | head -n {}; exit ${{PIPESTATUS[0]}}", files::GREP_MAX + 1), "rg"]);
+        cmd.args(["--no-config", "--no-heading", "--line-number", "--with-filename", "--color=never", "--hidden", "--sort=path"]);
+        cmd.args(["--max-columns=300", "--max-columns-preview"]);
+        if ignore_case {
+            cmd.arg("--ignore-case");
+        }
+        if let Some(g) = filter.filter(|g| !g.trim().is_empty()) {
+            cmd.arg(format!("--glob={}", g));
+        }
+        cmd.args(files::SKIP.map(|d| format!("--glob=!{}", d)));
+        cmd.arg(format!("--regexp={}", pattern)).arg("--").arg(if path.is_empty() { Path::new("./") } else { &base });
+        let (text, code) = self.run_command(cmd, cancel);
+        let mut lines: Vec<String> = text.lines().map(|l| l.strip_prefix("./").unwrap_or(l).to_string()).collect();
+        if !path.is_empty() {
+            let full = base.display().to_string(); // named as the model named it
+            lines.iter_mut().for_each(|l| *l = l.strip_prefix(&full).map_or(l.clone(), |r| format!("{}{}", path, r)));
+        }
+        let more = lines.len() > files::GREP_MAX || text.contains(" bytes cut ...]");
+        lines.truncate(files::GREP_MAX);
+        let mut out = lines.join("\n");
+        match code {
+            Err(why) => Err(format!("{}\n[{}]", out, why)),
+            Ok(127) => files::grep(&base, path, pattern, filter, ignore_case, cancel),
+            // not by exit code 1: rg also ends with it when head has enough
+            Ok(_) if out.is_empty() => Ok("No matches.".into()),
+            Ok(2) if out.contains("regex parse error") || lines.iter().all(|l| l.starts_with("rg: ")) => Err(out),
+            Ok(_) => {
+                if more {
+                    out.push_str("\n[more matches; narrow the search]");
+                }
+                Ok(out)
+            }
+        }
+    }
+
     /// Ok(output) for exit 0; Err(output + exit code) otherwise.
     fn bash(&self, cmd: &str, cancel: &AtomicBool) -> Result<String, String> {
+        let mut c = Command::new("bash");
+        c.arg("-c").arg(format!("exec 2>&1\n{}", cmd));
+        let (text, code) = self.run_command(c, cancel);
+        let text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        match code {
+            Ok(0) => Ok(text),
+            Ok(-1) => Err(format!("{}\n[exit code signal]", text)),
+            Ok(n) => Err(format!("{}\n[exit code {}]", text, n)),
+            Err(why) => Err(format!("{}\n[{}]", text, why)),
+        }
+    }
+
+    /// Output and exit code (-1: killed by a signal), or why it was stopped.
+    fn run_command(&self, mut cmd: Command, cancel: &AtomicBool) -> (String, Result<i32, String>) {
         use std::os::unix::process::CommandExt;
-        let mut child = Command::new("bash")
-            .arg("-c")
-            .arg(format!("exec 2>&1\n{}", cmd))
+        let child = cmd
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
-            .map_err(|e| format!("cannot start bash: {}", e))?;
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => return (String::new(), Err(format!("cannot start bash: {}", e))),
+        };
         let buf = Arc::new(Mutex::new(Capped::default()));
         let mut out = child.stdout.take().unwrap();
         let b2 = buf.clone();
@@ -209,12 +300,9 @@ impl Agent {
         // Background jobs may keep the pipe open; don't wait for them long.
         let _ = done_rx.recv_timeout(Duration::from_secs(2));
         let text = buf.lock().unwrap().text();
-        let text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
-        match (why, status) {
-            (Some(w), _) => Err(format!("{}\n[{} after {} s]", text, w, start.elapsed().as_secs())),
-            (None, Some(st)) if st.success() => Ok(text),
-            (None, Some(st)) => Err(format!("{}\n[exit code {}]", text, st.code().map(|c| c.to_string()).unwrap_or("signal".into()))),
-            (None, None) => Err(text),
+        match why {
+            Some(w) => (text, Err(format!("{} after {} s", w, start.elapsed().as_secs()))),
+            None => (text, Ok(status.and_then(|s| s.code()).unwrap_or(-1))),
         }
     }
 }
@@ -359,8 +447,70 @@ mod tests {
     #[test]
     fn defs_list_the_tools() {
         let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
-        assert_eq!(names, ["bash", "read", "write", "edit", "open_result"]);
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
         assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
+    }
+
+    #[test]
+    fn glob_finds_files() {
+        let d = tmpdir("glob");
+        for f in ["src/b.rs", "src/ui/a.rs", "target/x.rs", ".git/x.rs", "node_modules/x.rs", "py/__pycache__/x.rs", ".github/c.rs"] {
+            write_file(&d.join(f), "").unwrap();
+        }
+        std::os::unix::fs::symlink(&d, d.join("src/loop")).unwrap();
+        let mut a = Agent::new(d.clone());
+        let mut run = |j: &str| a.run(&call("glob", j), &AtomicBool::new(false));
+        assert_eq!(run(r#"{"pattern":"*.rs"}"#), ("◆ glob *.rs".into(), ".github/c.rs\nsrc/b.rs\nsrc/ui/a.rs\n".into()));
+        assert_eq!(run(r#"{"pattern":"**/*.rs","path":"src"}"#).1, "src/b.rs\nsrc/ui/a.rs\n");
+        assert_eq!(run(&format!(r#"{{"pattern":"{}/src/*.rs"}}"#, d.display())).1, format!("{}/src/b.rs\n", d.display()));
+        assert!(run(r#"{"pattern":"*.zig"}"#).1.contains("No files"));
+        assert!(run(r#"{"pattern":"*","path":"nope"}"#).0.ends_with('✗') && run("{}").0.ends_with('✗'));
+        for i in 0..300 {
+            write_file(&d.join(format!("many/{:03}.txt", i)), "").unwrap();
+        }
+        let out = run(r#"{"pattern":"*.txt"}"#).1;
+        assert!(out.starts_with("many/000.txt\n") && out.lines().count() == crate::files::GLOB_MAX + 1 && out.contains("100 more"), "{}", out);
+    }
+
+    #[test]
+    fn grep_finds_text() {
+        let d = tmpdir("grep");
+        write_file(&d.join("src/a.rs"), "fn main() {}\nlet Needle = 1;\n").unwrap();
+        write_file(&d.join("b.txt"), "a needle; $(touch hacked) 'quote'\n").unwrap();
+        write_file(&d.join("target/c.txt"), "needle\n").unwrap();
+        write_file(&d.join("many.log"), &format!("{}\n", "row".repeat(500)).repeat(1000)).unwrap();
+        let mut a = Agent::new(d.clone());
+        let mut run = |j: &str| a.run(&call("grep", j), &AtomicBool::new(false));
+        let (label, out) = run(r#"{"pattern":"needle"}"#);
+        assert_eq!(label, "◆ grep needle");
+        assert!(out.contains("b.txt:1:a needle") && !out.contains("a.rs") && !out.contains("target") && !out.contains("./"), "{}", out);
+        let out = run(r#"{"pattern":"needle","case_insensitive":true,"glob":"*.rs"}"#).1;
+        assert!(out.contains("src/a.rs:2:") && !out.contains("b.txt"), "{}", out);
+        assert!(run(r#"{"pattern":"needle","path":"b.txt"}"#).1.contains("b.txt:1:"));
+        assert!(run(r#"{"pattern":"$(touch hacked) 'quote'"}"#).0.contains("grep"));
+        assert!(!d.join("hacked").exists(), "a pattern is never run");
+        assert!(run(r#"{"pattern":"zzzz"}"#).1.contains("No matches"));
+        assert!(run(r#"{"pattern":"-zzzz"}"#).1.contains("No matches"));
+        assert!(run(r#"{"pattern":"(","glob":"*.txt"}"#).0.starts_with("◆ grep ("));
+        assert!(run(r#"{"pattern":"x","path":"nope"}"#).0.ends_with('✗') && run("{}").0.ends_with('✗'));
+        let out = run(r#"{"pattern":"row"}"#).1;
+        assert!(out.len() < OUT_CAP + 500 && out.lines().count() <= crate::files::GREP_MAX + 3 && out.contains("more"), "{}", out.len());
+    }
+
+    #[test]
+    fn write_and_edit_are_recorded_for_undo() {
+        let d = tmpdir("undo").canonicalize().unwrap();
+        write_file(&d.join("a.txt"), "one two").unwrap();
+        let mut a = Agent::new(d.clone());
+        let no = AtomicBool::new(false);
+        a.run(&call("edit", r#"{"path":"a.txt","old":"one","new":"1"}"#), &no);
+        a.run(&call("edit", r#"{"path":"a.txt","old":"two","new":"2"}"#), &no);
+        a.run(&call("write", r#"{"path":"sub/new.txt","content":"x"}"#), &no);
+        a.run(&call("edit", r#"{"path":"none.txt","old":"a","new":"b"}"#), &no);
+        let s = std::mem::take(&mut a.undo).finish().unwrap();
+        assert_eq!(s.undo(&d, false).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one two");
+        assert!(!d.join("sub").exists());
     }
 
     #[test]

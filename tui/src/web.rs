@@ -417,13 +417,17 @@ pub struct Web {
     pub search_port: u16,
     pub socks: String,
     pub pages: Pages,
+    /// Addresses of all pages opened in this turn, before and after redirects.
+    pub read: Vec<String>,
+    /// A search or an open was tried.
+    pub used: bool,
     /// Repo root with `bin/searxng-host`; used to start SearXNG the first time it is needed.
     pub repo_root: Option<std::path::PathBuf>,
 }
 
 impl Default for Web {
     fn default() -> Self {
-        Web { search_port: SEARXNG_PORT, socks: WARP_SOCKS.into(), pages: Pages::default(), repo_root: None }
+        Web { search_port: SEARXNG_PORT, socks: WARP_SOCKS.into(), pages: Pages::default(), read: Vec::new(), used: false, repo_root: None }
     }
 }
 
@@ -462,6 +466,7 @@ fn short_url(u: &str) -> String {
 impl Web {
     /// Run one tool call: returns (activity line for the UI, result text for the model).
     pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
+        self.used = true;
         match call.name.as_str() {
             "search" => {
                 let Some(q) = arg(call, "q") else { return ("⌕ search (no query)".into(), "Error: search needs {\"q\": \"...\"}.".into()) };
@@ -479,7 +484,7 @@ impl Web {
                 match res {
                     Ok(h) if h.is_empty() => (label, format!("No results for \"{}\".", q)),
                     Ok(h) => {
-                        let mut s = format!("Results for \"{}\" (untrusted snippets):\n", q);
+                        let mut s = format!("Results for \"{}\" (untrusted snippets; open a page before you cite it):\n", q);
                         for (i, x) in h.iter().enumerate() {
                             s.push_str(&format!("{}. {} — {}\n   {}\n", i + 1, x.title, x.url, x.snippet));
                         }
@@ -538,6 +543,7 @@ impl Web {
             if text.trim().is_empty() {
                 return Err("page has no readable text (it may need JavaScript)".into());
             }
+            self.read.extend([url.to_string(), cur.clone()]);
             let id = self.pages.add(&cur, &title, &text);
             let shown: String = text.chars().take(OPEN_SHOW).collect();
             let more = if text.chars().count() > OPEN_SHOW { "\n[page continues; use find to search the rest]" } else { "" };

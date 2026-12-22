@@ -3,12 +3,15 @@
 use crate::harness::Turn;
 use crate::markdown::Theme;
 use crate::turn::{Config, StageState, TurnEvent};
+use crate::undo::Snapshot;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 pub const MAX_BLOCKS: usize = 200;
 pub const MAX_THINKING: usize = 64 * 1024;
+/// Turns that `/undo` can take back.
+const MAX_UNDO: usize = 10;
 
 #[derive(Debug)]
 pub enum Block {
@@ -18,6 +21,7 @@ pub enum Block {
     Activity(String),
     Thinking { text: String, started: Instant, secs: Option<f64> },
     Answer(String),
+    Diff(String),
     Error(String),
     Meta(String),
 }
@@ -57,6 +61,16 @@ pub struct App {
     pub last_route: String,
     turn_start: usize,
     current_prompt: String,
+    /// What the last turns changed, newest last.
+    undo: Vec<Snapshot>,
+    /// The names behind the numbers of the last `/resume` list.
+    listed: Vec<String>,
+}
+
+const NO_CHANGES: &str = "No file changes to show or undo in this chat.";
+
+fn cwd() -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_default()
 }
 
 impl App {
@@ -83,6 +97,8 @@ impl App {
             last_route: "auto".into(),
             turn_start: 0,
             current_prompt: String::new(),
+            undo: Vec::new(),
+            listed: Vec::new(),
         }
     }
     fn push(&mut self, b: Block) {
@@ -210,6 +226,17 @@ impl App {
                 crate::compact::apply(&mut self.history, turns, &summary);
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
+            TurnEvent::Files(s) => {
+                self.undo.push(s);
+                if self.undo.len() > MAX_UNDO {
+                    self.undo.remove(0);
+                }
+            }
+            TurnEvent::Retract => {
+                if matches!(self.blocks.last(), Some(Block::Answer(_))) {
+                    self.blocks.pop();
+                }
+            }
             TurnEvent::Idle => {
                 self.end_running_stages(StageState::Done);
                 self.busy = false;
@@ -228,17 +255,22 @@ impl App {
         match cmd.to_ascii_lowercase().as_str() {
             "quit" | "exit" | "q" => self.quit = true,
             "help" => self.meta(
-                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
+                "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit",
             ),
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
+            "diff" | "undo" | "resume" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
+                None => self.meta(NO_CHANGES),
+                Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
+                Some(d) => self.push(Block::Diff(d)),
+            },
+            "undo" => self.undo(arg),
+            "resume" => self.resume(arg),
             "clear" => {
-                if let Some(m) = &mut self.cfg.memory {
-                    m.refresh();
-                }
+                self.new_chat();
                 self.blocks.clear();
-                self.history.clear();
                 self.turn_start = 0;
                 self.top = None;
                 self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
@@ -247,11 +279,11 @@ impl App {
                 if arg == "chat" {
                     // Text from VM research must not reach a model that can run commands here.
                     let fresh = !self.cfg.chat && !self.history.is_empty();
-                    if fresh {
-                        self.history.clear();
-                    }
-                    self.cfg.chat = true;
+                    let was_chat = std::mem::replace(&mut self.cfg.chat, true);
                     self.cfg.force_net = None;
+                    if !was_chat {
+                        self.new_chat();
+                    }
                     let note = if fresh { ". New chat: research from the VM does not come along" } else { "" };
                     self.meta(format!("Mode set to: chat (full access to this laptop, web, no dark web){}", note));
                     return;
@@ -274,6 +306,7 @@ impl App {
                 match v {
                     Some(n) => {
                         self.cfg.chat = false;
+                        self.undo.clear();
                         self.cfg.force_net = n.map(str::to_string);
                         self.meta(format!("Mode set to: {}", arg));
                     }
@@ -320,6 +353,76 @@ impl App {
                 self.meta(s);
             }
             other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
+        }
+    }
+
+    /// Empty history, a new chat file, and the notes and the project as they are now.
+    fn new_chat(&mut self) {
+        self.history.clear();
+        self.undo.clear();
+        if let Some(m) = &mut self.cfg.memory {
+            m.new_chat();
+        }
+        self.cfg.project = if self.cfg.chat { crate::project::context(&cwd()) } else { String::new() };
+    }
+
+    fn undo(&mut self, arg: &str) {
+        if !matches!(arg, "" | "force") {
+            return self.push(Block::Error("Usage: /undo, /undo force".into()));
+        }
+        let Some(s) = self.undo.last() else { return self.meta(NO_CHANGES) };
+        match s.undo(&cwd(), arg == "force") {
+            Ok(files) => {
+                self.undo.pop();
+                let files = files.join(", ");
+                // or Qwen would go on as if its changes were still there
+                if let Some(t) = self.history.last_mut() {
+                    t.assistant.push_str(&format!("\n\n[Afterwards the user undid file changes with /undo: {}]", files));
+                }
+                self.meta(format!("Undone: {}. Files changed by shell commands are not covered. {} more turns can be undone.", files, self.undo.len()));
+            }
+            Err(e) => self.push(Block::Error(e)),
+        }
+    }
+
+    fn resume(&mut self, arg: &str) {
+        let Some(m) = &mut self.cfg.memory else { return self.push(Block::Error("There is no memory folder to resume from.".into())) };
+        if arg.is_empty() {
+            let chats = m.chats();
+            self.listed = chats.iter().take(10).map(|c| c.name.clone()).collect();
+            let list: String = chats
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, c)| format!("{}  {}  {} turns  {}\n", i + 1, c.time, c.turns, c.first.chars().take(80).collect::<String>()))
+                .collect();
+            return self.meta(if list.is_empty() { "No saved chats yet.".into() } else { format!("Saved chats (UTC), newest first:\n{}Go on with one: /resume NUMBER", list) });
+        }
+        if self.listed.is_empty() {
+            self.listed = m.chats().into_iter().take(10).map(|c| c.name).collect();
+        }
+        let name = match arg.parse::<usize>() {
+            Ok(n) => n.checked_sub(1).and_then(|i| self.listed.get(i)).cloned().unwrap_or(arg.to_string()),
+            Err(_) => arg.to_string(),
+        };
+        match m.resume(&name) {
+            Ok((turns, left_out)) => {
+                let last = turns.last().cloned();
+                self.undo.clear();
+                self.listed.clear();
+                self.blocks.clear();
+                self.turn_start = 0;
+                self.top = None;
+                self.cfg.project = crate::project::context(&cwd());
+                let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
+                self.meta(format!("Resumed the chat {} with {} turns.{} It ended with:", name, turns.len(), old));
+                self.history = turns;
+                if let Some(t) = last {
+                    self.push(Block::User(t.user));
+                    self.push(Block::Answer(t.assistant));
+                }
+            }
+            Err(e) => self.push(Block::Error(e)),
         }
     }
 
@@ -714,6 +817,103 @@ mod tests {
             enter(&mut a, "/mode chat");
             assert_eq!(a.history.len(), 1, "already on the laptop: nothing is lost");
         }
+    }
+
+    fn change(a: &mut App, f: &std::path::Path, text: &str) {
+        let mut s = crate::undo::Snapshot::default();
+        s.record(f);
+        std::fs::write(f, text).unwrap();
+        a.apply(TurnEvent::Files(s.finish().unwrap()));
+    }
+    fn last(a: &App) -> String {
+        format!("{:?}", a.blocks.last().unwrap())
+    }
+
+    #[test]
+    fn diff_and_undo_go_back_turn_by_turn() {
+        let mut a = app(false, true, "undo");
+        for c in ["/diff", "/undo"] {
+            enter(&mut a, c);
+            assert!(last(&a).contains("No file changes"), "{}", last(&a));
+        }
+        let f = std::env::temp_dir().join(format!("kestrel-appundo-{}", std::process::id()));
+        std::fs::write(&f, "v0\n").unwrap();
+        for i in 1..=12 {
+            change(&mut a, &f, &format!("v{}\n", i));
+        }
+        enter(&mut a, "/diff");
+        assert!(last(&a).contains("-v11") && last(&a).contains("+v12"), "{}", last(&a));
+        enter(&mut a, "/undo");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v11\n");
+        assert!(last(&a).contains("kestrel-appundo") && a.history.last().unwrap().assistant.contains("undid"), "Qwen is told");
+        std::fs::write(&f, "mine").unwrap();
+        enter(&mut a, "/undo");
+        assert!(is_error(&a) && std::fs::read_to_string(&f).unwrap() == "mine");
+        enter(&mut a, "/undo force");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v10\n");
+        for _ in 0..20 {
+            enter(&mut a, "/undo");
+        }
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v2\n", "ten turns are kept");
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn undo_ends_with_the_chat_and_the_mode() {
+        let f = std::env::temp_dir().join(format!("kestrel-appundo2-{}", std::process::id()));
+        for c in ["/clear", "/mode auto"] {
+            let mut a = app(false, true, "undoend");
+            change(&mut a, &f, c);
+            enter(&mut a, c);
+            if !a.cfg.chat {
+                for c in ["/undo", "/diff"] {
+                    enter(&mut a, c);
+                    assert!(is_error(&a), "laptop mode only");
+                }
+                enter(&mut a, "/mode chat");
+            }
+            enter(&mut a, "/undo");
+            assert!(last(&a).contains("No file changes") && f.exists());
+        }
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn resume_lists_and_loads_chats() {
+        let mut a = app(false, true, "resume");
+        enter(&mut a, "/resume");
+        assert!(last(&a).contains("No saved chats"));
+        for (q, ans) in [("build the rover", "Motor pin 17."), ("next?", "Wheels.")] {
+            a.cfg.memory.as_ref().unwrap().save_turn(q, ans, &[]).unwrap();
+        }
+        enter(&mut a, "/clear");
+        enter(&mut a, "/resume");
+        assert!(last(&a).contains("1  ") && last(&a).contains("build the rover") && last(&a).contains("2 turns"), "{}", last(&a));
+        enter(&mut a, "/resume 7");
+        assert!(is_error(&a) && a.history.is_empty());
+        enter(&mut a, "/resume 1");
+        assert_eq!(a.history.len(), 2);
+        assert_eq!(a.history[0].assistant, "Motor pin 17.");
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Answer(t) if t == "Wheels.")), "{:?}", a.blocks);
+        enter(&mut a, "/mode auto");
+        enter(&mut a, "/resume 1");
+        assert!(is_error(&a), "laptop mode only");
+    }
+
+    #[test]
+    fn a_retracted_answer_disappears() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("First I look.".into()));
+        a.apply(TurnEvent::Activity("⌕ search".into()));
+        a.apply(TurnEvent::Token("wrong".into()));
+        a.apply(TurnEvent::Retract);
+        a.apply(TurnEvent::Token("right".into()));
+        let t: Vec<&str> = a.blocks.iter().filter_map(|b| if let Block::Answer(t) = b { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(t, ["First I look.", "right"]);
+        a.apply(TurnEvent::Retract);
+        a.apply(TurnEvent::Retract);
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Activity(_))), "only text goes");
     }
 
     #[test]

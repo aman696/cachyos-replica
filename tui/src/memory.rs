@@ -1,20 +1,23 @@
-//! Memory that lasts between sessions (normal Qwen only): one note per Markdown file in `memory/`, and every
+//! Memory that lasts between sessions (laptop mode only): one note per Markdown file in `memory/`, and every
 //! finished chat in `chats/`. Plain files the user can read, edit and delete. Lines that look like passwords or keys
 //! are never written.
 
 use crate::engine::ToolCall;
-use crate::harness::iso_utc;
+use crate::harness::{iso_utc, Turn};
 use crate::json::{self, Val};
 use crate::sanitize;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const INDEX_CAP: usize = 6000;
 const HITS: usize = 8;
 const HIT_CAP: usize = 1500;
+/// Characters of an old chat to go on with, about 55,000 tokens.
+const RESUME_CAP: usize = 200_000;
 
 #[derive(Clone)]
 pub struct Memory {
@@ -24,6 +27,16 @@ pub struct Memory {
     /// The notes' first lines, as given to Qwen. Read once per chat: a changed prompt start would make the engine
     /// read the whole chat again.
     pub index: String,
+}
+
+/// A saved chat, for `/resume`.
+#[derive(Debug, PartialEq)]
+pub struct Chat {
+    pub name: String,
+    /// Of the last turn, UTC.
+    pub time: String,
+    pub first: String,
+    pub turns: usize,
 }
 
 struct Note {
@@ -50,14 +63,13 @@ pub fn is_memory_tool(name: &str) -> bool {
 
 impl Memory {
     pub fn open(root: PathBuf) -> Self {
-        let chat = format!("{}-{}.jsonl", iso_utc(SystemTime::now()).replace(':', "-"), std::process::id());
-        let mut m = Memory { root, chat, index: String::new() };
-        m.refresh();
+        let mut m = Memory { root, chat: String::new(), index: String::new() };
+        m.new_chat();
         m
     }
 
     /// Read the index again, for a new chat.
-    pub fn refresh(&mut self) {
+    fn refresh(&mut self) {
         self.index.clear();
         for n in self.notes() {
             let line = index_line(&n);
@@ -67,6 +79,50 @@ impl Memory {
             }
             self.index.push_str(&line);
         }
+    }
+
+    /// The next turn starts a new file in `chats/`.
+    pub fn new_chat(&mut self) {
+        static N: AtomicUsize = AtomicUsize::new(0); // two chats can start in the same second
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        self.chat = format!("{}-{}-{}.jsonl", iso_utc(SystemTime::now()).replace(':', "-"), std::process::id(), n);
+        self.refresh();
+    }
+
+    /// Saved chats without the open one, newest first.
+    pub fn chats(&self) -> Vec<Chat> {
+        let mut v: Vec<(SystemTime, Chat)> = read_dir(&self.root.join("chats"))
+            .into_iter()
+            .filter_map(|(p, text)| {
+                let name = p.file_name()?.to_str()?.strip_suffix(".jsonl")?.to_string();
+                let turns = chat_turns(&text);
+                let first = sanitize::clean(&turns.first()?.user).split_whitespace().collect::<Vec<_>>().join(" ");
+                let t = fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+                Some((t, Chat { name, time: iso_utc(t).replace('T', " ")[..16].to_string(), first, turns: turns.len() }))
+            })
+            .filter(|(_, c)| self.chat.strip_suffix(".jsonl") != Some(&c.name))
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.name.cmp(&a.1.name)));
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Go on with a saved chat: its newest turns that fit, and how many older ones were left out.
+    pub fn resume(&mut self, name: &str) -> Result<(Vec<Turn>, usize), String> {
+        // only names from the list, so a name never leads out of the folder
+        let c = self.chats().into_iter().find(|c| c.name == name).ok_or(format!("no saved chat named {}", cut(&sanitize::clean(name), 60)))?;
+        let file = format!("{}.jsonl", c.name);
+        let text = fs::read(self.root.join("chats").join(&file)).map_err(|e| format!("{}: {}", file, e))?;
+        let mut turns = chat_turns(&String::from_utf8_lossy(&text));
+        let mut size = 0;
+        let fit = turns.iter().rev().take_while(|t| {
+            size += t.user.len() + t.assistant.len();
+            size <= RESUME_CAP
+        });
+        let old = turns.len() - fit.count().max(1);
+        turns.drain(..old);
+        self.chat = file;
+        self.refresh();
+        Ok((turns, old))
     }
 
     /// Notes saved or changed since the index was read, so Qwen does not save them again.
@@ -213,6 +269,15 @@ impl Memory {
     }
 }
 
+fn chat_turns(text: &str) -> Vec<Turn> {
+    text.lines()
+        .filter_map(|l| {
+            let t = json::parse(l).ok()?;
+            Some(Turn { user: t.get_str("user")?.to_string(), assistant: t.get_str("assistant")?.to_string() })
+        })
+        .collect()
+}
+
 fn index_line(n: &Note) -> String {
     format!("- {}: {}\n", n.name, cut(n.text.lines().next().unwrap_or(""), 160))
 }
@@ -344,6 +409,48 @@ mod tests {
         assert_eq!(files(m.root.join("memory")).len(), 2);
         m.refresh();
         assert_eq!(m.added(), "");
+    }
+
+    #[test]
+    fn chats_can_be_resumed() {
+        let mut m = mem("resume");
+        assert!(m.chats().is_empty());
+        m.chat = "2026-01-01T10-00-00Z-1.jsonl".into();
+        m.save_turn("build the\nrover", "Motor pin 17.", &["$ ls".into()]).unwrap();
+        m.save_turn("next?", "Wheels.", &[]).unwrap();
+        assert!(m.chats().is_empty(), "the open chat is not listed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        m.chat = "2026-01-02T10-00-00Z-1.jsonl".into();
+        m.save_turn("second chat", "ok", &[]).unwrap();
+        std::fs::write(m.root.join("chats/broken.jsonl"), "{nonsense\n").unwrap();
+        m.new_chat();
+        let names = |m: &Memory| m.chats().iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&m), ["2026-01-02T10-00-00Z-1", "2026-01-01T10-00-00Z-1"], "newest first");
+        let c = &m.chats()[1];
+        assert!(c.first == "build the rover" && c.turns == 2 && c.time.len() == 16, "{:?}", c);
+        let (h, left_out) = m.resume("2026-01-01T10-00-00Z-1").unwrap();
+        assert_eq!(h.iter().map(|t| (t.user.as_str(), t.assistant.as_str())).collect::<Vec<_>>(), [("build the\nrover", "Motor pin 17."), ("next?", "Wheels.")]);
+        assert_eq!(left_out, 0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        m.save_turn("third", "ok", &[]).unwrap();
+        m.new_chat();
+        assert_eq!((m.chats()[0].first.as_str(), m.chats()[0].turns), ("build the rover", 3), "it goes on in the same file");
+        for bad in ["../memory/x", "", "nope", "broken"] {
+            assert!(m.resume(bad).is_err(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn a_huge_chat_is_resumed_from_its_newest_part() {
+        let mut m = mem("resumelong");
+        for i in 0..5 {
+            m.save_turn(&format!("q{}", i), &"word ".repeat(16_000), &[]).unwrap();
+        }
+        let name = m.chat.trim_end_matches(".jsonl").to_string();
+        m.new_chat();
+        m.chat = "other.jsonl".into();
+        let (h, left_out) = m.resume(&name).unwrap();
+        assert!(h.last().unwrap().user == "q4" && left_out == 5 - h.len() && left_out > 0, "{}", left_out);
     }
 
     #[test]

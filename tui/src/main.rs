@@ -15,7 +15,11 @@ mod opener;
 mod memory;
 mod compact;
 mod sanitize;
+mod cite;
+mod files;
+mod project;
 mod think;
+mod undo;
 mod turn;
 mod agent;
 mod web;
@@ -69,6 +73,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         check_engine: false,
         profile: None,
         think: Default::default(),
+        project: String::new(),
         force_net: None,
         prompt: Vec::new(),
         port: engine::DEFAULT_PORT,
@@ -232,7 +237,10 @@ fn print_events(
                 let _ = out.flush();
                 wrote_tokens = true;
             }
-            TurnEvent::Usage { .. } | TurnEvent::Idle => {}
+            TurnEvent::Usage { .. } | TurnEvent::Idle | TurnEvent::Files(_) => {}
+            TurnEvent::Retract => {
+                let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass the check (unread sources or a broken tool call)]\n");
+            }
             TurnEvent::Compacted { turns, summary } => compact::apply(history, turns, &summary),
             TurnEvent::Confirm(summary, reply) => {
                 let _ = reply.send(confirm(&summary));
@@ -364,6 +372,9 @@ fn main() {
     let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     if let Some(d) = data {
         cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
+    }
+    if cfg.chat {
+        cfg.project = project::context(&env::current_dir().unwrap_or_default());
     }
     LazyLock::force(&opener::OPENER); // the session starts now
     let exit_code = if !cfg.prompt.is_empty() {
@@ -573,7 +584,7 @@ mod tests {
             ctx = m[1].1.clone();
             Ok("It is listed but could not be loaded [u1].".into())
         }).unwrap();
-        assert!(ctx.contains("[u1] (could not be loaded) Epstein Library") && src.contains("[u1] `http://lib.onion/`"), "{} {}", ctx, src);
+        assert!(ctx.contains("[u1] (could not be loaded) Epstein Library") && src.contains("not read (no sources)**\n- [u1] `http://lib.onion/`") && !src.contains("**Sources"), "{} {}", ctx, src);
         let d = env::temp_dir().join(format!("kestrel-pages-{}", harness::slug("t")));
         fs::create_dir_all(&d).unwrap();
         let line = "{\"url\":\"https://a.example/\",\"text\":\"hello\"}\n";
