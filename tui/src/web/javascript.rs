@@ -18,7 +18,7 @@ const JS_TERMINATE_MS: &str = "16000";
 const JS_WAIT_MS: &str = "11000";
 
 /// First executable `name` on PATH.
-pub(super) fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|d| d.join(name))
@@ -26,7 +26,7 @@ pub(super) fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// A child that leads its own process group; the whole group is killed when this is dropped.
-struct Group(Child);
+pub(crate) struct Group(pub(crate) Child);
 
 impl Drop for Group {
     fn drop(&mut self) {

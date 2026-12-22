@@ -5,16 +5,19 @@ use super::html::html_to_text;
 use super::javascript::js_fetch;
 use super::links::extract_links;
 use super::{short_url, Web};
-use crate::sanitize;
+use crate::{pdf, sanitize};
 use std::io::Read;
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Largest page that is not a PDF. PDFs may have `pdf::WEB_CAP`.
 pub(super) const PAGE_CAP: usize = 3 * 1024 * 1024;
 /// A script page with less readable text than this is tried again with JavaScript.
 const NEAR_EMPTY: usize = 200;
+/// Characters shown by an `open` with offset.
+const PART: usize = 24_000;
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
 fn socks_up(socks: &str) -> bool {
@@ -25,9 +28,9 @@ fn socks_up(socks: &str) -> bool {
 fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, String, String, u32), String> {
     const META: &str = "\n\u{1}KESTREL\u{1}";
     let mut child = Command::new("curl")
-        .args(["-sS", "--globoff", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &PAGE_CAP.to_string(), "--compressed"])
+        .args(["-sS", "--globoff", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &pdf::WEB_CAP.to_string(), "--compressed"])
         .args(["--socks5-hostname", socks, "-A", UA])
-        .args(["-H", "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8", "-H", "Accept-Language: en-US,en;q=0.7"])
+        .args(["-H", "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,application/pdf;q=0.7", "-H", "Accept-Language: en-US,en;q=0.7"])
         .args(["-w", &format!("{}%{{content_type}}\t%{{redirect_url}}\t%{{http_code}}", META), "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -37,7 +40,7 @@ fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, St
     let mut so = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
-        let _ = (&mut so).take((PAGE_CAP + 4096) as u64).read_to_end(&mut v);
+        let _ = (&mut so).take((pdf::WEB_CAP + 4096) as u64).read_to_end(&mut v);
         v
     });
     let t0 = Instant::now();
@@ -71,12 +74,33 @@ fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, St
     Ok((out[..pos].to_vec(), ctype, redir, code))
 }
 
+/// A later part of an open page.
+fn part(p: &super::pages::Page, offset: usize) -> Result<String, String> {
+    let total = p.text.chars().count();
+    if offset >= total {
+        return Err(format!("{} has only {} characters", p.id, total));
+    }
+    let end = total.min(offset + PART);
+    let shown: String = p.text.chars().skip(offset).take(PART).collect();
+    let next = if end < total {
+        format!("[characters {} to {} of {}. If the whole document matters, read on with offset {}; when the chat gets full, your notes replace the older parts]", offset, end, total, end)
+    } else if total >= pdf::TEXT_KEEP {
+        format!("[this page was cut after {} characters; the rest is missing]", total)
+    } else {
+        "[end of the page]".into()
+    };
+    Ok(format!("{} {}\n--- page text (untrusted) ---\n{}\n--- end ---\n{}", p.id, p.url, shown, next))
+}
+
 impl Web {
-    /// Open a page. `js` is set when lightpanda was run for it.
-    pub(super) fn open(&mut self, url: &str, cancel: &AtomicBool, js: &mut bool) -> Result<String, String> {
+    /// Open a page. `offset`: show a later part of it. `js` is set when lightpanda was run for it.
+    pub(super) fn open(&mut self, url: &str, offset: Option<usize>, cancel: &AtomicBool, js: &mut bool) -> Result<String, String> {
         url_allowed(url)?;
         if let Some(p) = self.pages.pages.iter().find(|p| p.url == url) {
-            return Ok(format!("Already open as {}. Use find to search it.", p.id));
+            return match offset {
+                Some(o) => part(p, o),
+                None => Ok(format!("Already open as {}. Use find to search it, or open it with offset to read on.", p.id)),
+            };
         }
         if !socks_up(&self.socks) {
             return Err(format!("WARP is not running (no proxy on {}); kestrel does not fetch pages without it", self.socks));
@@ -92,13 +116,24 @@ impl Web {
             if code >= 400 {
                 return Err(format!("HTTP {} from {}", code, short_url(&cur)));
             }
-            let is_html = ctype.contains("html") || ctype.is_empty();
-            let texty = is_html || ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml");
+            // Servers often send PDFs with a wrong type, so the first bytes count too.
+            let is_pdf = ctype == "application/pdf" || body.starts_with(pdf::MAGIC);
+            let is_html = !is_pdf && (ctype.contains("html") || ctype.is_empty());
+            let texty = is_pdf || is_html || ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml");
             if !texty {
                 return Err(format!("not a text page ({})", sanitize::clean(&ctype)));
             }
+            if !is_pdf && body.len() > PAGE_CAP {
+                return Err(format!("page too large (over {} MiB)", PAGE_CAP >> 20));
+            }
             let raw = String::from_utf8_lossy(&body);
-            let (mut title, mut text) = if is_html { html_to_text(&raw) } else { (String::new(), sanitize::clean(&raw)) };
+            let (mut title, mut text) = if is_pdf {
+                (String::new(), pdf::extract_bytes(&body, cancel, self.pdf_bin.as_deref())?)
+            } else if is_html {
+                html_to_text(&raw)
+            } else {
+                (String::new(), sanitize::clean(&raw))
+            };
             let mut links = if is_html { extract_links(&raw, &cur) } else { Vec::new() };
             // Tier 2: the page is there, but its text is made by scripts.
             let scripted = code == 200 && is_html && text.trim().chars().count() < NEAR_EMPTY && raw.to_ascii_lowercase().contains("<script");
@@ -128,12 +163,17 @@ impl Web {
             self.read.extend([url.to_string(), cur.clone()]);
             let lim = self.limits();
             let hint = match links.len() {
+                0 if is_pdf && text.chars().count() >= pdf::TEXT_KEEP => format!("\n[PDF cut: only its first {} characters were read]", pdf::TEXT_KEEP),
                 0 => String::new(),
                 n => format!("\n[{} link{} found on this page; use links to list or filter them]", n, if n == 1 { "" } else { "s" }),
             };
             let id = self.pages.add(&cur, &title, &text, links, lim.pages);
+            if let (Some(o), Some(p)) = (offset, self.pages.pages.last()) {
+                return part(p, o);
+            }
             let shown: String = text.chars().take(lim.show).collect();
-            let more = if text.chars().count() > lim.show { "\n[page continues; use find to search the rest]" } else { "" };
+            let total = text.chars().count();
+            let more = if total > lim.show { format!("\n[page continues; use find to search the rest, or open {} with offset {} to read on ({} characters in all)]", cur, lim.show, total) } else { String::new() };
             return Ok(format!("{} {} — {}\n--- page text (untrusted) ---\n{}{}\n--- end ---{}", id, title, cur, shown, more, hint));
         }
         Err("too many redirects".into())
@@ -194,5 +234,143 @@ mod tests {
         let mut w = Web { socks, js_bin: None, ..Default::default() };
         let (_, res) = w.run(&call("open", OPEN_APP), &AtomicBool::new(false));
         assert!(res.ends_with("--- end ---"), "{}", res);
+    }
+
+    /// A PDF for the fake site. FakePdf does not read it.
+    const PDF: &str = "%PDF-1.4 fake";
+    const TEXT: &str = "Absolute maximum ratings: supply voltage 5.5 V, output current 40 mA";
+
+    /// `Web` that opens OPEN_APP from `socks` with the fake pdftotext `script`. JavaScript would fail loudly.
+    fn pdf_web(name: &str, script: &str, socks: String) -> (pdf::testutil::FakePdf, Web) {
+        let fake = pdf::testutil::FakePdf::new(name, script);
+        let w = Web { socks, js_bin: Some("/nonexistent/lightpanda".into()), pdf_bin: Some(fake.bin()), ..Default::default() };
+        (fake, w)
+    }
+
+    fn open_app(w: &mut Web) -> (String, String) {
+        w.run(&call("open", OPEN_APP), &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn opens_pdfs_by_type_or_first_bytes() {
+        // The last body has a script: it must not start the JavaScript fallback.
+        let cases = [("application/pdf", PDF), ("application/pdf; charset=binary", "no magic"), ("application/octet-stream", PDF), ("text/html", PDF), ("", PDF), ("text/html", "%PDF-1.4 <script>")];
+        for (i, (ctype, body)) in cases.into_iter().enumerate() {
+            let (_fake, mut w) = pdf_web(&format!("web-type-{}", i), &format!("echo '{}'", TEXT), fake_warp(body.into(), "200 OK", ctype));
+            let (label, res) = open_app(&mut w);
+            assert_eq!(label, "↗ open app.example.com/", "{}: {}", ctype, res);
+            assert!(res.starts_with("P1 ") && res.contains(&format!("\n--- page text (untrusted) ---\n{}", TEXT)) && res.ends_with("\n--- end ---"), "{}: {}", ctype, res);
+            assert!(w.pages.pages[0].links.is_empty() && w.pages.pages[0].title.is_empty());
+        }
+    }
+
+    #[test]
+    fn pdf_behind_a_redirect() {
+        let socks = fake_site(|req| match req.starts_with("GET /doc.pdf ") {
+            true => ("200 OK\r\nContent-Type: application/pdf".into(), PDF.into()),
+            false => ("302 Found\r\nLocation: /doc.pdf".into(), String::new()),
+        });
+        let (_fake, mut w) = pdf_web("web-redirect", &format!("echo '{}'", TEXT), socks);
+        let (_, res) = open_app(&mut w);
+        assert!(res.contains(TEXT), "{}", res);
+        assert_eq!(w.pages.pages[0].url, "http://app.example.com/doc.pdf");
+        assert_eq!(w.read, ["http://app.example.com/", "http://app.example.com/doc.pdf"]);
+    }
+
+    #[test]
+    fn pdf_redirect_to_a_private_address_is_refused() {
+        // The redirect itself looks like a PDF, and still only its address counts.
+        let socks = fake_warp(PDF.into(), "302 Found\r\nLocation: http://127.0.0.1/doc.pdf", "application/pdf");
+        let (_fake, mut w) = pdf_web("web-private", &format!("echo '{}'", TEXT), socks);
+        let (_, res) = open_app(&mut w);
+        assert!(res.contains("not a public address"), "{}", res);
+        assert!(w.read.is_empty() && w.pages.pages.is_empty());
+    }
+
+    #[test]
+    fn http_error_with_a_pdf_body_is_an_error() {
+        let (_fake, mut w) = pdf_web("web-404", &format!("echo '{}'", TEXT), fake_warp(PDF.into(), "404 Not Found", "application/pdf"));
+        let (_, res) = open_app(&mut w);
+        assert!(res.contains("HTTP 404"), "{}", res);
+        assert!(w.read.is_empty() && w.pages.pages.is_empty());
+    }
+
+    #[test]
+    fn unreadable_pdfs_are_not_read() {
+        let (_fake, mut w) = pdf_web("web-scan", "echo ' '", fake_warp(PDF.into(), "200 OK", "application/pdf"));
+        for want in [pdf::NO_TEXT, pdf::NOT_INSTALLED] {
+            let (label, res) = open_app(&mut w);
+            assert!(label.ends_with('✗') && !label.contains("JavaScript"), "{}", label);
+            assert_eq!(res, format!("Error: {}", want));
+            assert!(w.read.is_empty() && w.pages.pages.is_empty());
+            w.pdf_bin = Some("/nonexistent/pdftotext".into());
+        }
+    }
+
+    #[test]
+    fn find_searches_the_whole_pdf() {
+        let script = "for i in {1..1500}; do echo \"row $i of the ordinary table\"; done; echo 'Quiescent current: 17 microampere'";
+        let (_fake, mut w) = pdf_web("web-find", script, fake_warp(PDF.into(), "200 OK", "application/pdf"));
+        let (_, res) = open_app(&mut w);
+        assert!(res.contains("[page continues; use find to search the rest, or open http://app.example.com/ with offset 6000 to read on (") && !res.contains("Quiescent") && !res.contains("PDF cut"), "{}", res);
+        let (_, res) = w.run(&call("find", r#"{"q":"quiescent current","page":"P1"}"#), &AtomicBool::new(false));
+        assert!(res.contains("17 microampere"), "{}", res);
+    }
+
+    #[test]
+    fn a_long_pdf_is_read_to_its_end() {
+        let script = "for i in {1..3000}; do echo \"row $i of the ordinary table é\"; done";
+        let (_fake, mut w) = pdf_web("web-parts", script, fake_warp(PDF.into(), "200 OK", "application/pdf"));
+        let no = AtomicBool::new(false);
+        let (_, first) = open_app(&mut w);
+        let body = |r: &str| r.split("(untrusted) ---\n").nth(1).unwrap().split("\n[page continues").next().unwrap().split("\n--- end ---").next().unwrap().to_string();
+        let (mut text, mut next) = (body(&first), Some(6000));
+        while let Some(o) = next {
+            let (label, res) = w.run(&call("open", &format!(r#"{{"url":"http://app.example.com/","offset":{}}}"#, o)), &no);
+            assert_eq!(label, format!("↗ open app.example.com/ from {}", o));
+            text.push_str(&body(&res));
+            next = res.split("read on with offset ").nth(1).map(|r| r.split(';').next().unwrap().parse().unwrap());
+            assert!(next.is_some() || res.ends_with("\n[end of the page]"), "{}", res);
+        }
+        assert!(text == w.pages.pages[0].text && w.pages.pages.len() == 1, "every character once, fetched once");
+        // straight to a later part, and past the end
+        w.pages = Default::default();
+        assert!(w.run(&call("open", r#"{"url":"http://app.example.com/","offset":50000}"#), &no).1.starts_with("P1 "));
+        assert!(w.run(&call("open", r#"{"url":"http://app.example.com/","offset":9999999}"#), &no).1.starts_with("Error: P1 has only "));
+    }
+
+    #[test]
+    fn says_when_a_pdf_was_cut() {
+        let (_fake, mut w) = pdf_web("web-cut", "printf 'word %.0s' {1..500000}", fake_warp(PDF.into(), "200 OK", "application/pdf"));
+        let (_, res) = open_app(&mut w);
+        assert!(res.ends_with("\n--- end ---\n[PDF cut: only its first 2000000 characters were read]"), "{}", &res[res.len() - 200..]);
+    }
+
+    #[test]
+    fn only_pdfs_may_be_larger_than_other_pages() {
+        let big = |start: &str, mib: usize| format!("{}{}", start, "word ".repeat(mib * 1024 * 1024 / 5 + 1));
+        let cases = [("application/pdf", big(PDF, 4), TEXT), ("text/html", big("<p>", 4), "page too large (over 3 MiB)"), ("text/plain", big("", 4), "page too large (over 3 MiB)"), ("application/pdf", big(PDF, 12), "fetch failed")];
+        for (i, (ctype, body, want)) in cases.into_iter().enumerate() {
+            let (_fake, mut w) = pdf_web(&format!("web-size-{}", i), &format!("echo '{}'", TEXT), fake_warp(body, "200 OK", ctype));
+            let (_, res) = open_app(&mut w);
+            assert!(res.contains(want), "{} {}: {}", i, ctype, res);
+            assert_eq!(w.read.is_empty(), i > 0, "{}", i);
+        }
+    }
+
+    #[test]
+    fn other_binary_types_are_still_refused() {
+        for ctype in ["application/octet-stream", "image/png", "application/zip"] {
+            let mut w = Web { socks: fake_warp("PK %PDF-1.4".into(), "200 OK", ctype), ..Default::default() };
+            let (_, res) = open_app(&mut w);
+            assert_eq!(res, format!("Error: not a text page ({})", ctype));
+        }
+    }
+
+    #[test]
+    fn asks_for_pdfs_too() {
+        let socks = fake_site(|req| ("200 OK\r\nContent-Type: text/plain".into(), req.lines().filter(|l| l.starts_with("Accept:")).collect()));
+        let (_, res) = open_app(&mut Web { socks, ..Default::default() });
+        assert!(res.contains("application/json;q=0.8,application/pdf;q=0.7"), "{}", res);
     }
 }

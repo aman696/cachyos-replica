@@ -1,6 +1,7 @@
 //! The pages opened during one turn, `find` over their text and `links` over their links.
 
-const TEXT_KEEP: usize = 200_000;
+use crate::pdf::TEXT_KEEP;
+
 /// Links and characters shown by one `links` call.
 const LINKS_SHOWN: usize = 40;
 const LINKS_CHARS: usize = 8000;

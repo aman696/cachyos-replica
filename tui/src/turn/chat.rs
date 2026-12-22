@@ -231,7 +231,7 @@ pub(super) fn run_chat(
     for step in 0..=CHAT_MAX_STEPS {
         let last = step == CHAT_MAX_STEPS;
         if last {
-            turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found."));
+            turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;
         let body = chat_request(cfg, think, &turn.msgs, if last { None } else { defs.as_ref() });

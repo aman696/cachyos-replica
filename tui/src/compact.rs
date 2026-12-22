@@ -14,7 +14,8 @@ pub const ASK: &str = "Pause the task. The older part of this chat is about to b
     User decisions & exclusions (do not override) (what the user decided, wished for, ruled out or said not to touch, close to their own words, \
     also if said only once; carry over every one from an earlier summary); \
     Decisions you made yourself; Files changed; Done; Still to do. Keep everything from an earlier summary that still matters. Only what is in the chat, no guesses. \
-    At most 900 words. Do not call tools and do not answer the user now.";
+    At most 900 words. If you are reading a long document in parts, add the heading Document notes, with up to 600 words more: its path or URL, the offset to \
+    read on from, and what every part so far says that matters for the task, with exact values and section names; carry over the notes on earlier parts. Do not call tools and do not answer the user now.";
 
 /// What to replace: messages 1..cut, which hold the first `turns` earlier turns.
 #[derive(Debug, PartialEq)]
@@ -81,7 +82,7 @@ mod tests {
     fn the_summary_keeps_what_the_user_decided() {
         assert_eq!(ASK.matches("; User decisions & exclusions (do not override) (").count(), 1);
         assert!(ASK.contains("; Decisions you made yourself;"), "its own heading");
-        assert!(ASK.contains("At most 900 words."));
+        assert!(ASK.contains("At most 900 words.") && ASK.contains("the offset to read on from"));
         assert_eq!(COMPACT_AT, 90_000);
     }
 
