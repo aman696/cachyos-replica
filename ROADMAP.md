@@ -17,7 +17,7 @@
 | M6.6 | Deep-search test: short scout run, 1 web + 1 onion query, no builder | Done: 20 verified notes from 4 sources (2 onion), 0 refused, 65 s (`docs/benchmarks/m6.6/`) |
 | S1–S5 | Deep search: `network = "tor"`, SearXNG VM + engine plug-ins, scout, gate, `cachy-research` | Done, merged (ADR 0012) |
 | S6 | Evaluation, 20 questions, plain vs short | Done 40/40: plain 6.6 / short 9.6 notes per run, 0 refused; answer-key coverage 49% / 46% (`search/docs/benchmarks/`) |
-| Search+ | Improve the searcher as a whole: sources, reading, fact checks, both scouts, speed, privacy, tests, ease of use | Moved to its own private repo **deepscout** (submodule at `search/`); to-do and v2 plan in `search/docs/` |
+| Search+ | Improve the searcher as a whole: sources, reading, fact checks, both scouts, speed, privacy, tests, ease of use | Moved to its own repo **deepscout** (submodule at `search/`); to-do and v2 plan in `search/docs/` |
 | NET | `network = "none" \| "internet"`: no NIC; host filter → Cloudflare WARP; public 80/443 only; fail closed (ADR 0011) | Done: 122 host checks; live VM test 14/14 (`scripts/test-net-vm.sh`); WARP drop fails closed (2026-12-19) |
 
 | Audit | Four audit rounds of both repos + A-to-Z follow-up (2026-12-20): security/parity/perf fixes, lint + CI extended | Done: host 16 suites (incl. `kestrel-tui`, `jsfetch`, `repair`), KVM 11/11 |

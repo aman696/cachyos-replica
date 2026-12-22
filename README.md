@@ -60,7 +60,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
 | `research/` | Original research study and evidence (root `SHA256SUMS`) |
 | `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage; **[HANDOFF.md](docs/HANDOFF.md)** for the next agent |
-| `search/` | Deep search engine: the private **deepscout** repo as a git submodule (`git submodule update --init`) |
+| `search/` | Deep search engine: the **deepscout** repo as a git submodule (`git submodule update --init`) |
 | `RESULTS.md` | Milestone log with measured results |
 
 Not in the repository (see `.gitignore`): `runs/` evidence (real agent conversations, serial logs, checkpoints), VM images and layers (on `/mnt/shared/AI/vm`), machine trust records (`trust/*.json`), caches.
@@ -71,7 +71,7 @@ Threat model and reporting: [SECURITY.md](SECURITY.md). Notes for AI coding sess
 
 ## Repository
 
-Hosted privately on GitHub: `https://github.com/aman696/cachyos-replica` (visibility **private**, confirmed 2026-12-16 with `gh repo view`). Do not make it public or add a license without the owner's decision.
+On GitHub: `https://github.com/aman696/cachyos-replica`, public since 2026-12-22 (the owner's decision). No license yet: the code can be read, but all rights stay with the owner. Do not add a license without the owner's decision.
 
 CI: GitHub Actions `host-tests` runs `make test` and `make lint` on every push (no secrets, KVM or images). On the 2-core runner the cachy unit suites run under a 4-CPU fixture. The search tests are skipped there (CI cannot read the private deepscout submodule without a token); deepscout runs them in its own CI. Locally `make test` runs all 13 suites.
 

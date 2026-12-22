@@ -30,7 +30,7 @@ host gate that checks everything it brings back, and a builder VM with no networ
 - He uses the **fish** shell; Claude Code's own shell here is **zsh** (see gotchas).
 - His email is private: never put it in commits, requests or files. Commits use the GitHub noreply identity
   `aman696 <76240260+aman696@users.noreply.github.com>` and end with the `Co-Authored-By:` line for the model.
-- Repos are **private**. Do not make anything public or choose a license without him.
+- Both repos are **public** since 2026-12-22 (his decision): never commit private data. No license without him.
 
 ## 3. Rules that must not be broken (summary; full list in AGENTS.md)
 
@@ -73,12 +73,12 @@ tools/agent/MCP/media/static-file flags); the default stays Strata `--offline`.
 
 ## 5. Repositories, branches, CI
 
-- **aman696/cachyos-replica** (private): VMs, network filter, relay, M2–M6, `bin/*`. Default branch `main`;
+- **aman696/cachyos-replica** (public): VMs, network filter, relay, M2–M6, `bin/*`. Default branch `main`;
   feature branches per milestone; Conventional Commits; merge with `--no-ff`. Tag `v1.0.0`. `VERSION` = 1.1.0-dev.
-- **aman696/deepscout** (private, created 2026-12-19): the search engine, history split out of `search/` with
+- **aman696/deepscout** (public, created 2026-12-19): the search engine, history split out of `search/` with
   `git subtree split`. Used here as a **git submodule at `search/`**, pinned to a commit. To update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search && git commit`.
-- CI: `make test` on GitHub for cachy; the cachy CI **cannot read the private submodule** (no token, on purpose), so
+- CI: `make test` on GitHub for cachy; the cachy CI does not check out the submodule, so
   `scripts/test-host.sh` prints `SKIP search-unit` there. deepscout has its own CI (171 search + 32 upgrade checks,
   plus `./lint.sh`). Locally `make test` runs everything (13 suites, 772 checks). Both CIs also run lint
   (ruff pyflakes + shellcheck; locally `make lint`, tools installed with `uv tool install`, no sudo).
