@@ -37,7 +37,7 @@
 
 - WARP must be running. Without it nothing is fetched, and the exit code is 3.
 - On battery, or when Qwen is already in use, it does nothing. The next run catches up.
-- Do not start `kestrel` while a run is going: it would share the Qwen of that run, which stops when the run ends.
+- You can open `kestrel` while a run is going: Qwen keeps running until the last one that uses it ends. The run then leaves the rest of its items for next time.
 - If Qwen fails, you still get the titles and links, with the reason.
 - An item counts as seen only after it is in the digest. If a run is stopped half-way, the next one repeats it.
 - At most 30 items per run get a summary (`max_items`, up to 90); the rest are listed. Qwen is started once per 15 items.

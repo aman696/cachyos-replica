@@ -21,9 +21,15 @@ The table is about the **VMs**. `kestrel` in laptop mode is different by decisio
 ## kestrel: laptop mode and VM modes
 
 - **Laptop mode has full access and no OS sandbox.** The model runs commands and edits files as the user, without asking. This is the owner's decision. A planted instruction that fools the model can therefore do anything the user can.
-- **Laptop mode has no dark web**: `--net tor` and `/mode dark` are refused there.
-- **VM modes are the quarantine** for the dark web: no host mounts, framed serial export, every result checked by `search/gate.py`, and no laptop tools or memory.
+- `bash` has a memory limit (4 GiB) and a time limit (120 s). They stop runaway commands, not attacks.
+- **Laptop mode has no dark web**: `--net tor` and `/mode dark` are refused there. `bash` also refuses the usual Tor commands, but that is only a word filter.
+- **The web tools** fetch only through WARP, never from local, private or onion addresses. Commands in `bash` (such as `curl`) use the normal connection and show the real IP address. With Lightpanda installed, a page's JavaScript runs on the laptop, in Lightpanda, with an almost empty environment and a time limit of 19 s, but without a sandbox.
+- **Computer use** (`--computer-use`, off by default, laptop mode only) lets Qwen act in desktop windows and use the servers in `mcp.toml`, which run as the user. Once web text is in the chat, each changing action needs a yes. `bash`, `write` and `edit` never ask. Gaps: [docs/usage/computer-use.md](docs/usage/computer-use.md#when-kestrel-asks-you).
+- **`kestrel watch`** reads feeds with nobody watching, so it gives Qwen no tools and uses the answers only as plain text.
+- **VM modes are the quarantine** for the dark web (`kestrel dark`, `--net tor`): no host mounts, framed serial export, every result checked by `search/gate.py`, and no laptop tools or memory.
 - Going from a VM mode to laptop mode starts a new chat, so research text does not reach the laptop tools.
+
+`scripts/test-injection-kestrel.py` tests planted instructions against the live model. Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
 
 ## Rules for contributors and agents
 

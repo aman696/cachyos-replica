@@ -20,7 +20,11 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 
 - **Laptop mode has full access to the laptop and no OS sandbox.** This is Aman's decision. Do not add bubblewrap or another sandbox.
 - **The VM is only for dark-web and Tor quarantine.** Never weaken it: no host mounts, export only over the framed serial channel, every result checked on the host by `search/gate.py`, no Tor in laptop mode, and a new chat when going from VM to laptop.
-- The mode sets the limits, not the model. Both models follow the same rules.
+- The mode sets the limits, not the model. Both models follow the same rules. `kestrel dark` always uses the abliterated model; `kestrel --net tor` uses the chosen one.
+- **Computer use (`--computer-use`, `tui/src/mcp.rs`) only in laptop mode**, never with the VM or Tor. That includes every server in `mcp.toml`.
+- **Once web text is in the chat, every changing computer-use action needs the user's yes.** Do not weaken this or add tools to the list that never asks.
+- **`scripts/kestrel-watch` must stay without tools.** Nobody watches it and it reads untrusted text: call kestrel only with `--plain --auto --net none`, fetch only through WARP.
+- The memory limit of `bash` (`KESTREL_BASH_MEM`) stops runaway commands. It is not a sandbox; do not turn it into one.
 - kestrel stays **single-agent and single-slot**: no multi-agent Qwen, no `--slots 2`.
 - **No new Cargo dependencies** in `tui/Cargo.toml`. Builds and tests must work with `--offline`.
 

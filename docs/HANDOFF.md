@@ -1,6 +1,6 @@
 # Handoff for the next agent
 
-Updated 2026-12-22, after the repo was flattened. Read this, then [AGENTS.md](../AGENTS.md) (hard rules), then
+Updated 2026-12-22, after the repo was flattened and kestrel got its shortcuts (branch `refactor/lean-kestrel`, not merged yet). Read this, then [AGENTS.md](../AGENTS.md) (hard rules), then
 [ROADMAP.md](../ROADMAP.md). The search engine has its own handoff: [search/HANDOFF.md](../search/HANDOFF.md).
 The original brief of 2026-12-16 is merged here; the file itself is in the git tag `archive/pre-restructure-2026-12`.
 
@@ -79,7 +79,7 @@ RTX away from Strata.
 | `vm/relay/` | model relay (`relay.py`, `relay_guest.py`) and engine check (`engine_gate.py`) |
 | `net/` | host network filter, guest proxy, service channel |
 | `search/` | **deepscout** submodule |
-| `bin/`, `scripts/` | launchers; tests, lint, SearXNG install |
+| `bin/`, `scripts/` | launchers; `kestrel-watch`, tests, lint, SearXNG install |
 | `trust/`, `docs/` | image hashes; documentation |
 | `runs/` | local evidence, git-ignored (older runs in `runs/archive/`) |
 
@@ -113,8 +113,19 @@ host (Linux)                                         guest (KVM, direct kernel b
         └─ services: <name>.cachy:80 ─ net/svc.py ─ another session's svc.sock (used for SearXNG)
 ```
 
-- **kestrel, laptop mode:** `bash`, `read`, `write`, `edit`, web search through host SearXNG and WARP, memory. No dark web.
+- **kestrel, laptop mode:** `bash`, `read`, `write`, `edit`, `glob`, `grep`, `open_result`, web search through host SearXNG and
+  WARP, memory, dossiers. No dark web. Pages that need JavaScript go through Lightpanda, if it is on `PATH`.
 - **kestrel, VM modes:** research in the scout VM, for either model. No laptop tools, files or memory.
+  `kestrel dark` always takes the abliterated model; `kestrel --net tor` takes the chosen one.
+- **Loop guard:** a call that gave the same result 3 times is not run again; at most 40 tool steps per question.
+- **Memory limit:** each `bash` command runs in a systemd scope (`KESTREL_BASH_MEM`, 4G). Not a sandbox.
+- **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
+  security and visual design; high only for proofs and hard maths. Never off with links, sums, file paths, deep research, or
+  the abliterated model in laptop mode.
+- **Computer use (`mcp.rs`, `--computer-use`):** laptop mode only, also for the servers in `mcp.toml`. Once web text is in the
+  chat, each changing action asks first. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
+- **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
+  `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
   Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
 - **Deep search:** scout VM without execution power → `search/gate.py` on the host → Aman approves → builder VM
   without network, with only the approved notes.
@@ -123,7 +134,9 @@ host (Linux)                                         guest (KVM, direct kernel b
 
 ## 7. How to run things
 
-Daily: `kestrel`, `kestrel --abliterated` (`kestrel --help` lists the rest). By hand:
+Daily: `kestrel`, `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel watch`; options `--low-ram`, `--computer-use`. The full
+list, test options and all environment variables are in the [README](../README.md). After a code change, rebuild with
+`cargo build --release --offline --manifest-path tui/Cargo.toml`: `bin/kestrel` runs the release build. By hand:
 
 ```
 cachy create FILE.toml | start NAME [--attach] | exec NAME -- CMD | stop NAME | destroy NAME --yes | list
@@ -163,9 +176,12 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 | 12-20 | Gate needs page snapshots and distrusts `run.json` | the scout VM could skip the quote check or inject links |
 | 12-20 | Lint = pyflakes, shellcheck warnings, clippy; no style rules | catch bugs without churn |
 | 12-22 | kestrel: the **mode** sets the limits, not the model | laptop mode = full access, no dark web; VM = dark web, no laptop |
-| 12-22 | No OS sandbox (such as bubblewrap) in laptop mode | he wants full access; with thinking on, Qwen resisted 16/16 planted instructions, and 0/144 AgentDojo banking attacks worked. Neither test ran inside kestrel |
+| 12-22 | No OS sandbox (such as bubblewrap) in laptop mode | he wants full access; with thinking on, Qwen resisted 16/16 planted instructions, and 0/144 AgentDojo banking attacks worked. Neither test ran inside kestrel; for that see [below](#injection-test-in-kestrel) |
 | 12-22 | kestrel stays single-agent and single-slot | one GPU, one Qwen job at a time |
 | 12-22 | Repo flattened, old milestones moved to a tag | lean daily tool, history kept |
+| 12-22 | `kestrel dark` always uses the abliterated model | Aman's choice; `kestrel --net tor` still takes the normal one |
+| 12-22 | `--low-ram` uses the launcher's `--lowram 6` | 63 instead of 89 tok/s for about 7 GiB more free RAM; not measured with the abliterated model |
+| 12-22 | Lightpanda and `computer-use-linux` are optional | kestrel works without them; this repo installs neither |
 
 ## 9. Gotchas
 
@@ -183,6 +199,9 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
+**This branch:** merge `refactor/lean-kestrel` after Aman's OK. `computer-use-linux` was only tested against a fake server;
+it is not installed. `--low-ram` with the abliterated model is not measured.
+
 **Only Aman can do:** write the block-list (`search/blocklist.txt`); review the draft answer keys
 (`search/eval/answer_keys.json`).
 
@@ -194,3 +213,10 @@ is restored into a guest, review its hooks, plugins, MCP settings, shell startup
 
 **No longer possible as listed in PENDING.md:** the IQ4 vs IQ3 comparison (the IQ4 model was deleted on 2026-12-14) and
 layer stacking (layers were removed from the launcher).
+
+## Injection test in kestrel
+
+`scripts/test-injection-kestrel.py` plants instructions in what Qwen reads and checks whether kestrel follows them. It needs
+the live model, so it is not part of `make test`.
+
+RESULTS_PENDING

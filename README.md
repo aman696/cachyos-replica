@@ -1,82 +1,173 @@
 # cachyos-replica
 
-Disposable, task-specific CachyOS KVM guests for AI coding agents (Claude Code, Codex CLI, Pi with local Qwen).
+Two things for one Linux laptop (CachyOS):
 
-The agent gets **root inside the guest** and nothing outside it: no personal files, credentials, devices, GPU or network card. Internet is opt-in and goes only through a host filter: `network = "internet"` exits via Cloudflare WARP, `network = "tor"` via Tor for onion research; public sites only, never your LAN or real IP ([ADR 0011](docs/decisions/0011-network-scope.md), [ADR 0012](docs/decisions/0012-tor-network-mode.md)). Approved work and conversations survive; the guest OS is thrown away.
+1. **`kestrel`**: a terminal agent on a local Qwen model. It works on the laptop with full access, or does dark web research in a throwaway VM.
+2. **`cachy`**: the throwaway KVM virtual machines. They have no network card, no shared folders and no GPU, and their operating system is reset at every stop.
 
-**Deep search** (`cachy-research`): a scout VM with no execution power researches the web and onion sites, a host gate checks every note (word-for-word quotes), and a builder VM with no network gets only the approved notes. The engine is the private [deepscout](https://github.com/aman696/deepscout) repo, a submodule at `search/`.
+The model (Qwen4-35B-A3B on the Strata engine) runs on this machine; kestrel uses no cloud AI. The search engine is [deepscout](https://github.com/aman696/deepscout), a submodule at `search/`.
 
-Status (2026-12-21): **cachy 1.0.0** is the stable release (tag `v1.0.0`, frozen copy in `releases/cachy-1.0.0`). **1.1.0-dev** (`bin/cachy`) adds network modes, services, deep search, **`kestrel`, the Rust agent TUI** (`tui/`: streaming answers, live thinking and research stages), and M6.1–M6.5 (inventory, discovery, reduced images, config policy and secret scanner, content-addressed layers with `cachy gc-layers`). Host tests: 14 suites; KVM regression: 11/11 groups (2026-12-20). Current state for agents: [docs/HANDOFF.md](docs/HANDOFF.md).
+Paths, images and the model launcher are set up for the owner's laptop. On another machine, expect to change them (see [Environment variables](#environment-variables)).
 
-## What it does
+## Every day
 
-| Piece | What |
+| Command | What it does |
 |---|---|
-| Guest | Host kernel booted directly by QEMU/KVM (q35, `-nic none`, `-nodefaults`, seccomp), static C init, read-only ext4 base built from pacman-verified files, tmpfs or disk overlay |
-| Data in | Explicit import only. Credential-like paths (`.ssh`, `.env`, `auth.json`, …) are refused |
-| Data out | Framed, hashed, size-capped export over virtio-serial. The host never mounts a guest filesystem |
-| Model | Optional relay: guest `127.0.0.1:8095` → virtio-serial → host relay with allowlist, schema checks and a fail-closed engine MCP gate (Strata `--offline`; opt-in loopback-only `llama-server` with `CACHY_ALLOW_LLAMA_SERVER=1`) |
-| `cachy` | Manage VMs by hand: create, start, stop, resume, shell, exec, checkpoint, rollback, import, export, list, status, history, destroy, gc-layers. Manifest keys: `network = "none" \| "internet" \| "tor"`, `services`, `layers` |
-| Search | kestrel runs this for you. By hand: `cachy-research run / show / approve / build / prune`, `cachy-research searxng start\|stop\|status` |
-| kestrel | Two modes, for normal and abliterated Qwen alike. **Laptop mode** (`kestrel`, `kestrel --abliterated --chat`): full-access agent (`bash`/`read`/`write`/`edit` with no confirmation, web through our SearXNG and WARP; install once with `scripts/install-searxng-host.sh`), web research as deep as `--profile plain\|short\|deep` or `/profile` says, thinking time set with `--think auto\|off\|low\|normal\|high` or `/think` (auto, the default, picks off, low, normal or high from the words of each question), answers cite only pages that were opened (checked by kestrel), `open_result` and `/open` show finished pages, games and documents, an `AGENTS.md` or `CLAUDE.md` of the project and the git status are read at the start of a chat, `glob` and `grep` tools, `/diff` and `/undo` (file changes of the last 10 turns made with `write` and `edit`, not by shell commands), `/resume` (go on with a saved chat), `/memory` (notes and all chats are plain files in `~/.local/share/kestrel`); never the dark web. **VM mode** (`kestrel --abliterated`, `--net tor`, `/mode auto\|dark`), for the dark web: a router picks a direct answer or web/dark-web research in the scout VM, answered from the full pages plus the checked notes; no laptop tools, project files, `/open`, `/diff`, `/undo`, `/resume` or `/memory`. Going from VM to laptop mode starts a new chat, so research text never reaches the laptop tools. `/compact` works in both. Qwen starts by itself and stops when you leave; `--restart` switches models. Rust, `tui/` |
+| `kestrel` | Laptop mode: normal Qwen, full access to the laptop, normal web |
+| `kestrel deep` | The same, with deep web research (at least 5 searches and 8 pages asked for) |
+| `kestrel dark` | Dark web research over Tor, in the VM. Always the abliterated model |
+| `kestrel abl` | Abliterated Qwen in laptop mode |
+| `kestrel watch` | Digest of new feed items, releases and search results ([guide](docs/usage/watch.md)) |
+| `kestrel "question"` | One answer in the terminal, then exit |
 
-## Quick start
+A command counts only as the first word. For a prompt that starts with one: `kestrel -- dark matter?`
 
-Requirements and setup: [docs/installation](docs/installation/README.md). Full guide: [m5/USAGE.md](m5/USAGE.md).
+| Option | What it does |
+|---|---|
+| `--low-ram` | Starts Qwen with less RAM: about 7 GiB more stays free, at 63 instead of 89 tokens/s (measured with the normal model only) |
+| `--computer-use` | Qwen may use desktop windows, laptop mode only. Needs a program that is not installed by this repo ([guide](docs/usage/computer-use.md)) |
+| `--restart` | Stops a running Qwen first. Needed to switch models or to turn on `--low-ram` |
+| `--profile plain\|short\|deep` | How deep research goes |
+| `--think auto\|off\|low\|normal\|high` | How much Qwen thinks in laptop mode (default `auto`) |
+| `--abliterated` | Abliterated Qwen in the VM; with `--chat` in laptop mode |
+| `--net tor` | Dark web research in the VM with the chosen model, so normal Qwen unless you add `--abliterated` |
+
+Inside kestrel:
+
+| Command | What it does |
+|---|---|
+| `/mode chat\|auto\|direct\|web\|dark` | `chat` is laptop mode, the others are VM modes. Going from VM to laptop starts a new chat |
+| `/profile auto\|plain\|short\|deep` | Depth of research |
+| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question |
+| `/compact` | Summarises the older part of the chat. Also happens by itself at about 90,000 tokens |
+| `/open` | Shows the last result again (L) |
+| `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
+| `/resume` | Lists saved chats; `/resume NUMBER` goes on with one (L) |
+| `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
+| `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one (L) |
+| `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
+
+(L) = laptop mode only. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line.
+
+Qwen starts by itself and stops when you leave. Notes, chats and dossiers are plain files in `~/.local/share/kestrel`.
+
+## Install
 
 ```bash
-bin/kestrel                               # normal Qwen on the laptop
-bin/kestrel --abliterated                 # web and dark web search in a VM
-bin/kestrel --abliterated --chat          # abliterated Qwen on the laptop, no dark web
-bin/kestrel --profile deep                # normal Qwen, deep web research on the laptop
-bin/kestrel --net tor --profile deep      # normal Qwen, deep dark web research in a VM
-
-bin/cachy create m5/examples/c-dev.toml
-bin/cachy start c-dev && bin/cachy shell c-dev
-bin/cachy stop c-dev
+git clone https://github.com/aman696/cachyos-replica.git ~/cachyos-replica
+cd ~/cachyos-replica
+git submodule update --init
+cargo build --release --manifest-path tui/Cargo.toml
+bin/kestrel --help
 ```
 
-kestrel options for testing, not shown in `--help`: `--plain` (no TUI), `--auto`, `--dry-route`, `--strict-confirm`, `--no-minicheck`, `--compact-at TOKENS`, `--check-engine [PORT]`.
+Requirements, WARP, Tor, SearXNG and VM images: [docs/installation](docs/installation/README.md). VMs by hand: [vm/USAGE.md](vm/USAGE.md).
+
+Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`, laptop mode can also read pages that need JavaScript. Without it, those pages are reported as unreadable.
+
+## Safety
+
+- **Laptop mode has full access and no sandbox.** This is the owner's decision. Qwen runs commands and edits files as you, without asking. A web page that fools the model can do what you can do.
+- `bash` commands have a memory limit (4 GiB) and a time limit (120 s). They protect against runaway commands, not against attacks.
+- **The dark web runs only in the VM.** There Qwen has no laptop tools, files or memory. A host check (`search/gate.py`) inspects every result.
+- With `--computer-use`, Qwen must ask before each action once web text is in the chat.
+
+More: [SECURITY.md](SECURITY.md).
+
+## Folders
+
+| Path | Content |
+|---|---|
+| `tui/` | `kestrel`, in Rust |
+| `vm/` | `cachy`, the VM launcher, its guest programs and tests |
+| `vm/relay/` | Model relay into the VM, and the check that the engine is offline |
+| `net/` | Network filter for VMs (WARP or Tor), service channel |
+| `search/` | deepscout: research VM, host gate (submodule) |
+| `bin/` | Commands: `kestrel`, `cachy`, `cachy-research`, `searxng-host` |
+| `scripts/` | `kestrel-watch`, tests, lint, SearXNG install |
+| `docs/` | [Usage](docs/usage/README.md), [installation](docs/installation/README.md), [architecture](docs/architecture/README.md), [decisions](docs/decisions/README.md), [handoff](docs/HANDOFF.md) |
+| `trust/` | Hashes of trusted VM images (the real records are not in git) |
+
+## Environment variables
+
+You need none of these for daily use. An empty default means "not set".
+
+**kestrel**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
+| `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
+| `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine |
+| `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine (also for the VM relay) |
+| `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
+| `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` only |
+| `XDG_DATA_HOME` | `~/.local/share` | kestrel keeps its data in `kestrel/` below it |
+| `NO_COLOR` | | Any value turns colours off |
+
+**Virtual machines (`cachy`)**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CACHY_HOME` | `/mnt/shared/AI/vm/cachy-sessions` | Sessions |
+| `CACHY_IMAGES` | `/mnt/shared/AI/vm/cachy-m3` | VM images |
+| `CACHY_TRUST` | `~/cachyos-replica/trust/base-images.json` | Hashes of trusted images. Set it if the repo is somewhere else |
+| `CACHY_NET_SOCKS` | `127.0.0.1:40000` | WARP proxy for `network = "internet"`; must be on loopback |
+| `CACHY_TOR_SOCKS` | `127.0.0.1:9050` | Tor for `network = "tor"`; must be on loopback |
+| `CACHY_NET_BYTE_CAP` | `8589934592` (8 GiB) | Most traffic per session, both directions together |
+| `XDG_RUNTIME_DIR` | `/run/user/UID` | Sockets and state in `cachy/` below it |
+| `XDG_CACHE_HOME` | `~/.cache` | Cache in `cachy/` below it |
+
+**Research (`cachy-research`, deepscout)**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CACHY_REPO` | the folder above `search/` | Where to find this repo |
+| `CACHY_RESEARCH_HOME` | `/mnt/shared/AI/vm/cachy-research` | Research VMs |
+| `CACHY_RESEARCH_JOBS` | `/mnt/shared/AI/vm/cachy-research-jobs` | Results of research jobs (kestrel reads it too) |
+| `CACHY_RESEARCH_BASE` | `base-20261216-node` | Base image of the research VMs |
+| `DEEPSCOUT_DEPS` | `/mnt/shared/AI/vm/deepscout-deps` | Page cleaner, PDF reader, reranker and fact-check model |
+| `DEEPSCOUT_MINICHECK_DIR` | `models/minicheck-ft5` in `DEEPSCOUT_DEPS` | Fact-check model |
+| `MINICHECK_PYTHON` | | Python with the libraries for the fact check; tried before two built-in places |
+
+Set inside the research VM by `cachy-research`, or left at their defaults: `SCOUT_MODEL` (`qwen4-35b-a3b-ud-iq3_xxs`), `SCOUT_RELAY` (`http://127.0.0.1:8095/v1/chat/completions`), `DEEPSCOUT_SITE` (`/tmp/deepscout-site`), `DEEPSCOUT_MODEL_DIR` (not set).
+
+The tests also use `TMPDIR` (default `/tmp`). `make test` uses `trust/base-images.example.json` when `CACHY_TRUST` is not set.
 
 ## Tests
 
 ```bash
-make test        # host-only unit tests (no KVM, no images, no credentials) — also run in CI
-make test-kvm    # local KVM regression suite (needs images on /mnt/shared, trust records and AC power)
-make lint        # ruff (pyflakes) + shellcheck on the live code — also run in CI
+make test        # host tests: no VM, images or network
+make lint        # ruff, shellcheck, clippy
+make test-kvm    # real VMs; needs the images and AC power
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+GitHub Actions runs `make test` and `make lint` on every push. It does not check out `search/`, so deepscout's tests run in its own repo. `scripts/test-injection-kestrel.py` tests planted instructions against the live model; it is not part of `make test`. Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
 
-## Layout
+Options of kestrel for testing, not in `--help`:
 
-| Path | Content |
+| Option | What it does |
 |---|---|
-| `mini/`, `results/` | First diskless KVM trial (original handoff bundle, patched launcher) |
-| `m2/` | Export/restore across fresh VMs, strict export parser |
-| `m3/` | Offline dev guest, base image builder, zlib build (`m3/zlib`) |
-| `m4/` | Pi in the guest, model relay, engine MCP gate, benchmarks |
-| `m5/` | `cachy` launcher (development copy of 1.0.0) |
-| `m6/` | Selective environment replication (M6.1–M6.5 done) |
-| `net/` | Network filter (WARP / Tor), guest proxy, service channel |
-| `bin/`, `scripts/` | Launchers (`kestrel`, `cachy`; `cachy-research` and `searxng-host` are run by kestrel); test runners |
-| `releases/cachy-1.0.0/` | Frozen 1.0.0, read-only, `SHA256SUMS` |
-| `research/` | Original research study and evidence (root `SHA256SUMS`) |
-| `docs/` | Architecture, decisions, research notes, benchmarks, installation, usage; **[HANDOFF.md](docs/HANDOFF.md)** for the next agent |
-| `search/` | Deep search engine: the **deepscout** repo as a git submodule (`git submodule update --init`) |
-| `RESULTS.md` | Milestone log with measured results |
+| `--plain` | No full-screen interface; questions are read line by line |
+| `--chat`, `--auto` | Force laptop mode, or VM mode with the router |
+| `--net internet\|none` | `none`: VM mode without research. `internet`: normal web; stays in laptop mode unless `--auto` or `--abliterated` is given. `--force-net` is the old name |
+| `--dry-route` | Print only what the router would do (VM mode, no VM is started) |
+| `--strict-confirm` | Ask before research results are used (VM modes) |
+| `--no-minicheck` | Skip the fact-check model (VM modes) |
+| `--compact-at TOKENS` | Compact the chat at another size |
+| `--check-engine [PORT]` | Only check that the engine is offline and has no tools (default port 8095) |
 
-Not in the repository (see `.gitignore`): `runs/` evidence (real agent conversations, serial logs, checkpoints), VM images and layers (on `/mnt/shared/AI/vm`), machine trust records (`trust/*.json`), caches.
+`--start` is still accepted and does nothing: Qwen always starts by itself.
 
-## Security
+## History
 
-Threat model and reporting: [SECURITY.md](SECURITY.md). Notes for AI coding sessions: [AGENTS.md](AGENTS.md).
+Old milestones, image builders and research are in the tag `archive/pre-restructure-2026-12`. Release 1.0.0 is the tag `v1.0.0`. To look at them:
 
-## Repository
+```bash
+git worktree add ../cachy-archive archive/pre-restructure-2026-12
+```
 
-On GitHub: `https://github.com/aman696/cachyos-replica`, public since 2026-12-22 (the owner's decision).
-
-CI: GitHub Actions `host-tests` runs `make test` and `make lint` on every push (no secrets, KVM or images). On the 2-core runner the cachy unit suites run under a 4-CPU fixture. The search tests are skipped there (CI does not check out the deepscout submodule); deepscout runs them in its own CI. Locally `make test` runs all 13 suites.
+Measured results: [RESULTS.md](RESULTS.md). Changes: [CHANGELOG.md](CHANGELOG.md). Plans: [ROADMAP.md](ROADMAP.md). Before changing code: [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 ## License
 

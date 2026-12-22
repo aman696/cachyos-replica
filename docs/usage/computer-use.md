@@ -1,20 +1,72 @@
-# Desktop control with computer-use-linux
+# Desktop control and other MCP tools
 
-`computer-use-linux` would let Qwen see and use desktop windows. It is **not installed**, and this repo does not install it. You install it by hand; the steps are in the project's own README. Check there which desktop and which permissions it needs, and that you have the right project, because it will be able to click and type as you.
+With `--computer-use`, Qwen gets extra tools from local programs that speak MCP (Model Context Protocol). Two kinds:
 
-## Rules for kestrel
+1. **`computer-use-linux`**, built in by name: it lets Qwen see and use desktop windows.
+2. **Your own servers** from `mcp.toml`.
 
-- **Laptop mode only.** Never in VM or Tor mode.
-- **Accessibility tree first.** Qwen reads windows as text through AT-SPI (the interface screen readers use), not as pictures. An app that offers no AT-SPI tree cannot be used well.
-- **Only these tools:**
+Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
 
-  | Looking | Changing something |
-  |---|---|
-  | `list_windows`, `focused_window`, `get_app_state` | `activate_window`, `click`, `set_value`, `perform_action`, `type_text`, `press_key` |
+**State:** `computer-use-linux` is not installed and this repo does not install it. kestrel was tested only against a fake server, never with the real program.
 
-  Any other tool the program offers stays off.
-- **Web text means asking first.** Once text from the web is in the chat, every changing action needs your confirmation, because a page could be behind it. Text inside windows can come from strangers too (mail, chats, browser).
+## Install computer-use-linux
 
-## Pictures
+You install it by hand; the steps are in the README of [agent-sh/computer-use-linux](https://github.com/agent-sh/computer-use-linux). Check there which desktop and permissions it needs, and that you have the right project: it will be able to click and type as you.
 
-kestrel cannot use a vision model yet: `KESTREL_VISION_URL` is a planned name and **not implemented**. If it is added, send only high-detail pictures or cropped regions, never low-detail thumbnails: small text gets lost and Qwen would click in the wrong place.
+kestrel looks for `computer-use-linux` on `PATH` (absolute folders only) and starts it as `computer-use-linux mcp`. If it is missing, kestrel says so and goes on without it.
+
+## What Qwen may use
+
+| Looking (never asks) | Changing something |
+|---|---|
+| `list_windows`, `focused_window`, `get_app_state` | `activate_window`, `click`, `set_value`, `perform_action`, `type_text`, `press_key` |
+
+Other tools of the program are not offered. Qwen gets text only: screenshots are always switched off and pictures in results are left out. An app that offers no text to screen readers (AT-SPI) cannot be used well.
+
+## When kestrel asks you
+
+Once text from the web may be in the chat, every changing action needs your yes, because a web page could be behind it. This holds until you start a new chat. It begins when:
+
+- Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
+- a window's text shows an `http://` or `https://` link;
+- a server from `mcp.toml` returned anything;
+- `recall` returned an older chat with a link;
+- the chat was resumed with `/resume`.
+
+The question shows the tool and its arguments; what is cut is marked. `y` allows this one action and works only after 0.7 seconds, so that a key you were typing does not count. `n`, Enter and Esc mean no.
+
+**What this does not cover:**
+
+- `bash`, `write` and `edit` never ask. Laptop mode has full access by decision.
+- Text from strangers without a link, such as a chat message in a window, does not start the questions.
+- Web text that Qwen reads from a file (for example a saved dossier or digest) does not start them either.
+
+So close windows with private or untrusted content first, and watch what Qwen does.
+
+## Your own servers: `mcp.toml`
+
+File: `~/.local/share/kestrel/mcp.toml` (or `$XDG_DATA_HOME/kestrel/mcp.toml`). Example:
+
+```toml
+[server.notes]
+command = "/home/me/bin/notes-mcp"   # a program on PATH, or an absolute path
+args = ["--stdio"]
+env = {NOTES_DIR = "/home/me/notes"}
+tools = ["search_notes"]             # only these; leave it out to offer all
+```
+
+- Only `command`, `args`, `env` and `tools` are known; only `command` is required. Each entry stands on one line. `[server.notes.env]` as a table of its own works too.
+- A server's name has 1 to 32 letters, digits, `_` or `-`. Qwen sees its tools as `SERVER_TOOL`, here `notes_search_notes`.
+- One mistake in the file means that none of its servers start. kestrel names the line.
+- Only local programs work. `url`, `type`, `transport` and `headers` are refused.
+- **Every tool of these servers counts as changing something**, also when it only reads. The first result counts as web text, so after it kestrel asks before each further call.
+- The programs run as you, with full access and no sandbox. Add only what you trust.
+
+| Limit | Value |
+|---|---|
+| Start of a server | 10 s |
+| One call | 60 s |
+| One result | 30,000 characters |
+| Tools, all servers together | 64, and 100 KiB of descriptions |
+
+The servers start with your first question and stop when kestrel ends.
