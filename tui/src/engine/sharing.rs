@@ -2,7 +2,7 @@
 //! starts it for the first and stops it after the last.
 
 use super::gate::{find_listener_pid, verify_port_for};
-use super::launch::{spawn, wait_started, Readiness};
+use super::launch::{power_hint, spawn, wait_started, Readiness};
 use super::models::Model;
 use super::running::Running;
 use super::stop::{alive, start_time, stop_own, stop_running, Proc};
@@ -197,7 +197,7 @@ impl EngineUse {
         if low_ram && want.is_llama_server() {
             status(&format!("Low RAM has no effect on the model {}.", want.name));
         }
-        status(&format!("Starting the model {} offline...", want.name));
+        status(&format!("Starting the model {} offline{}...", want.name, power_hint(want)));
         let child = spawn(&self.dir, self.port, want, low_ram)?;
         self.mark_started(child.id());
         let mut ready = Readiness::new(self.port, &self.dir, want);

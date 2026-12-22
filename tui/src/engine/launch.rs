@@ -52,6 +52,22 @@ fn not_for_llama(name: &str) -> bool {
     n.starts_with("LLAMA_") || n.contains("MCP")
 }
 
+/// Why the start of `model` may take long: the Strata launcher waits, without a word here, until the laptop has mains power.
+pub(super) fn power_hint(model: &Model) -> &'static str {
+    if !model.is_llama_server() && on_battery(Path::new("/sys/class/power_supply")) {
+        " (the laptop is on battery: plug it in, Qwen starts only on mains power)"
+    } else {
+        ""
+    }
+}
+
+/// Like `on_ac` in qwen4_linux.py, but a computer without a mains device in the list is not "on battery".
+fn on_battery(supplies: &Path) -> bool {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
+    let mains: Vec<PathBuf> = std::fs::read_dir(supplies).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| read(p.join("type")) == "Mains").collect();
+    !mains.is_empty() && mains.iter().all(|p| read(p.join("online")) != "1")
+}
+
 /// Start the launcher of `model`. Its output is dropped.
 pub(super) fn spawn(qwen: &Path, port: u16, model: &Model, low_ram: bool) -> Result<Child, String> {
     let mut cmd = Command::new("bash");
@@ -134,7 +150,7 @@ pub(super) fn wait_started(mut child: Child, model: &Model, wait_s: u64, stop: &
             return Err(format!("the launcher of the model {} ended early ({}){}", model.name, st, hint));
         }
         if Instant::now() >= deadline {
-            break format!("timed out waiting {}s for the model {}; stopped it again", wait_s, model.name);
+            break format!("timed out waiting {}s for the model {}; stopped it again{}", wait_s, model.name, power_hint(model));
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -145,6 +161,24 @@ pub(super) fn wait_started(mut child: Child, model: &Model, wait_s: u64, stop: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_is_noticed() {
+        let d = env::temp_dir().join(format!("kestrel-power-{}", std::process::id()));
+        let set = |name: &str, kind: &str, online: &str| {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            std::fs::write(d.join(name).join("type"), kind).unwrap();
+            std::fs::write(d.join(name).join("online"), online).unwrap();
+        };
+        assert!(!on_battery(&d), "nothing is known");
+        set("BAT0", "Battery\n", "0\n");
+        assert!(!on_battery(&d), "no mains device");
+        set("ACAD", "Mains\n", "0\n");
+        assert!(on_battery(&d));
+        set("ACAD", "Mains\n", "1\n");
+        assert!(!on_battery(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     fn launcher(script: &str) -> Child {
         Command::new("bash").args(["-c", script]).process_group(0).spawn().unwrap()
