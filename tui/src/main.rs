@@ -29,7 +29,7 @@ use std::thread;
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 const SIGTERM: i32 = 15;
 const SIGHUP: i32 = 1;
-
+const SIGINT: i32 = 2;
 
 extern "C" fn on_stop_signal(_sig: i32) {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
@@ -235,28 +235,58 @@ fn print_events(
     Err("turn ended without a result".into())
 }
 
-/// Run one turn on a worker thread and print it in plain mode.
-fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn]) -> Result<(RouteDecision, String), String> {
+/// Run one turn on a worker thread and print it in plain mode. `stop` (Ctrl-C, SIGTERM, SIGHUP) cancels the turn, so
+/// its commands and scout VM are stopped and main still cleans up.
+fn plain_turn(cfg: &Config, prompt: &str, history: &[Turn], stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
     let (tx, rx) = mpsc::channel();
-    let cancel = AtomicBool::new(false);
+    let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
     thread::scope(|sc| {
-        let c = &cancel;
-        sc.spawn(move || turn::execute_turn(cfg, prompt, history, c, &tx));
-        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut cli_confirm)
+        let (c, d) = (&cancel, &done);
+        sc.spawn(move || {
+            turn::execute_turn(cfg, prompt, history, c, &tx);
+            d.store(true, Ordering::SeqCst);
+        });
+        sc.spawn(move || {
+            while !d.load(Ordering::SeqCst) {
+                if stop.load(Ordering::SeqCst) {
+                    c.store(true, Ordering::SeqCst);
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        print_events(rx, &mut io::stdout(), &mut io::stderr(), &mut |s| cli_confirm(s, stop))
     })
+}
+
+/// One line from stdin; None at end of input or when `stop` is set (a blocked read does not notice signals itself).
+fn read_line_or_stop(stop: &'static AtomicBool) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        let got = matches!(io::stdin().read_line(&mut line), Ok(n) if n > 0);
+        let _ = tx.send(got.then_some(line));
+    });
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(l) => return l,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 fn confirm_prompt_text(summary: &str) -> String {
     format!("\n{}\nApprove? [y/N]: ", sanitize::clean(summary))
 }
 
-fn cli_confirm(summary: &str) -> bool {
+fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
     eprint!("{}", confirm_prompt_text(summary));
     let _ = io::stderr().flush();
-    let mut line = String::new();
-    if io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
+    let Some(line) = read_line_or_stop(stop) else { return false };
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -264,6 +294,7 @@ fn main() {
     unsafe {
         signal(SIGTERM, on_stop_signal);
         signal(SIGHUP, on_stop_signal);
+        signal(SIGINT, on_stop_signal);
     }
     let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match parse_args(&args) {
@@ -286,18 +317,18 @@ fn main() {
         }
     }
     let init_res = if cfg.abliterated || cfg.start || cfg.restart {
-        engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &mut |s| {
+        engine::ensure_qwen_offline(cfg.port, cfg.abliterated, cfg.restart, 150, &STOP_REQUESTED, &mut |s| {
             eprintln!("kestrel: {}", s);
         })
     } else {
-        engine::verify_port(cfg.port).map(|()| false)
+        engine::verify_port(cfg.port).and_then(|()| engine::check_model(cfg.port, false)).map(|()| false)
     };
     let started_qwen = match init_res {
         Ok(s) => s,
         Err(why) => {
             eprintln!(
-                "kestrel: model on 127.0.0.1:{} failed engine gate ({})\n\
-                 Run with `--abliterated --restart` (or `qwen --stop && qwen --abliterated --no-web`)",
+                "kestrel: model on 127.0.0.1:{} not usable ({})\n\
+                 Start it with `kestrel --start` or `kestrel --abliterated`; add --restart to replace a running server",
                 cfg.port, why
             );
             std::process::exit(1);
@@ -306,7 +337,7 @@ fn main() {
 
     let exit_code = if !cfg.prompt.is_empty() {
         let p = cfg.prompt.join(" ");
-        match plain_turn(&cfg, &p, &[]) {
+        match plain_turn(&cfg, &p, &[], &STOP_REQUESTED) {
             Ok(_) => 0,
             Err(e) => {
                 eprintln!("kestrel: {}", sanitize::clean(&e));
@@ -327,16 +358,12 @@ fn main() {
         loop {
             print!("\nask> ");
             let _ = io::stdout().flush();
-            let mut line = String::new();
-            match io::stdin().read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
+            let Some(line) = read_line_or_stop(&STOP_REQUESTED) else { break };
             let trimmed = line.trim().to_string();
             if trimmed.is_empty() {
                 break;
             }
-            match plain_turn(&cfg, &trimmed, &history) {
+            match plain_turn(&cfg, &trimmed, &history, &STOP_REQUESTED) {
                 Ok((_d, ans)) => {
                     history.push(Turn {
                         user: trimmed,
@@ -360,7 +387,7 @@ fn main() {
         eprintln!("kestrel: stopping Qwen server we started...");
         engine::stop_qwen();
     }
-    std::process::exit(exit_code);
+    std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }
 
 // ---------------------------------------------------------------- Unit tests
@@ -487,6 +514,24 @@ mod tests {
         let e = String::from_utf8(err).unwrap();
         assert!(e.contains("✓ Routing"), "{}", e);
         assert!(e.contains("✻ Thinking… done"), "{}", e);
+    }
+
+    #[test]
+    fn plain_turn_stops_on_signal_flag() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 47.31\"}"}}]}}]}"#;
+        let port = engine::testutil::mock_server(vec![vec![(format!("{}\n\n", call), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        thread::spawn(|| {
+            thread::sleep(std::time::Duration::from_millis(800));
+            STOP.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(plain_turn(&cfg, "go", &[], &STOP).unwrap_err(), "stopped");
+        assert!(t.elapsed() < std::time::Duration::from_secs(8));
+        let left = std::process::Command::new("pgrep").args(["-f", "^sleep 47.31$"]).output().unwrap();
+        assert!(left.stdout.is_empty(), "the command is still running");
+        assert!(read_line_or_stop(&STOP).is_none());
     }
 
     #[test]

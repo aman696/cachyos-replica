@@ -148,6 +148,56 @@ fn chat_system() -> String {
     )
 }
 
+/// Keep one chat request well inside the 131072-token context: above CTX_MAX chars, old tool output is dropped until
+/// CTX_TARGET is reached (far below the limit, so the cached prefix does not change at every step).
+const CTX_MAX: usize = 240_000;
+const CTX_TARGET: usize = 120_000;
+const REMOVED: &str = "[old tool output removed to save space; run the tool again if you need it]";
+
+/// Shorten the oldest tool results and tool-call arguments. The last call and its result always stay.
+fn trim_msgs(msgs: &mut [json::Val], max: usize, target: usize) {
+    let mut total: usize = msgs.iter().map(|m| m.to_json().len()).sum();
+    if total <= max {
+        return;
+    }
+    let end = msgs.len().saturating_sub(2);
+    for m in &mut msgs[..end] {
+        if total <= target {
+            return;
+        }
+        let before = m.to_json().len();
+        let json::Val::Obj(o) = m else { continue };
+        if o.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            o.insert("content".into(), json::Val::Str(REMOVED.into()));
+        } else if let Some(json::Val::Arr(calls)) = o.get_mut("tool_calls") {
+            for c in calls {
+                let json::Val::Obj(c) = c else { continue };
+                let Some(json::Val::Obj(f)) = c.get_mut("function") else { continue };
+                if f.get("arguments").and_then(|a| a.as_str()).map(|a| a.len() > 500).unwrap_or(false) {
+                    f.insert("arguments".into(), json::Val::Str(r#"{"note":"old arguments removed to save space"}"#.into()));
+                }
+            }
+        } else {
+            continue;
+        }
+        total = (total + m.to_json().len()).saturating_sub(before);
+    }
+}
+
+/// The newest earlier turns that fit in `cap` chars.
+fn recent_history(history: &[Turn], cap: usize) -> &[Turn] {
+    let mut start = history.len();
+    let mut used = 0;
+    while start > 0 && history.len() - start < CHAT_HISTORY_TURNS {
+        used += history[start - 1].user.len() + history[start - 1].assistant.len();
+        if used > cap {
+            break;
+        }
+        start -= 1;
+    }
+    &history[start..]
+}
+
 /// Chat mode: Qwen answers directly and calls web tools itself (at most CHAT_MAX_STEPS tool steps).
 pub fn run_chat(
     cfg: &Config,
@@ -158,7 +208,7 @@ pub fn run_chat(
     tools: &mut dyn FnMut(&engine::ToolCall, &AtomicBool) -> (String, String),
 ) -> Result<(RouteDecision, String), String> {
     let mut msgs = vec![engine::msg("system", &chat_system())];
-    for h in &history[history.len().saturating_sub(CHAT_HISTORY_TURNS)..] {
+    for h in recent_history(history, CTX_TARGET / 2) {
         msgs.push(engine::msg("user", &h.user));
         msgs.push(engine::msg("assistant", &h.assistant));
     }
@@ -176,6 +226,7 @@ pub fn run_chat(
         if last {
             msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found."));
         }
+        trim_msgs(&mut msgs, CTX_MAX, CTX_TARGET);
         let body = engine::chat_body_msgs(&cfg.model, &msgs, if last { None } else { Some(&defs) }, 8192, 0.6, "");
         let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
         if calls.is_empty() {
@@ -392,6 +443,31 @@ mod tests {
         let evs: Vec<TurnEvent> = rx.into_iter().collect();
         assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.contains("rbi rate"))), "{:?}", evs);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { .. })), "chat mode shows no stages: {:?}", evs);
+    }
+
+    #[test]
+    fn long_chats_are_trimmed() {
+        let call = engine::ToolCall { id: "c".into(), name: "write".into(), arguments: format!(r#"{{"content":"{}"}}"#, "y".repeat(5000)) };
+        let mut msgs = vec![engine::msg("system", "sys"), engine::msg("user", "the question")];
+        for _ in 0..40 {
+            msgs.push(crate::web::assistant_calls_msg("", std::slice::from_ref(&call)));
+            msgs.push(crate::web::tool_result_msg(&call, &"z".repeat(30_000)));
+        }
+        let untouched = msgs[..6].to_vec();
+        let mut short = untouched.clone();
+        trim_msgs(&mut short, CTX_MAX, CTX_TARGET);
+        assert_eq!(json::Val::Arr(short).to_json(), json::Val::Arr(untouched).to_json());
+        trim_msgs(&mut msgs, CTX_MAX, CTX_TARGET);
+        let total: usize = msgs.iter().map(|m| m.to_json().len()).sum();
+        assert!(total <= CTX_TARGET, "{}", total);
+        assert_eq!(msgs.len(), 82, "every call keeps its result message");
+        assert_eq!(msgs[1].get_str("content"), Some("the question"));
+        assert_eq!(msgs[81].get_str("content").unwrap().len(), 30_000);
+        assert_eq!(msgs[3].get_str("content"), Some(REMOVED));
+
+        let t = |n: usize| Turn { user: "u".into(), assistant: "a".repeat(n) };
+        assert_eq!(recent_history(&[t(10), t(900), t(10), t(10)], 100).len(), 2);
+        assert_eq!(recent_history(&vec![t(1); 30], 1000).len(), CHAT_HISTORY_TURNS);
     }
 
     #[test]
