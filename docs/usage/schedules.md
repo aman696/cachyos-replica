@@ -27,7 +27,7 @@ A scheduled task is a prompt that Qwen runs by itself at set times, for example 
 
    Look at the log: `journalctl --user -u kestrel-schedule.service -n 30`. Turn it off: `systemctl --user disable --now kestrel-schedule.timer`.
 
-You can also ask in a normal laptop chat: "check the Arch news every day at 9". Qwen then adds the task. If the chat holds text from the web, kestrel first shows you the whole task and asks; the same goes for removing one.
+You can also just say it in a normal laptop chat: "check the Arch news every day at 9", or "every morning when I turn you on, search for X and Y". Qwen then adds the task, without the file or the timer. The morning one runs at the first start of kestrel after 05:00, once a day; `/schedule run NAME` runs it now. The result appears in the chat, and you can ask about it: "what did my morning search find?" If the chat holds text from the web, kestrel first shows you the whole task and asks; the same goes for removing one.
 
 ## Settings
 

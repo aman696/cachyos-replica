@@ -37,7 +37,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `kestrel --low-ram` starts Qwen with the launcher's `--lowram 6`: 63 instead of 89 tokens/s, about 7 GiB more free RAM. Not measured with the abliterated model. A running Qwen without it needs `--restart`.
 - Scheduled tasks: prompts in `schedules.toml` that run daily, weekly, every N hours or once, always read-only. `kestrel schedule` (`scripts/kestrel-schedule`) runs them from a systemd timer, which is off by default. See `docs/usage/schedules.md`.
 - Missed scheduled tasks are made up for with one run, by the timer once there is enough battery (`min_battery`, default 35%) or by kestrel when it opens and while it is open and idle. Inside kestrel, your own messages stop such a run at once.
-- `/schedule`: lists, runs, pauses and deletes tasks, and shows their results (`/schedule inbox`, `/schedule open N`). In a laptop chat Qwen can add tasks too; once web text is in the chat, kestrel shows you the whole task and asks first.
+- `/schedule`: lists, runs, pauses and deletes tasks, and shows their results (`/schedule inbox`, `/schedule open N`). In a laptop chat Qwen can add tasks too ("every morning when I turn you on, search for X"), and a finished result appears in the chat; once web text is in the chat, kestrel shows you the whole task and asks first.
 - `remember` after a web page now also counts pages from earlier turns of the chat, and results of scheduled tasks count as web text.
 - Addresses with look-alike letters in the host name (`127。0。0。1`) are refused.
 - `--tools full|readonly|web|none`: limits what Qwen may use in laptop mode. Everything except `full` is without shell, file changes, saving notes and computer use.

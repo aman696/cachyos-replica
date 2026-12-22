@@ -167,9 +167,10 @@ fn cfg(tag: &str) -> Config {
 /// The whole screen with the tasks of `world`; `user` acts beside it, and /quit follows.
 fn screen(world: &Arc<Fake>, cfg: Config, user: impl FnOnce(&Sender<Event>, &Log) + Send) -> App {
     let catchup = CatchUp::new(Some(world.clone()));
-    let (app, _) = session_with(cfg, catchup, FakeEngine::new("qwen"), &AtomicBool::new(false), |k, log| {
+    let stop = AtomicBool::new(false);
+    let (app, _) = session_with(cfg, catchup, FakeEngine::new("qwen"), &stop, |k, log| {
         user(k, log);
-        say(k, "/quit");
+        stop.store(true, Ordering::SeqCst); // not "/quit": on a slow computer a turn can still run, and then it stays a draft
     });
     app
 }
@@ -193,11 +194,12 @@ fn missed_tasks_run_beside_the_chat() {
     let app = screen(&w, cfg("run"), |_, _| w.wait_records(2));
     assert_eq!(w.ends(), [("a".into(), answer("news")), ("b".into(), Outcome::Failed("it broke".into()))]);
     let m = metas(&app);
-    for part in ["Catching up missed task \"a\" (1/2)…", "Missed task \"a\" finished — /schedule open a", "\"b\" (2/2)…", "Missed task \"b\" failed: it broke"] {
+    for part in ["Catching up missed task \"a\" (1/2)…", "Missed task \"a\" finished", "\"b\" (2/2)…", "Missed task \"b\" failed: it broke"] {
         assert!(m.contains(part), "{}: {}", part, m);
     }
     assert!(app.history.len() == 3 && !app.busy && app.confirm.is_none());
-    assert!(app.blocks.iter().all(|b| matches!(b, Block::Meta(_))), "{:?}", app.blocks);
+    // the made-up result has no file, so an error stands in its place
+    assert!(app.blocks.iter().all(|b| matches!(b, Block::Meta(_) | Block::Error(_))), "{:?}", app.blocks);
     assert!(w.said_no.load(Ordering::SeqCst));
     let c = &w.cfgs.lock().unwrap()[0];
     assert!(c.chat && c.tools == ToolScope::Web && c.profile.as_deref() == Some("short") && c.model == "asked");
@@ -228,7 +230,7 @@ fn a_prompt_goes_first_and_the_task_comes_again() {
 #[test]
 fn esc_ends_it_for_the_session_but_a_draft_goes_first() {
     let w = Arc::new(Fake { slow: Mutex::new(vec!["a"]), ..fake(&["a", "b"]) });
-    let app = screen(&w, cfg("esc"), |k, _| {
+    let app = screen(&w, Config { computer_use: false, ..cfg("esc") }, |k, _| {
         w.wait_runs(1);
         thread::sleep(Duration::from_millis(80));
         press(k, KeyCode::Char('x'));
@@ -241,7 +243,7 @@ fn esc_ends_it_for_the_session_but_a_draft_goes_first() {
         thread::sleep(Duration::from_millis(200));
     });
     assert_eq!(w.ends(), [("a".into(), Outcome::Yielded)]);
-    assert!(metas(&app).contains("stopped until the next start") && app.input_hist == ["hello?", "/quit"], "{:?}", app.blocks);
+    assert!(metas(&app).contains("stopped until the next start") && app.input_hist == ["hello?"], "{:?}", app.blocks);
 }
 
 #[test]

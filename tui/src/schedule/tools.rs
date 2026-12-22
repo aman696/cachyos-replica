@@ -17,7 +17,7 @@ const LIST_CAP: usize = 8000;
 pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
- {"type":"function","function":{"name":"schedule_task","description":"Save a prompt that runs by itself at set times, only when the user asks for that. Scheduled runs are read-only (no bash, no writing) and nobody watches, so they cannot ask anything. An existing name is replaced.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"1 to 40 of a-z 0-9 _ -"},"schedule":{"type":"string","description":"Exactly one of: daily HH:MM | weekly mon HH:MM (mon tue wed thu fri sat sun) | interval Nh (N 1 to 168) | once YYYY-MM-DD HH:MM. Local time, 24 hours."},"prompt":{"type":"string","description":"The whole task with all names, addresses and paths: the run does not see this chat."},"tools":{"type":"string","enum":["none","web","readonly"],"description":"web (default); readonly = web and reading local files; none"},"profile":{"type":"string","enum":["plain","short","deep"],"description":"default short"},"notify":{"type":"string","enum":["always","on_change","never"],"description":"default on_change: only when something is new"},"cwd":{"type":"string","description":"Only with readonly: absolute path of the folder to read in"}},"required":["name","schedule","prompt"]}}},
+ {"type":"function","function":{"name":"schedule_task","description":"Save a prompt that runs by itself at set times, only when the user asks for that. Scheduled runs are read-only (no bash, no writing) and nobody watches, so they cannot ask anything. An existing name is replaced.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"1 to 40 of a-z 0-9 _ -"},"schedule":{"type":"string","description":"Exactly one of: daily HH:MM | weekly mon HH:MM (mon tue wed thu fri sat sun) | interval Nh (N 1 to 168) | once YYYY-MM-DD HH:MM. Local time, 24 hours. A time that passed while the laptop was off is made up for when kestrel starts, so \"every morning when I start you\" is daily 05:00."},"prompt":{"type":"string","description":"The whole task with all searches, names, addresses and paths: the run does not see this chat."},"tools":{"type":"string","enum":["none","web","readonly"],"description":"web (default); readonly = web and reading local files; none"},"profile":{"type":"string","enum":["plain","short","deep"],"description":"default short"},"notify":{"type":"string","enum":["always","on_change","never"],"description":"on_change (default): only when something is new; always: the user wants the answer every time, as with a list of searches to do"},"cwd":{"type":"string","description":"Only with readonly: absolute path of the folder to read in"}},"required":["name","schedule","prompt"]}}},
  {"type":"function","function":{"name":"list_schedules","description":"List the scheduled tasks with their next run.","parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"remove_schedule","description":"Delete one scheduled task by its name, only when the user asks for that.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
 ]"#,
@@ -79,7 +79,7 @@ fn schedule(root: &Path, args: &Val) -> Result<String, String> {
         (None, false) => format!("Scheduled \"{}\".", task.name),
     };
     out += &format!(
-        "\nNow: {}.\nNext run: {} local time. It runs while kestrel is open, or without it when the timer is set up (docs/usage/schedules.md). The user can see results with /schedule inbox.",
+        "\nNow: {}.\nNext run: {} local time. It runs when kestrel is open then, else at the next start of kestrel; without kestrel only when the timer is set up (docs/usage/schedules.md). Its result appears in the chat window; also: /schedule inbox.",
         settings(&task),
         time_text(next)
     );
@@ -112,6 +112,10 @@ fn list(root: &Path) -> Result<String, String> {
         };
         let last = entry.and_then(|e| e.last_run).map_or(String::new(), |s| format!(", last run {}", time_text(s)));
         out += &format!("- {}: {}; {}{}\n  {}\n", t.name, settings(t), next, last, cut(&one_line(&t.prompt), each));
+        // So that the user can ask about it; reading it marks the chat as one with web text.
+        if let Some(f) = entry.and_then(|e| e.last_file.as_ref()) {
+            out += &format!("  last result, text from the web: {}\n", root.join("schedules/runs").join(f).display());
+        }
     }
     Ok(out)
 }
@@ -254,7 +258,7 @@ mod tests {
         let r = Root::new("new");
         let (line, out) = r.call("schedule_task", NEWS);
         assert_eq!(line, "◆ schedule_task news · daily 09:00");
-        for s in ["Scheduled \"news\"", "09:00 local time", "while kestrel is open", "docs/usage/schedules.md", "/schedule inbox"] {
+        for s in ["Scheduled \"news\"", "09:00 local time", "next start of kestrel", "docs/usage/schedules.md", "/schedule inbox"] {
             assert!(out.contains(s), "{}", out);
         }
         assert!(!out.contains("Replaced"), "{}", out);

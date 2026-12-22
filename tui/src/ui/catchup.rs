@@ -5,7 +5,7 @@
 
 use super::app::App;
 use crate::memory::Memory;
-use crate::schedule::{self, Outcome, Recorded, Settings, Task};
+use crate::schedule::{self, Notify, Outcome, Recorded, Settings, Task};
 use crate::turn::{self, Config, ToolScope, TurnEvent};
 use crate::{sanitize, web};
 use std::any::Any;
@@ -115,6 +115,8 @@ enum Note {
     /// (task, line)
     Started(String, String),
     Line(String),
+    /// (line, file): the result goes on the screen if the user is not busy with something else.
+    Done(String, String),
     /// Shown once per session: the check comes back every few minutes. (what kind, line)
     Problem(String, String),
     /// Nothing starts by itself any more: a result could not be saved, so the same task would run again and again.
@@ -237,6 +239,13 @@ impl CatchUp {
                     line
                 }
                 Note::Line(line) => line,
+                Note::Done(line, file) if idle => {
+                    app.meta(line);
+                    app.show_run(&file);
+                    changed = true;
+                    continue;
+                }
+                Note::Done(line, file) => format!("{} — /schedule open {}", line, file),
                 Note::Off(line) => {
                     self.off = true;
                     line
@@ -384,6 +393,10 @@ impl Worker {
                 return false;
             }
             (_, Outcome::Yielded) => return false,
+            (Ok(Recorded::Saved(file)), _) if task.notify != Notify::Never => {
+                let _ = self.say.send(Note::Done(format!("{} \"{}\" finished", what, name), file));
+                return true;
+            }
             // the file and no number: numbers belong to the list that the user saw last
             (Ok(Recorded::Saved(file)), _) => format!("{} \"{}\" finished — /schedule open {}", what, name, file),
             (Ok(Recorded::NoUpdate), _) => format!("{} \"{}\": nothing new.", what, name),

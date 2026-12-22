@@ -46,10 +46,7 @@ impl App {
             ("inbox", "") => self.inbox(root),
             ("open", which) if !which.is_empty() => {
                 let file = self.inbox_file(root, which)?;
-                let text = schedule::show_run(root, &file)?;
-                // Web text: it goes on the screen only, never into `history`, so Qwen does not get it and no mark is needed.
-                self.meta(format!("Result of a scheduled task ({}). Qwen does not see it in this chat.", sanitize::clean(&file)));
-                self.push(Block::Answer(sanitize::clean(&text)));
+                self.put_run(root, &file)?;
                 return Ok(Action::None);
             }
             ("pause", n) if !n.is_empty() => {
@@ -78,6 +75,21 @@ impl App {
         };
         self.meta(sanitize::clean(&text));
         Ok(Action::None)
+    }
+
+    /// A result that has just come in.
+    pub(crate) fn show_run(&mut self, file: &str) {
+        if let Err(e) = self.schedule_root().and_then(|root| self.put_run(&root, file)) {
+            self.push(Block::Error(sanitize::clean(&e)));
+        }
+    }
+
+    /// Web text: it goes on the screen only, never into `history`, so Qwen does not get it and no mark is needed.
+    fn put_run(&mut self, root: &Path, file: &str) -> Result<(), String> {
+        let text = schedule::show_run(root, file)?;
+        self.meta(format!("Result of a scheduled task ({}). Qwen does not see it here; to talk about it, ask Qwen to read the last result of the task.", sanitize::clean(file)));
+        self.push(Block::Answer(sanitize::clean(&text)));
+        Ok(())
     }
 
     fn inbox(&mut self, root: &Path) -> String {
@@ -267,6 +279,19 @@ mod tests {
             enter(&mut a, &format!("/schedule open {}", c));
             assert!(is_error(&a), "{}: {}", c, last(&a));
         }
+    }
+
+    #[test]
+    fn a_result_that_comes_in_is_shown_and_read() {
+        let mut a = with_tasks("schednew");
+        results(&root(&a), &[1]);
+        let file = schedule::inbox_unread(&root(&a))[0].file.clone();
+        let history = a.history.len();
+        a.show_run(&file);
+        assert!(answers(&a).last().unwrap().contains("result of hour 1") && a.history.len() == history, "{:?}", answers(&a));
+        assert!(schedule::inbox_unread(&root(&a)).is_empty());
+        a.show_run("../x.md");
+        assert!(is_error(&a));
     }
 
     #[test]
