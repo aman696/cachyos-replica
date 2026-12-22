@@ -96,7 +96,10 @@ pub(super) fn isolated(module: &str, name: &str) -> Option<PathBuf> {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("bin")).unwrap();
     fs::create_dir_all(d.join("data/kestrel")).unwrap();
-    let path = std::env::join_paths(std::iter::once(d.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    // a computer-use-linux that is really installed must not be started by a test
+    let old = std::env::var_os("PATH").unwrap();
+    let rest = std::env::split_paths(&old).filter(|p| !p.join("computer-use-linux").exists());
+    let path = std::env::join_paths(std::iter::once(d.join("bin")).chain(rest)).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([&format!("turn::{}::tests::{}", module, name), "--exact", "--nocapture"])
         .env("KESTREL_TEST_DIR", &d)

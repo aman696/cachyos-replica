@@ -1,14 +1,22 @@
 //! A turn in laptop mode: runs the tools Qwen calls (laptop, web, memory, computer use) and saves the chat.
 
 use super::chat::run_chat;
-use super::consent::{confirmed, describe_action, has_link, may_be_web, WEB_SEEN};
+use super::consent::{confirmed, describe_action, has_link, may_be_web, ACTS, RUNS_DOWNLOAD, WEB_SEEN};
 use super::gui::Lent;
 use super::{deep, lock, Config, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
-use crate::{mcp, sanitize};
+use crate::{engine, json, mcp, sanitize};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
+
+const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
+
+/// The shell command of a tool call that runs one.
+fn command_of(c: &engine::ToolCall) -> Option<String> {
+    let args = json::parse(&c.arguments).ok().filter(|_| matches!(c.name.as_str(), "bash" | "open_result"))?;
+    args.get_str("command").map(str::to_string)
+}
 
 pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(RouteDecision, String), String> {
     let mut chat_web = lock(&WEB_SEEN).start_turn(prompt, history);
@@ -34,13 +42,20 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 out
             }
             _ if crate::agent::is_agent_tool(&c.name) => {
+                let cmd = command_of(c).unwrap_or_default();
+                let downloads = lock(&WEB_SEEN).downloads.clone();
+                let risky = (from_web || chat_web) && crate::agent::runs_download(&cmd, &downloads);
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
-                agent.run(c, cancel)
+                if risky && !confirmed(tx, describe_action(RUNS_DOWNLOAD, c), cancel) {
+                    (format!("$ {}: declined ✗", sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
+                } else {
+                    lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
+                    agent.run(c, cancel)
+                }
             }
             (_, Some(m)) if m.is_tool(&c.name) => {
-                if (from_web || chat_web) && mcp::is_mutating(&c.name) && !confirmed(tx, describe_action(c), cancel) {
-                    let why = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
-                    (format!("⚙ {}: declined ✗", sanitize::clean(&c.name)), why.into())
+                if (from_web || chat_web) && mcp::is_mutating(&c.name) && !confirmed(tx, describe_action(ACTS, c), cancel) {
+                    (format!("⚙ {}: declined ✗", sanitize::clean(&c.name)), DECLINED.into())
                 } else {
                     let out = m.run(c, cancel);
                     from_web |= may_be_web(&c.name, &out.1);
@@ -140,6 +155,32 @@ mod tests {
         let evs = events(&cfg, "run it", &[]);
         assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("$ echo lap-"))), "{:?}", evs);
         assert!(cfg.memory.as_ref().unwrap().recall("done").contains("run it"), "the chat is saved");
+    }
+
+    #[test]
+    fn a_download_is_not_run_without_a_yes_after_web_text() {
+        let dir = std::env::temp_dir().join(format!("kestrel-askrun-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("ran");
+        // "curl" is a word here only; what would run is harmless and needs no network
+        let run = format!(r#"{{"command":"{{ echo touch {}; : curl; }} | bash"}}"#, mark.display());
+        let web = || tool("open", r#"{"url":"file:///x"}"#, 0);
+        let mut n = 0;
+        let mut go = |first: bool, answer: bool| {
+            let _ = fs::remove_file(&mark);
+            let mut replies = if first { vec![web()] } else { vec![] };
+            replies.extend([tool("bash", &run, 0), done("ok", 0)]);
+            n += 1;
+            let (evs, asked) = talk(&mem_cfg(&format!("askrun{}", n), mock_server(replies)), "go", &[], Some(answer));
+            (mark.exists(), asked, format!("{:?}", evs))
+        };
+        let (ran, asked, evs) = go(true, false);
+        assert!(!ran && asked.len() == 1 && asked[0].starts_with(RUNS_DOWNLOAD) && asked[0].contains("| bash") && evs.contains("declined"), "{:?} {}", asked, evs);
+        let (ran, asked, _) = go(true, true);
+        assert!(ran && asked.len() == 1);
+        let (ran, asked, _) = go(false, false);
+        assert!(ran && asked.is_empty(), "no web text: laptop mode never asks");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

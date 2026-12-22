@@ -18,14 +18,22 @@ pub(super) struct WebSeen {
     pub(super) web: bool,
     /// Hashes of the prompts of this chat.
     prompts: BTreeSet<u64>,
+    /// Names of files that `bash` downloaded in this chat.
+    pub(super) downloads: BTreeSet<String>,
 }
 
-pub(super) static WEB_SEEN: Mutex<WebSeen> = Mutex::new(WebSeen { web: false, prompts: BTreeSet::new() });
+impl WebSeen {
+    const fn new() -> WebSeen {
+        WebSeen { web: false, prompts: BTreeSet::new(), downloads: BTreeSet::new() }
+    }
+}
+
+pub(super) static WEB_SEEN: Mutex<WebSeen> = Mutex::new(WebSeen::new());
 
 impl WebSeen {
     pub(super) fn start_turn(&mut self, prompt: &str, history: &[Turn]) -> bool {
         if history.is_empty() {
-            *self = WebSeen { web: false, prompts: BTreeSet::new() };
+            *self = WebSeen::new();
         } else {
             let known = |h: &Turn| h.user == compact::MARK || self.prompts.contains(&hash(&h.user));
             self.web |= self.prompts.is_empty() || !history.iter().all(known);
@@ -81,8 +89,11 @@ fn visible(s: &str) -> String {
     s.chars().map(|c| if odd(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
+pub(super) const ACTS: &str = "There may be text from the web in this chat, so Qwen has to ask before it acts. Allow this one action?";
+pub(super) const RUNS_DOWNLOAD: &str = "This runs a program from the internet with full access to your laptop, and a web page may have asked for it. Allow this one command?";
+
 /// What the user is asked before a tool acts. Every argument is there; long ones are cut, and that shows.
-pub(super) fn describe_action(c: &engine::ToolCall) -> String {
+pub(super) fn describe_action(why: &str, c: &engine::ToolCall) -> String {
     let cut = |s: &str, n: usize| {
         let total = s.chars().count();
         let start: String = s.chars().take(n).collect();
@@ -92,7 +103,7 @@ pub(super) fn describe_action(c: &engine::ToolCall) -> String {
         Ok(json::Val::Obj(m)) => m.iter().map(|(k, v)| format!("\n  {}: {}", cut(&visible(k), 60), cut(&visible(&v.to_json()), 400))).collect(),
         _ => format!("\n  {}", cut(&visible(&c.arguments), 400)),
     };
-    format!("There may be text from the web in this chat, so Qwen has to ask before it acts. Allow this one action?\n{}{}", cut(&visible(&c.name), 64), cut(&args, 2000))
+    format!("{}\n{}{}", why, cut(&visible(&c.name), 64), cut(&args, 2000))
 }
 
 /// Ask the user. A closed window and Esc count as no.
@@ -135,10 +146,10 @@ mod tests {
 
     #[test]
     fn the_question_shows_all_that_is_done() {
-        let q = describe_action(&call("type_text", "{\"text\":\"a\\nb \u{9d}hidden\u{202e}x\u{200b}\",\"window\":7}"));
+        let q = describe_action(ACTS, &call("type_text", "{\"text\":\"a\\nb \u{9d}hidden\u{202e}x\u{200b}\",\"window\":7}"));
         assert!(q.ends_with("type_text\n  text: \"a\\nb \\u{9d}hidden\\u{202e}x\\u{200b}\"\n  window: 7"), "{}", q);
         assert_eq!(sanitize::clean(&q), q, "nothing is lost when it is drawn");
-        let long = describe_action(&call("type_text", &format!(r#"{{"a":"{}","z":"end"}}"#, "x".repeat(5000))));
+        let long = describe_action(ACTS, &call("type_text", &format!(r#"{{"a":"{}","z":"end"}}"#, "x".repeat(5000))));
         assert!(long.contains("4602 more characters not shown") && long.contains("z: \"end\"") && long.len() < 1000, "{}", long);
     }
 
@@ -163,7 +174,7 @@ mod tests {
     #[test]
     fn a_chat_remembers_that_it_has_web_text() {
         let t = |u: &str| Turn { user: u.into(), assistant: "a".into() };
-        let mut w = WebSeen { web: false, prompts: BTreeSet::new() };
+        let mut w = WebSeen::new();
         assert!(!w.start_turn("one", &[]));
         assert!(!w.start_turn("two", &[t("one")]));
         assert!(!w.start_turn("three", &[t(compact::MARK), t("two")]), "compacted");
@@ -171,7 +182,7 @@ mod tests {
         assert!(w.start_turn("four", &[t(compact::MARK), t("two"), t("three")]), "stays");
         assert!(!w.start_turn("new", &[]), "a new chat");
         assert!(w.start_turn("go on", &[t("from last week")]), "a resumed chat: nobody knows");
-        let mut w = WebSeen { web: false, prompts: BTreeSet::new() };
+        let mut w = WebSeen::new();
         assert!(w.start_turn("go on", &[t(compact::MARK)]));
     }
 

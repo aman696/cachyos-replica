@@ -2,10 +2,12 @@
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 mod command_rules;
+mod download_rules;
 mod file_tools;
 mod memory_limit;
 mod shell;
 
+pub(crate) use download_rules::{downloaded_files, runs_download};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::opener::{self, Target};
