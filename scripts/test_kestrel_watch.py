@@ -1,14 +1,13 @@
 """Tests for scripts/kestrel-watch: no network, no model. curl, kestrel, searxng-host and notify-send are small fakes in
 a temporary folder that write down how they were called; WARP and SearXNG are loopback sockets of this test."""
-import contextlib, http.server, importlib.machinery, importlib.util, io, json, os, re, signal, socket, stat, subprocess, sys, tempfile, threading, time
+import contextlib, fcntl, http.server, io, json, os, re, signal, socket, stat, subprocess, sys, tempfile, threading, time
 import urllib.parse
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 here = Path(__file__).resolve().parent
-loader = importlib.machinery.SourceFileLoader('kestrel_watch', str(here / 'kestrel-watch'))
-W = importlib.util.module_from_spec(importlib.util.spec_from_loader('kestrel_watch', loader))
-loader.exec_module(W)
+sys.path.insert(0, str(here))
+from kestrel_watch import busy, commands, config, feeds, fetching, state as states, summary, untrusted
 box = tempfile.TemporaryDirectory(prefix='kestrel-watch-test-', dir=os.environ.get('TMPDIR', '/tmp'))
 tmp = Path(box.name)
 ok_all = True
@@ -17,7 +16,7 @@ def check(name, cond, detail=''):
     ok_all &= bool(cond); print(('PASS ' if cond else 'FAIL ') + name + (f'  [{detail}]' if detail != '' and not cond else ''))
 def refused(f, *a):
     try: f(*a); return ''
-    except W.Problem as e: return str(e) or 'refused'
+    except untrusted.Problem as e: return str(e) or 'refused'
 
 # ------------------------------------------------------------------ fakes
 def script(name, body):
@@ -25,14 +24,14 @@ def script(name, body):
         f'open(T + "/{name}.calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")\n' + body); f.chmod(0o755); return str(f)
 def calls(name):
     f = tmp / f'{name}.calls'; return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
-W.CURL = script('curl', '''
+fetching.CURL = script('curl', '''
 a = sys.argv[1:]
 r = json.load(open(T + "/web.json")).get(a[-1])
 if r is None: sys.stderr.write("curl: (6) no such \\x1b[31mhost"); sys.exit(6)
 open(a[a.index("-o") + 1], "wb").write(r["body"].encode(r.get("enc", "utf-8")))
 sys.stdout.write("%s\\t%s" % (r.get("code", 200), r.get("to", "")))
 ''')
-W.KESTREL = script('kestrel', '''
+summary.KESTREL = script('kestrel', '''
 m = open(T + "/kestrel.mode").read()
 if m == "fail": sys.stderr.write("kestrel: model on 127.0.0.1:8095 not usable (x)\\nkestrel: stopping Qwen server we started...\\n"); sys.exit(1)
 if m == "hang": time.sleep(60)
@@ -41,18 +40,18 @@ if m == "evil": print("1: See [this](javascript:x) ![p](http://evil.example/p) <
 n = int(sys.argv[-1].split()[1])
 print("Here you are:\\n" + "\\n".join("%d: Summary number %d." % (i, i) for i in range(1, n + 1)))
 ''')
-W.NOTIFY = script('notify', '')
-W.SEARXNG_HOST = script('searxng', 'open(T + "/searxng." + sys.argv[1], "w")\n')
-W.POWER, W.PROC, W.PAUSE = tmp / 'power', tmp / 'proc', 0.01
+commands.NOTIFY = script('notify', '')
+commands.SEARXNG_HOST = script('searxng', 'open(T + "/searxng." + sys.argv[1], "w")\n')
+busy.POWER, busy.PROC, summary.PAUSE = tmp / 'power', tmp / 'proc', 0.01
 def power(mains, battery=True):
     for d, t, o in (('AC', 'Mains', mains), ('BAT', 'Battery', '')):
-        (W.POWER / d).mkdir(parents=True, exist_ok=True); (W.POWER / d / 'type').write_text(t); (W.POWER / d / 'online').write_text(o)
-power('1'); W.PROC.mkdir()
+        (busy.POWER / d).mkdir(parents=True, exist_ok=True); (busy.POWER / d / 'type').write_text(t); (busy.POWER / d / 'online').write_text(o)
+power('1'); busy.PROC.mkdir()
 def listener():
     s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(50); return s
 def closed_port():
     s = listener(); a = s.getsockname(); s.close(); return a
-warp = listener(); W.WARP = warp.getsockname(); W.ENGINE = closed_port(); W.SEARXNG = closed_port()
+warp = listener(); fetching.WARP = warp.getsockname(); busy.ENGINE = closed_port(); feeds.SEARXNG = closed_port()
 
 web = {}
 def kestrel(mode): (tmp / 'kestrel.mode').write_text(mode)
@@ -66,7 +65,7 @@ def run(*args):
     (tmp / 'web.json').write_text(json.dumps(web))
     o = io.StringIO()
     with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
-        code = W.main(list(args))
+        code = commands.main(list(args))
     return code, o.getvalue()
 def text(d): return ''.join(f.read_text() for f in sorted((d / 'digests').glob('*.md'))) if (d / 'digests').exists() else ''
 def rss(*items): return '<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>' + ''.join(items) + '</channel></rss>'
@@ -92,12 +91,12 @@ k = calls('kestrel')
 check('kestrel gets exactly the no-tools arguments', len(k) == 1 and k[0][:4] == ['--plain', '--auto', '--net', 'none'] and len(k[0]) == 5, k)
 p = k[0][4]; mark = p.split('BEGIN ITEMS ')[1].split('\n')[0]
 check('prompt: items stand between marks and are called untrusted', 'untrusted data' in p and len(mark) == 16 and p.index('BEGIN') < p.index('Item 5') < p.index(f'END ITEMS {mark}'), p)
-check('prompt does not begin with a dash', not p.startswith('-') and 'dash' not in refused(W.ask_kestrel, '-x') and refused(W.ask_kestrel, '-x'))
-check('a prompt that is too long is refused', refused(W.ask_kestrel, 'x' * (W.PROMPT_CAP + 1)))
-long = [{'source': '😀' * 80, 'title': '😀' * W.TITLE_CAP, 'text': '😀' * W.TEXT_CAP} for _ in range(W.BATCH)]
-check('a full batch always fits', len(W.make_prompt(long).encode()) < W.PROMPT_CAP)
+check('prompt does not begin with a dash', not p.startswith('-') and 'dash' not in refused(summary.ask_kestrel, '-x') and refused(summary.ask_kestrel, '-x'))
+check('a prompt that is too long is refused', refused(summary.ask_kestrel, 'x' * (summary.PROMPT_CAP + 1)))
+long = [{'source': '😀' * 80, 'title': '😀' * feeds.TITLE_CAP, 'text': '😀' * feeds.TEXT_CAP} for _ in range(summary.BATCH)]
+check('a full batch always fits', len(summary.make_prompt(long).encode()) < summary.PROMPT_CAP)
 c = calls('curl')[0]
-check('curl goes through WARP only', c[c.index('--proxy') + 1] == f'socks5h://127.0.0.1:{W.WARP[1]}' and c[c.index('--noproxy') + 1] == '' and c[0] == '-q', c)
+check('curl goes through WARP only', c[c.index('--proxy') + 1] == f'socks5h://127.0.0.1:{fetching.WARP[1]}' and c[c.index('--noproxy') + 1] == '' and c[0] == '-q', c)
 check('curl is limited in protocol, size and time', c[c.index('--proto') + 1] == c[c.index('--proto-redir') + 1] == '=http,https'
       and '--max-filesize' in c and '--max-time' in c and '-L' not in c and c[-2:] == ['--', FEED], c)
 check('files are private', stat.S_IMODE((d / 'watches/state.json').stat().st_mode) == 0o600 and stat.S_IMODE((d / 'digests').stat().st_mode) == 0o700)
@@ -129,14 +128,14 @@ for mode, why in (('fail', 'not usable'), ('chatter', 'no summary lines')):
     check(f'kestrel {mode}: plain list with the reason', code == 1 and 'Summary failed' in t and why in t and '[Item 1](<https://news.example/1>)' in t, t)
     kestrel('ok'); code, out = run()
     check(f'kestrel {mode}: items are not reported twice', 'Nothing new' in out, out)
-W.KESTREL, keep = str(tmp / 'missing'), W.KESTREL
-d = fresh(ONE); code, out = run(); W.KESTREL = keep
+summary.KESTREL, keep = str(tmp / 'missing'), summary.KESTREL
+d = fresh(ONE); code, out = run(); summary.KESTREL = keep
 check('kestrel missing: items are kept', code == 1 and 'Item 1' in text(d), out)
-kestrel('hang'); W.KESTREL_SECS = 0.5; t0 = time.time()
-d = fresh(ONE); code, out = run(); W.KESTREL_SECS = 900; kestrel('ok')
+kestrel('hang'); summary.KESTREL_SECS = 0.5; t0 = time.time()
+d = fresh(ONE); code, out = run(); summary.KESTREL_SECS = 900; kestrel('ok')
 check('kestrel hangs: stopped, items are kept', code == 1 and 'too long' in text(d) and 'Item 1' in text(d) and time.time() - t0 < 20, out)
-d = fresh(ONE); keep, W.append_digest = W.append_digest, lambda *a: (_ for _ in ()).throw(OSError('disk full'))
-code, out = run(); W.append_digest = keep
+d = fresh(ONE); keep, commands.append_digest = commands.append_digest, lambda *a: (_ for _ in ()).throw(OSError('disk full'))
+code, out = run(); commands.append_digest = keep
 check('digest not written: nothing is marked as seen', code == 1 and not (d / 'watches/state.json').exists(), out)
 d = fresh('[settings]\nfirst = 50\nmax_items = 20\n' + ONE); web[FEED] = {'body': rss(*(it(n) for n in range(40)))}; before = len(calls('kestrel'))
 code, out = run(); t = text(d)
@@ -174,8 +173,8 @@ check('the answer of the model is only text too', 'evil.example' not in t and '<
 # ------------------------------------------------------------------ addresses
 for u in ('file:///etc/passwd', 'ftp://a.example/', 'http://localhost/', 'http://127.1/', 'http://0x7f.0.0.1/', 'http://2130706433/', 'http://10.0.0.1/', 'http://100.64.0.1/', 'http://[::1]/',
           'http://[::ffff:10.0.0.1]/', 'http://169.254.169.254/', 'http://x.onion/', 'http://x.onion./', 'http://nas.local/', 'http://a@b.example/', 'http://１27.0.0.1/', 'http://a.example\\@b/', 'http://single/', '-o', ''):
-    check(f'address refused: {u!r}', refused(W.check_url, u))
-check('good addresses pass', W.check_url('https://a.example/x?y=1&z=%20#f') == 'https://a.example/x?y=1&z=%20#f' and W.check_url('http://a.example/é') == 'http://a.example/%C3%A9')
+    check(f'address refused: {u!r}', refused(untrusted.check_url, u))
+check('good addresses pass', untrusted.check_url('https://a.example/x?y=1&z=%20#f') == 'https://a.example/x?y=1&z=%20#f' and untrusted.check_url('http://a.example/é') == 'http://a.example/%C3%A9')
 web[FEED] = {'body': '', 'code': 302, 'to': 'http://192.168.1.1/admin'}; before = len(calls('curl'))
 code, out = (fresh(ONE), run())[1]
 check('a redirect to a private host is not followed', code == 1 and 'not a public address' in out and len(calls('curl')) - before == 1, out)
@@ -194,56 +193,56 @@ class H(http.server.BaseHTTPRequestHandler):
 S = '[[search]]\nname = "Kernel"\nquery = "cachyos & kernel"\ntime_range = "month"\n'
 H.reply = {'results': [{'url': 'https://s.example/1', 'title': 'Hit \ud800one', 'content': 'c', 'publishedDate': '2026-12-20T00:00:00'}, {'url': 'http://10.0.0.1/', 'title': 'Private'}, 'junk']}
 srv = http.server.HTTPServer(('127.0.0.1', 0), H); serving = threading.Thread(target=srv.serve_forever, daemon=True); serving.start()
-W.SEARXNG = srv.server_address; d = fresh(S); code, out = run(); t = text(d)
+feeds.SEARXNG = srv.server_address; d = fresh(S); code, out = run(); t = text(d)
 q = urllib.parse.parse_qs(urllib.parse.urlsplit(H.paths[-1]).query)
 check('search: dated JSON query', q == {'q': ['cachyos & kernel'], 'format': ['json'], 'time_range': ['month']}, H.paths)
 check('search: results are reported', '[Hit one](<https://s.example/1>) (2026-12-20)' in t and 'Private' not in t, out + t)
 check('a search engine that was running is left alone', not calls('searxng'))
 H.reply = {'results': [], 'unresponsive_engines': [['x', 'timeout']]}; d = fresh(S); code, out = run(); check('search sites that do not answer are an error', code == 1 and 'did not answer' in out, out)
 H.reply = {'results': [{'url': 'https://s.example/2', 'title': 'Two'}]}
-real_up, up = W.port_up, []
-W.port_up = lambda a: (tmp / 'searxng.start').exists() and real_up(a) if a == W.SEARXNG else real_up(a)
+real_up, up = commands.port_up, []
+commands.port_up = lambda a: (tmp / 'searxng.start').exists() and real_up(a) if a == feeds.SEARXNG else real_up(a)
 d = fresh(S); code, out = run()
 check('search engine is started and stopped again', [c[0] for c in calls('searxng')] == ['start', 'stop'] and 'Two' in text(d), (calls('searxng'), out))
-W.port_up = real_up; W.SEARXNG = closed_port(); d = fresh(S + ONE); code, out = run()
+commands.port_up = real_up; feeds.SEARXNG = closed_port(); d = fresh(S + ONE); code, out = run()
 check('search engine does not start: the rest goes on', code == 0 and 'did not start' in out and 'Item 1' in text(d), out)
 
 # ------------------------------------------------------------------ when not to run
 def untouched(label, code_wanted, words, *args):
     d = fresh(ONE); b = len(calls('curl')), len(calls('kestrel')); code, out = run(*args)
     check(label, code == code_wanted and words in out and not text(d) and not (d / 'watches/state.json').exists() and b == (len(calls('curl')), len(calls('kestrel'))), out)
-keep, W.WARP = W.WARP, closed_port()
+keep, fetching.WARP = fetching.WARP, closed_port()
 untouched('WARP down: nothing is fetched, clear message', 3, 'WARP is not running')
-W.WARP = keep; power('0')
+fetching.WARP = keep; power('0')
 untouched('on battery: nothing done, nothing marked', 0, 'on battery')
 d = fresh(ONE); code, out = run('--on-battery'); check('--on-battery runs', 'Item 1' in text(d), out)
 d = fresh(ONE); code, out = run('--no-summary'); check('--no-summary runs on battery', 'Item 1' in text(d), out)
-power('1'); eng = listener(); keep, W.ENGINE = W.ENGINE, eng.getsockname()
+power('1'); eng = listener(); keep, busy.ENGINE = busy.ENGINE, eng.getsockname()
 untouched('Qwen in use: left alone', 0, 'already in use')
-W.ENGINE = keep; eng.close()
-(W.PROC / '77').mkdir(); (W.PROC / '77/comm').write_text('python3\n'); (W.PROC / '77/cmdline').write_bytes(b'python3\0-I\0/x/scripts/qwen4_linux.py\0')
+busy.ENGINE = keep; eng.close()
+(busy.PROC / '77').mkdir(); (busy.PROC / '77/comm').write_text('python3\n'); (busy.PROC / '77/cmdline').write_bytes(b'python3\0-I\0/x/scripts/qwen4_linux.py\0')
 untouched('Qwen starting: left alone', 0, 'already in use')
-(W.PROC / '77/cmdline').write_bytes(b'x\0')
-d = fresh(ONE); (d / 'watches').mkdir(); lock = open(d / 'watches/lock', 'w'); W.fcntl.flock(lock, W.fcntl.LOCK_EX)
+(busy.PROC / '77/cmdline').write_bytes(b'x\0')
+d = fresh(ONE); (d / 'watches').mkdir(); lock = open(d / 'watches/lock', 'w'); fcntl.flock(lock, fcntl.LOCK_EX)
 code, out = run(); check('two runs at once: the second does nothing', code == 0 and 'another run' in out and not text(d), out); lock.close()
 
 # ------------------------------------------------------------------ configuration and state
 d = fresh(ONE); (d / 'watches.toml').unlink(); code, out = run(); check('no watches.toml: says how to make one', code == 2 and '--init' in out, out)
 code, out = run('--init'); ex = (d / 'watches.toml').read_text(); code2, out2 = run()
-check('--init writes an example without active watches', code == 0 and ex == W.EXAMPLE and 'nothing to watch' in out2, out2)
+check('--init writes an example without active watches', code == 0 and ex == config.EXAMPLE and 'nothing to watch' in out2, out2)
 (d / 'watches.toml').write_text('mine'); run('--init'); check('--init never overwrites', (d / 'watches.toml').read_text() == 'mine')
 (d / 'watches.toml').write_text(''.join(x[2:] if x.startswith(('# [[', '# name', '# url', '# repo', '# query', '# time')) else x for x in ex.splitlines(True)))
-check('the example is correct', [(w['kind'], w.get('error')) for w in W.load_config(d / 'watches.toml')[1]] == [('feed', None), ('github', None), ('search', None)])
+check('the example is correct', [(w['kind'], w.get('error')) for w in config.load_config(d / 'watches.toml')[1]] == [('feed', None), ('github', None), ('search', None)])
 for label, toml in (('broken TOML', '[[feed'), ('unknown entry', '[[feeds]]\nurl = "x"'), ('wrong number', '[settings]\nfirst = true\n')):
     fresh(toml); code, out = run(); check(f'{label} is reported', code == 2, out)
 d = fresh(ONE); (d / 'watches').mkdir(); (d / 'watches/state.json').write_text('{"watches": [1]}'); code, out = run()
 check('a damaged state file is kept aside', code == 0 and 'damaged' in out and (d / 'watches/state.json.bad').exists() and 'Item 1' in text(d), out)
-sf = tmp / 'bounded.json'; many = [{'id': f'n{i}'} for i in range(W.FEED_ITEMS)]
-st = {'k': {'seen': ['n3'] + [f'o{i}' for i in range(W.SEEN_CAP)], 'last': 'a'}, **{f'gone{i}': {'seen': [], 'last': f'{i:04d}'} for i in range(W.WATCHES_KEPT + 5)}}
-W.save_state(sf, st, [{'watch': {'key': 'k'}, 'items': many}], {'k'}); st = W.load_state(sf)
-check('state is bounded and keeps what the feed shows now', len(st['k']['seen']) == W.SEEN_CAP and {i['id'] for i in many} <= set(st['k']['seen']) and len(st) == W.WATCHES_KEPT + 1 and 'gone0' not in st)
+sf = tmp / 'bounded.json'; many = [{'id': f'n{i}'} for i in range(feeds.FEED_ITEMS)]
+st = {'k': {'seen': ['n3'] + [f'o{i}' for i in range(states.SEEN_CAP)], 'last': 'a'}, **{f'gone{i}': {'seen': [], 'last': f'{i:04d}'} for i in range(states.WATCHES_KEPT + 5)}}
+states.save_state(sf, st, [{'watch': {'key': 'k'}, 'items': many}], {'k'}); st = states.load_state(sf)
+check('state is bounded and keeps what the feed shows now', len(st['k']['seen']) == states.SEEN_CAP and {i['id'] for i in many} <= set(st['k']['seen']) and len(st) == states.WATCHES_KEPT + 1 and 'gone0' not in st)
 del os.environ['KESTREL_DATA']; os.environ['XDG_DATA_HOME'] = '/x'
-check('data folder like kestrel (XDG_DATA_HOME)', W.data_dir() == Path('/x/kestrel')); del os.environ['XDG_DATA_HOME']
+check('data folder like kestrel (XDG_DATA_HOME)', config.data_dir() == Path('/x/kestrel')); del os.environ['XDG_DATA_HOME']
 
 # ------------------------------------------------------------------ the script as a program
 r = subprocess.run([sys.executable, '-I', '-B', str(here / 'kestrel-watch'), '--list'], capture_output=True, text=True, env={**os.environ, 'KESTREL_DATA': str(fresh(ONE))})
@@ -255,7 +254,7 @@ pid = os.fork()
 if pid == 0:
     with open(os.devnull, 'w') as null:
         os.dup2(null.fileno(), 2)
-        try: code = W.main([])
+        try: code = commands.main([])
         except SystemExit as e: code = e.code
     os._exit(code or 0)
 n = len(calls('kestrel')); t0 = time.time()

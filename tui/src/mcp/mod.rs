@@ -1,0 +1,249 @@
+//! Tools from MCP servers (Model Context Protocol): local programs that speak newline-delimited JSON-RPC over stdin and
+//! stdout. Servers come from `mcp.toml` in kestrel's data folder; `computer-use-linux` (the desktop's windows) is built
+//! in. No network transports. What a server sends is untrusted: sizes are capped and all text is cleaned.
+
+mod config;
+#[cfg(test)]
+mod fake_server;
+mod server;
+mod tools;
+
+use crate::engine::ToolCall;
+use crate::json::{self, Val};
+use config::{config_path, parse_config, Spec};
+use server::{Fail, Server};
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+use tools::{clip, obj, result_text, text};
+
+const PRESET: &str = "computer-use-linux";
+/// From the README of github.com/agent-sh/computer-use-linux; not tried here with the real program.
+const PRESET_ARGS: [&str; 1] = ["mcp"];
+const PRESET_READS: [&str; 3] = ["list_windows", "focused_window", "get_app_state"];
+const PRESET_ACTS: [&str; 6] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key"];
+/// Screenshot options of get_app_state (same README): not offered to the model, and always off.
+const SHOT_ON: &str = "include_screenshot";
+const SHOT_FILE: &str = "screenshot_file_path";
+
+/// May this tool change something? Only the preset's three reading tools may not; configured servers cannot take their
+/// names (see `add_tools`).
+pub fn is_mutating(tool_name: &str) -> bool {
+    !PRESET_READS.contains(&tool_name)
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    start: Duration,
+    call: Duration,
+}
+
+const LIMITS: Limits = Limits { start: Duration::from_secs(10), call: Duration::from_secs(60) };
+
+struct Tool {
+    /// As offered to the model, and as the server calls it.
+    name: String,
+    remote: String,
+    server: usize,
+    def: Val,
+}
+
+pub struct Mcp {
+    servers: Vec<Server>,
+    tools: Vec<Tool>,
+    limits: Limits,
+}
+
+impl Mcp {
+    /// Start the servers of the config file and, with `computer_use`, the built-in one. Also returns what went wrong, for
+    /// the user; the servers that work are kept.
+    pub fn start(computer_use: bool, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
+        let mut problems = Vec::new();
+        let mut specs = Vec::new();
+        if computer_use {
+            match on_path(PRESET) {
+                Some(p) => specs.push(preset(p.display().to_string())),
+                None => problems.push(format!("{} is not installed (not found on PATH): no tools for the desktop's windows", PRESET)),
+            }
+        }
+        if let Some(p) = config_path() {
+            match std::fs::read_to_string(&p) {
+                Ok(text) => match parse_config(&text) {
+                    Ok(v) => specs.extend(v),
+                    Err(e) => problems.push(format!("{}: {}; none of its servers was started", p.display(), e)),
+                },
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => problems.push(format!("{}: {}", p.display(), e)),
+            }
+        }
+        let (mcp, more) = Mcp::with_specs(specs, LIMITS, cancel);
+        problems.extend(more);
+        (mcp, problems)
+    }
+
+    fn with_specs(specs: Vec<Spec>, limits: Limits, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
+        let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits };
+        let mut problems = Vec::new();
+        // all at once: a slow server does not hold up the others
+        let started: Vec<_> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = specs.iter().map(|s| sc.spawn(move || Server::start(s, limits.start, cancel))).collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("internal error".into()))).collect()
+        });
+        let mut size = 0;
+        for (spec, res) in specs.iter().zip(started) {
+            let found = match res {
+                Ok((server, list)) => {
+                    mcp.servers.push(server);
+                    mcp.add_tools(spec, &list, &mut size)
+                }
+                Err(e) => vec![e],
+            };
+            problems.extend(found.into_iter().map(|p| format!("MCP server {}: {}", spec.name, p)));
+        }
+        (mcp, problems)
+    }
+
+    pub fn tool_defs(&self) -> Vec<Val> {
+        self.tools.iter().map(|t| t.def.clone()).collect()
+    }
+
+    pub fn is_tool(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| t.name == name)
+    }
+
+    /// Run one tool call: returns (activity line for the UI, result text for the model).
+    pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
+        let args = clip(&call.arguments, 80);
+        let label = format!("⚙ {} {}", clip(&call.name, 64), if args == "{}" { "" } else { &args }).trim_end().to_string();
+        match self.call(call, cancel) {
+            Ok(out) => (label, out),
+            Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
+        }
+    }
+
+    fn call(&mut self, call: &ToolCall, cancel: &AtomicBool) -> Result<String, String> {
+        let tool = self.tools.iter().find(|t| t.name == call.name).ok_or("unknown tool")?;
+        let server = &mut self.servers[tool.server];
+        let given = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
+        let Ok(Val::Obj(mut args)) = json::parse(given) else {
+            return Err("the arguments must be one JSON object".into());
+        };
+        if server.preset && tool.remote == "get_app_state" {
+            args.remove(SHOT_FILE);
+            args.insert(SHOT_ON.into(), Val::Bool(false));
+        }
+        let params = obj([("name", text(&tool.remote)), ("arguments", Val::Obj(args))]);
+        let res = server.request("tools/call", params, Instant::now() + self.limits.call, cancel).map_err(|e| match e {
+            // the server may have done it all the same
+            Fail::Stopped if is_mutating(&tool.name) => "stopped by user; the action may still have happened".to_string(),
+            Fail::Timeout if is_mutating(&tool.name) => format!("no answer within {} s; the action may still have happened", self.limits.call.as_secs()),
+            Fail::Stopped => "stopped by user".into(),
+            Fail::Timeout => format!("no answer within {} s", self.limits.call.as_secs()),
+            Fail::Other(e) => e,
+        })?;
+        let out = result_text(&res);
+        if res.get("isError").and_then(Val::as_bool) == Some(true) { Err(out) } else { Ok(out) }
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        // all get the sign to end first, so that the waits overlap
+        self.servers.iter_mut().for_each(|s| s.input = None);
+    }
+}
+
+fn preset(command: String) -> Spec {
+    let tools = PRESET_READS.iter().chain(&PRESET_ACTS).map(|t| t.to_string()).collect();
+    Spec { name: PRESET.into(), command, args: PRESET_ARGS.map(String::from).to_vec(), env: Vec::new(), tools: Some(tools), preset: true }
+}
+
+/// Only absolute folders of PATH count: never a program from the working directory.
+fn on_path(prog: &str) -> Option<PathBuf> {
+    let runs = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).map(|d| d.join(prog)).find(|p| runs(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake_server::{call, fake, names, spec, start};
+    use super::*;
+
+    #[test]
+    fn lists_all_pages_with_prefix() {
+        let m = fake("ok");
+        let want = ["echo", "fail", "slow", "big", "long", "quit", "image", "log", "child", "bad_name", "refuse"].map(|n| format!("fake_{}", n));
+        assert_eq!(names(&m), want);
+        assert!(m.is_tool("fake_echo") && !m.is_tool("echo"));
+        let d = &m.tool_defs()[0];
+        assert_eq!(d.get_str("type"), Some("function"));
+        let f = d.get("function").unwrap();
+        assert_eq!(f.get_str("description"), Some("does echo"));
+        assert!(f.get("parameters").unwrap().get("properties").unwrap().get("text").is_some());
+    }
+
+    #[test]
+    fn calls_and_errors() {
+        let mut m = fake("ok");
+        let (label, out) = call(&mut m, "fake_echo", r#"{"text":"hi"}"#);
+        assert_eq!((label.as_str(), out.as_str()), (r#"⚙ fake_echo {"text":"hi"}"#, "echo hi"));
+        assert_eq!(call(&mut m, "fake_bad_name", ""), ("⚙ fake_bad_name".into(), "bad.name {}".into()));
+        let (label, out) = call(&mut m, "fake_fail", "{}");
+        assert!(label.ends_with('✗') && out == "Error: it broke", "{} {}", label, out);
+        assert_eq!(call(&mut m, "fake_refuse", "{}").1, "Error: the server refused: bad params (code -32602)");
+        assert!(call(&mut m, "fake_echo", "[1]").1.contains("one JSON object"));
+        assert!(call(&mut m, "echo", "{}").1.contains("unknown tool"));
+        assert_eq!(call(&mut m, "fake_image", "{}").1, "[image left out: only text is passed on]\ncaption");
+        let long = call(&mut m, "fake_long", "{}").1;
+        assert!(long.contains("the first 30000 of 40000 characters") && long.chars().count() < 30_100);
+        // the answers to the server's own requests
+        let log = json::parse(&call(&mut m, "fake_log", "{}").1).unwrap();
+        let by_id = |id: Val| log.as_arr().unwrap().iter().find(|r| r.get("id") == Some(&id)).unwrap().clone();
+        assert_eq!(by_id(text("s1")).get("result"), Some(&obj([])));
+        assert_eq!(by_id(Val::Num(7.0)).get("error").unwrap().get("code"), Some(&Val::Num(-32601.0)));
+        assert_eq!(log.as_arr().unwrap()[0].get_str("method"), Some("notifications/initialized"));
+    }
+
+    #[test]
+    fn preset_offers_only_its_tools() {
+        let s = Spec { command: "python3".into(), args: spec("preset").args, ..preset(String::new()) };
+        let (mut m, p) = start(vec![s], Duration::from_secs(20));
+        assert_eq!(names(&m), ["list_windows", "click", "get_app_state"]);
+        assert!(p.len() == 1 && p[0].contains("no tool focused_window"), "{:?}", p);
+        assert!(!m.tool_defs()[2].to_json().contains("screenshot"));
+        for t in ["screenshot", "run_shell", "bash"] {
+            assert!(!m.is_tool(t) && call(&mut m, t, "{}").1.contains("unknown tool"));
+        }
+        let out = call(&mut m, "get_app_state", r#"{"include_screenshot":true,"screenshot_file_path":"/tmp/x","title":"a"}"#).1;
+        assert_eq!(out, r#"get_app_state {"include_screenshot": false, "title": "a"}"#);
+    }
+
+    #[test]
+    fn broken_servers_do_not_stop_the_good_one() {
+        let named = |n: &str, s: Spec| Spec { name: n.into(), ..s };
+        let missing = Spec { command: "/nonexistent/server".into(), ..Spec::default() };
+        let specs = vec![named("none", missing), named("dies", spec("die")), named("old", spec("old")), spec("ok")];
+        let (mut m, p) = start(specs, Duration::from_secs(20));
+        assert_eq!(p.len(), 3, "{:?}", p);
+        assert!(p[0].starts_with("MCP server none: cannot start /nonexistent/server"));
+        assert!(p[1].contains("exit status: 3") && p[2].contains("unknown MCP version: 1999"), "{:?}", p);
+        assert_eq!(call(&mut m, "fake_echo", r#"{"text":"d"}"#).1, "echo d");
+    }
+
+    #[test]
+    fn only_three_tools_are_harmless() {
+        assert!(PRESET_READS.iter().all(|t| !is_mutating(t)));
+        assert!(PRESET_ACTS.iter().all(|t| is_mutating(t)));
+        for t in ["", "x", "fake_list_windows", "List_windows", "get_app_state2"] {
+            assert!(is_mutating(t), "{}", t);
+        }
+    }
+
+    #[test]
+    fn finds_programs_on_path() {
+        assert!(on_path("sh").is_some_and(|p| p.is_absolute()));
+        assert_eq!(on_path("no-such-program-kestrel"), None);
+    }
+}

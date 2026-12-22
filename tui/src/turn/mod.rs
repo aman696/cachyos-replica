@@ -1,0 +1,147 @@
+//! One conversation turn: route, optionally research (scout VM + gate), then stream the answer.
+//! Everything the UI needs is reported as `TurnEvent`s over a channel.
+
+mod chat;
+mod consent;
+mod context;
+mod gui;
+mod guard;
+mod laptop;
+mod prompt;
+mod research;
+#[cfg(test)]
+mod testutil;
+
+pub use context::compact_now;
+pub use gui::stop_mcp;
+#[cfg(test)]
+pub use research::answer_inline;
+
+use crate::harness::{RouteDecision, Turn};
+use crate::memory::Memory;
+use crate::think::Think;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub abliterated: bool,
+    /// Chat mode: straight to Qwen with web tools (search/open/find), no router, no VM.
+    pub chat: bool,
+    pub restart: bool,
+    pub strict_confirm: bool,
+    pub dry_route: bool,
+    pub plain: bool,
+    pub use_minicheck: bool,
+    pub check_engine: bool,
+    pub profile: Option<String>,
+    pub force_net: Option<String>,
+    pub prompt: Vec<String>,
+    pub port: u16,
+    pub model: String,
+    pub repo_root: PathBuf,
+    /// Use `mem()`: only laptop mode may read or write it.
+    pub memory: Option<Memory>,
+    /// Tokens that start compacting; 0 = compact::COMPACT_AT.
+    pub compact_at: usize,
+    pub think: Think,
+    /// project::context, read once per chat: a changed prompt start would make the engine read everything again.
+    /// Used in laptop mode only.
+    pub project: String,
+    /// Laptop mode only: offer the GUI tools of `computer-use-linux` (mcp.rs).
+    pub computer_use: bool,
+    /// Start Qwen with the launcher's low-RAM profile.
+    pub low_ram: bool,
+}
+
+impl Config {
+    /// The memory, in laptop mode only: nothing from VM research is kept on disk by kestrel.
+    pub fn mem(&self) -> Option<&Memory> {
+        self.memory.as_ref().filter(|_| self.chat)
+    }
+}
+
+pub const NO_DARK: &str = "the dark web never runs in laptop mode, only in the VM";
+const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug)]
+pub enum TurnEvent {
+    Stage { id: &'static str, label: String, state: StageState },
+    Log(String),
+    /// A web tool step in chat mode, e.g. `⌕ search "x"`.
+    Activity(String),
+    Thinking(String),
+    Token(String),
+    Usage { prompt_tokens: u64, completion_tokens: u64, secs: f64 },
+    Confirm(String, Sender<bool>),
+    /// The first `turns` earlier turns were replaced by `summary`.
+    Compacted { turns: usize, summary: String },
+    /// The text just written is wrong and comes again.
+    Retract,
+    /// Work without an answer (`/compact`) is over.
+    Idle,
+    /// What the laptop tools changed in this turn, for `/diff` and `/undo`.
+    Files(crate::undo::Snapshot),
+    Finished { route: RouteDecision, answer: String },
+    Error(String),
+}
+
+/// Run one turn and report everything over `tx`; always ends with `Finished` or `Error`.
+pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
+    // The mode decides what a turn may touch, not the model: laptop tools without the dark web, or the VM without the laptop.
+    let res = if cfg.chat && cfg.force_net.as_deref() == Some("tor") {
+        Err(NO_DARK.into())
+    } else if cfg.computer_use && !gui::gui_allowed(cfg) {
+        Err(NO_GUI.into())
+    } else if cfg.chat {
+        laptop::laptop_turn(cfg, prompt, history, cancel, tx)
+    } else {
+        research::run(cfg, prompt, history, cancel, tx)
+    };
+    match res {
+        Ok((route, answer)) => {
+            let _ = tx.send(TurnEvent::Finished { route, answer });
+        }
+        Err(e) if e == "stopped" || cancel.load(Ordering::SeqCst) => {
+            let _ = tx.send(TurnEvent::Error("stopped".into()));
+        }
+        Err(e) => {
+            let _ = tx.send(TurnEvent::Error(e));
+        }
+    }
+}
+
+fn stage(tx: &Sender<TurnEvent>, id: &'static str, label: impl Into<String>, state: StageState) {
+    let _ = tx.send(TurnEvent::Stage { id, label: label.into(), state });
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn deep(cfg: &Config) -> bool {
+    cfg.profile.as_deref() == Some("deep")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::events;
+    use super::*;
+
+    #[test]
+    fn laptop_mode_with_tor_never_starts() {
+        let cfg = Config { chat: true, force_net: Some("tor".into()), port: 1, ..Default::default() };
+        let evs = events(&cfg, "q", &[]);
+        assert!(matches!(&evs[..], [TurnEvent::Error(e)] if e.contains("dark web")), "{:?}", evs);
+    }
+}

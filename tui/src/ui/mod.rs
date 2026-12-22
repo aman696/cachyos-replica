@@ -23,6 +23,46 @@ fn spawn_turn(app: &mut App, prompt: String, tx: &Sender<TurnEvent>) -> Arc<Atom
     cancel
 }
 
+/// Do what a key asked for. True: leave now.
+fn act(app: &mut App, action: Action, tx: &Sender<TurnEvent>, cancel: &mut Option<Arc<AtomicBool>>, quit_after_stop: &mut bool) -> bool {
+    match action {
+        Action::Submit(p) => *cancel = Some(spawn_turn(app, p, tx)),
+        Action::Cancel => {
+            if let Some(c) = cancel {
+                c.store(true, Ordering::SeqCst);
+            }
+            app.begin_stop();
+        }
+        Action::Quit => {
+            if !app.busy {
+                return true;
+            }
+            if let Some(c) = cancel {
+                c.store(true, Ordering::SeqCst);
+            }
+            *quit_after_stop = true;
+            app.begin_stop();
+            app.meta("Stopping the current turn before exit…");
+        }
+        Action::OpenLast => {
+            // in the background: a server may need seconds to start
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let _ = tx.send(TurnEvent::Activity(crate::opener::open_last()));
+            });
+        }
+        Action::Compact => {
+            app.start_compact();
+            let c = Arc::new(AtomicBool::new(false));
+            let (cfg, hist, tx, c2) = (app.cfg.clone(), app.history.clone(), tx.clone(), c.clone());
+            thread::spawn(move || turn::compact_now(&cfg, &hist, &c2, &tx));
+            *cancel = Some(c);
+        }
+        Action::Confirm(_) | Action::None => {}
+    }
+    app.quit && !app.busy
+}
+
 /// Run the TUI until the user quits. `stop` is set by SIGTERM/SIGHUP.
 pub fn run(cfg: Config, stop: &'static AtomicBool) -> io::Result<()> {
     let mut term = ratatui::init(); // raw mode + alternate screen + panic hook that restores the terminal
@@ -62,42 +102,8 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, cfg: Config, stop: &'static A
         if let Ok(ev) = key {
             match ev {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
-                    match app.on_key(k) {
-                        Action::Submit(p) => cancel = Some(spawn_turn(&mut app, p, &tx)),
-                        Action::Cancel => {
-                            if let Some(c) = &cancel {
-                                c.store(true, Ordering::SeqCst);
-                            }
-                            app.begin_stop();
-                        }
-                        Action::Quit => {
-                            if !app.busy {
-                                return Ok(());
-                            }
-                            if let Some(c) = &cancel {
-                                c.store(true, Ordering::SeqCst);
-                            }
-                            quit_after_stop = true;
-                            app.begin_stop();
-                            app.meta("Stopping the current turn before exit…");
-                        }
-                        Action::OpenLast => {
-                            // in the background: a server may need seconds to start
-                            let tx = tx.clone();
-                            thread::spawn(move || {
-                                let _ = tx.send(TurnEvent::Activity(crate::opener::open_last()));
-                            });
-                        }
-                        Action::Compact => {
-                            app.start_compact();
-                            let c = Arc::new(AtomicBool::new(false));
-                            let (cfg, hist, tx, c2) = (app.cfg.clone(), app.history.clone(), tx.clone(), c.clone());
-                            thread::spawn(move || turn::compact_now(&cfg, &hist, &c2, &tx));
-                            cancel = Some(c);
-                        }
-                        Action::Confirm(_) | Action::None => {}
-                    }
-                    if app.quit && !app.busy {
+                    let action = app.on_key(k);
+                    if act(&mut app, action, &tx, &mut cancel, &mut quit_after_stop) {
                         return Ok(());
                     }
                     dirty = true;

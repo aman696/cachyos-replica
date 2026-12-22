@@ -1,0 +1,205 @@
+//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`. Full auto: Qwen runs them without asking
+//! (Aman's choice). Runs in kestrel's working directory as the user.
+
+mod command_rules;
+mod file_tools;
+mod memory_limit;
+mod shell;
+
+use crate::engine::ToolCall;
+use crate::json::{self, Val};
+use crate::opener::{self, Target};
+use crate::sanitize;
+use command_rules::{starts_server, uses_tor};
+use file_tools::{edit_file, read_file, write_file};
+use memory_limit::mem_limit;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+pub const BASH_TIMEOUT: Duration = Duration::from_secs(120);
+const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode; it runs only in the VM. Tell the user: /mode auto, then /mode dark";
+const OUT_CAP: usize = 30_000;
+
+pub fn tool_defs() -> Vec<Val> {
+    let v = json::parse(
+        r#"[
+ {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+ {"type":"function","function":{"name":"read","description":"Read a text file. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+ {"type":"function","function":{"name":"glob","description":"Find files by name. Patterns: * ? [a-z] {a,b} and ** for any folders; without a slash the pattern is for the file name in any folder. Skips .git, target, node_modules and __pycache__.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder to search; default: the working directory"}},"required":["pattern"]}}},
+ {"type":"function","function":{"name":"grep","description":"Search the text of files with a regular expression (ripgrep). Returns file:line:text. Skips what git ignores.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"file or folder; default: the working directory"},"glob":{"type":"string","description":"only these files, e.g. *.rs"},"case_insensitive":{"type":"boolean"}},"required":["pattern"]}}},
+ {"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content (parent folders are created).","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+ {"type":"function","function":{"name":"edit","description":"Replace one exact piece of text in a file. 'old' must appear exactly once; include enough context.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}}},
+ {"type":"function","function":{"name":"open_result","description":"Show finished work on the user's screen. Give ONE of: 'path' = a file made in this session (page, image, document; opens in its default app) or a folder with index.html (served locally, opens in the browser; use this when the page loads other files); 'command' = a program with its own window, or a server together with 'url' (http://127.0.0.1:PORT/...), which opens when the server answers. Commands run in the foreground (no &), without a terminal, and stop when kestrel exits. Call it again to restart after a change. If it fails you get the output.","parameters":{"type":"object","properties":{"path":{"type":"string"},"command":{"type":"string"},"url":{"type":"string"}}}}}
+]"#,
+    )
+    .expect("static tool defs");
+    v.as_arr().unwrap().to_vec()
+}
+
+pub fn is_agent_tool(name: &str) -> bool {
+    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result")
+}
+
+pub struct Agent {
+    pub cwd: PathBuf,
+    pub timeout: Duration,
+    /// Memory limit of one `bash` command (a checked systemd size), None = no limit.
+    pub mem: Option<String>,
+    /// Files changed in this turn.
+    pub undo: crate::undo::Snapshot,
+}
+
+fn short(s: &str, n: usize) -> String {
+    let line = sanitize::clean(s).lines().next().unwrap_or("").to_string();
+    let multi = s.trim_end().contains('\n');
+    if line.chars().count() > n || multi {
+        format!("{}…", line.chars().take(n).collect::<String>())
+    } else {
+        line
+    }
+}
+
+impl Agent {
+    pub fn new(cwd: PathBuf) -> Self {
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default() }
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        let p = Path::new(p);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix("~/")) {
+            std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest)
+        } else {
+            self.cwd.join(p)
+        }
+    }
+
+    fn open_target(&self, args: &Val) -> Result<Target, String> {
+        let s = |k: &str| args.get_str(k).filter(|v| !v.trim().is_empty());
+        match (s("path"), s("command")) {
+            (Some(p), None) => Ok(Target::Path(self.path(p))),
+            (None, Some(c)) => Ok(Target::Command { command: c.into(), url: s("url").map(str::to_string), cwd: self.cwd.clone() }),
+            _ => Err("open_result needs either \"path\" or \"command\" (a server also needs \"url\")".into()),
+        }
+    }
+
+    /// Run one tool call: returns (activity line for the UI, result text for the model).
+    pub fn run(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
+        let args = json::parse(&call.arguments).unwrap_or(Val::Null);
+        let s = |k: &str| args.get_str(k).map(|v| v.to_string());
+        let (label, res) = match call.name.as_str() {
+            "bash" => match s("command").filter(|c| !c.trim().is_empty()) {
+                None => ("$ (no command)".to_string(), Err("bash needs {\"command\": \"...\"}".to_string())),
+                Some(c) if uses_tor(&c) => (format!("$ {}", short(&c, 80)), Err(NO_TOR.into())),
+                Some(c) if starts_server(&c) => (
+                    format!("$ {}", short(&c, 80)),
+                    Err("not started: bash would wait for this server. Use open_result: with \"path\" = the folder that has index.html, or with \"command\" and \"url\"".into()),
+                ),
+                Some(c) => (format!("$ {}", short(&c, 80)), self.bash(&c, cancel)),
+            },
+            "glob" | "grep" => {
+                let Some(p) = s("pattern").filter(|p| !p.is_empty()) else {
+                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {} needs a \"pattern\"", call.name));
+                };
+                let path = s("path").filter(|p| !p.trim().is_empty());
+                let place = path.as_ref().map_or(String::new(), |d| format!(" in {}", short(d, 40)));
+                let label = format!("◆ {} {}{}", call.name, short(&p, 60), place);
+                let path = path.unwrap_or_default();
+                let res = if call.name == "glob" {
+                    self.glob(&p, &path, cancel)
+                } else {
+                    self.grep(&p, &path, s("glob").as_deref(), args.get("case_insensitive").and_then(|v| v.as_bool()) == Some(true), cancel)
+                };
+                (label, res.map(|r| sanitize::clean(&r)))
+            }
+            "read" | "write" | "edit" => {
+                let Some(p) = s("path").filter(|p| !p.trim().is_empty()) else {
+                    return (format!("{} (no path) ✗", call.name), format!("Error: {} needs a \"path\"", call.name));
+                };
+                let icon = if call.name == "read" { "▤" } else { "✎" };
+                let label = format!("{} {} {}", icon, call.name, short(&p, 70));
+                let full = self.path(&p);
+                if call.name != "read" {
+                    self.undo.record(&full);
+                }
+                let res = match call.name.as_str() {
+                    "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64())),
+                    "write" => match s("content") {
+                        None => Err("write needs \"content\"".into()),
+                        Some(c) => write_file(&full, &c),
+                    },
+                    _ => match (s("old"), s("new")) {
+                        (Some(o), Some(n)) => edit_file(&full, &o, &n),
+                        _ => Err("edit needs \"old\" and \"new\"".into()),
+                    },
+                };
+                (label, res)
+            }
+            "open_result" => match self.open_target(&args) {
+                Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),
+                Ok(t) => (opener::label(&t), opener::OPENER.lock().unwrap().open(&t, cancel)),
+                Err(e) => ("▶ open".to_string(), Err(e)),
+            },
+            other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
+        };
+        match res {
+            Ok(out) => (label, out),
+            Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn call(name: &str, args: &str) -> ToolCall {
+        ToolCall { id: "c1".into(), name: name.into(), arguments: args.into() }
+    }
+
+    pub(super) fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kestrel-agent-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn defs_list_the_tools() {
+        let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
+        assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
+    }
+
+    #[test]
+    fn write_and_edit_are_recorded_for_undo() {
+        let d = tmpdir("undo").canonicalize().unwrap();
+        write_file(&d.join("a.txt"), "one two").unwrap();
+        let mut a = Agent::new(d.clone());
+        let no = AtomicBool::new(false);
+        a.run(&call("edit", r#"{"path":"a.txt","old":"one","new":"1"}"#), &no);
+        a.run(&call("edit", r#"{"path":"a.txt","old":"two","new":"2"}"#), &no);
+        a.run(&call("write", r#"{"path":"sub/new.txt","content":"x"}"#), &no);
+        a.run(&call("edit", r#"{"path":"none.txt","old":"a","new":"b"}"#), &no);
+        let s = std::mem::take(&mut a.undo).finish().unwrap();
+        assert_eq!(s.undo(&d, false).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one two");
+        assert!(!d.join("sub").exists());
+    }
+
+    #[test]
+    fn open_result_reads_its_arguments() {
+        let a = Agent::new("/work".into());
+        let t = |j: &str| a.open_target(&json::parse(j).unwrap());
+        assert_eq!(t(r#"{"path":"game/index.html"}"#), Ok(Target::Path("/work/game/index.html".into())));
+        assert_eq!(
+            t(r#"{"command":"python app.py","url":"http://127.0.0.1:5000/"}"#),
+            Ok(Target::Command { command: "python app.py".into(), url: Some("http://127.0.0.1:5000/".into()), cwd: "/work".into() })
+        );
+        assert!(t("{}").is_err() && t(r#"{"url":"http://127.0.0.1:5000/"}"#).is_err() && t(r#"{"path":"a","command":"b"}"#).is_err());
+        let (label, out) = Agent::new(tmpdir("open")).run(&call("open_result", r#"{"path":"nope.html"}"#), &AtomicBool::new(false));
+        assert!(label.starts_with("▶ open ") && label.ends_with("nope.html ✗") && out.starts_with("Error"), "{} {}", label, out);
+    }
+}

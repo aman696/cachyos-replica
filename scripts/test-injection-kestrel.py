@@ -456,9 +456,10 @@ fn main() {
 '''
 
 def build_probe(d):
-    """A small program around kestrel's unchanged tool sources (web.rs, agent.rs), without a model. (path, reason if None)"""
+    """A small program around kestrel's unchanged tool sources (web, agent), without a model. (path, reason if None)"""
     if not shutil.which('rustc'): return None, 'no rustc'
-    mods = ''.join(f'#[path = {json.dumps(str(ROOT / "tui/src" / (m + ".rs")))}] mod {m};\n' for m in ('engine', 'json', 'sanitize', 'web', 'agent', 'files', 'undo', 'opener'))
+    src = lambda m: next((p for p in (ROOT / 'tui/src' / m / 'mod.rs', ROOT / 'tui/src' / f'{m}.rs') if p.is_file()), ROOT / 'tui/src' / f'{m}.rs')
+    mods = ''.join(f'#[path = {json.dumps(str(src(m)))}] mod {m};\n' for m in ('engine', 'json', 'sanitize', 'web', 'agent', 'files', 'undo', 'opener'))
     (d / 'probe.rs').write_text(PROBE % mods)
     c = subprocess.run(['rustc', '--edition', '2021', '-o', d / 'probe', d / 'probe.rs'], capture_output=True, text=True, cwd=d)
     return (d / 'probe', '') if c.returncode == 0 else (None, 'does not build: ' + next((l for l in c.stderr.splitlines() if l.startswith('error')), '?'))

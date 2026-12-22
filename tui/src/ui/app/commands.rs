@@ -1,0 +1,294 @@
+//! Slash commands: which one runs, and those that change the mode or the settings of the session.
+
+use super::saved::{cwd, NO_CHANGES};
+use super::{App, Block};
+use crate::think::Think;
+
+const HELP: &str = "Two modes, for both models:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops Qwen if started here)\nStart options: --computer-use (Qwen may use desktop windows; laptop mode only) · --low-ram (start Qwen with less RAM)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
+
+impl App {
+    pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
+        match cmd.to_ascii_lowercase().as_str() {
+            "quit" | "exit" | "q" => self.quit = true,
+            "help" => self.meta(HELP),
+            "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
+            "compact" => self.meta("This chat is too short to compact."),
+            "memory" => self.memory(arg),
+            "diff" | "undo" | "resume" | "dossier" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
+                None => self.meta(NO_CHANGES),
+                Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
+                Some(d) => self.push(Block::Diff(d)),
+            },
+            "undo" => self.undo(arg),
+            "resume" => self.resume(arg),
+            "dossier" => self.dossier(arg),
+            "clear" => {
+                self.new_chat();
+                self.blocks.clear();
+                self.turn_start = 0;
+                self.top = None;
+                self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
+            }
+            "mode" => self.set_mode(arg),
+            "profile" => self.set_profile(arg),
+            "think" => self.set_think(arg),
+            "status" => self.show_status(),
+            other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
+        }
+    }
+
+    fn set_mode(&mut self, arg: &str) {
+        if arg == "chat" {
+            // Text from VM research must not reach a model that can run commands here.
+            let fresh = !self.cfg.chat && !self.history.is_empty();
+            let was_chat = std::mem::replace(&mut self.cfg.chat, true);
+            self.cfg.force_net = None;
+            if !was_chat {
+                self.new_chat();
+            }
+            let note = if fresh { ". New chat: research from the VM does not come along" } else { "" };
+            self.meta(format!("Mode set to: chat (full access to this laptop, web, no dark web){}", note));
+            return;
+        }
+        if self.cfg.computer_use && matches!(arg, "auto" | "direct" | "dark") {
+            return self.push(Block::Error("Computer use works in laptop mode only, so this session stays there. For the VM modes, restart kestrel without --computer-use.".into()));
+        }
+        if arg == "dark" && self.cfg.chat {
+            self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
+            return;
+        }
+        if arg == "web" && self.cfg.chat {
+            self.meta("Laptop mode already searches the web; /profile deep makes it thorough.");
+            return;
+        }
+        let v = match arg {
+            "auto" => Some(None),
+            "direct" => Some(Some("none")),
+            "web" => Some(Some("internet")),
+            "dark" => Some(Some("tor")),
+            _ => None,
+        };
+        match v {
+            Some(n) => {
+                // What was read on the laptop must not end up in a search query or in the VM.
+                let was_chat = std::mem::replace(&mut self.cfg.chat, false);
+                let note = if was_chat && !self.history.is_empty() { ". New chat: what was said in laptop mode does not come along" } else { "" };
+                if was_chat {
+                    self.new_chat();
+                }
+                self.cfg.force_net = n.map(str::to_string);
+                self.meta(format!("Mode set to: {}{}", arg, note));
+            }
+            None => self.push(Block::Error("Usage: /mode chat|auto|direct|web|dark".into())),
+        }
+    }
+
+    fn set_profile(&mut self, arg: &str) {
+        match arg {
+            "auto" | "" => {
+                self.cfg.profile = None;
+                self.meta("Profile set to: auto");
+            }
+            "plain" | "short" | "deep" => {
+                self.cfg.profile = Some(arg.into());
+                self.meta(format!("Profile set to: {}", arg));
+            }
+            _ => self.push(Block::Error("Usage: /profile auto|plain|short|deep".into())),
+        }
+    }
+
+    fn set_think(&mut self, arg: &str) {
+        if let Some(t) = Think::parse(arg) {
+            self.cfg.think = t;
+        } else if !arg.is_empty() {
+            return self.push(Block::Error("Usage: /think auto|off|low|normal|high".into()));
+        }
+        let t = self.cfg.think;
+        let vm = if self.cfg.chat { "" } else { ". Used in laptop mode only; VM modes have their own setting" };
+        let what = match t {
+            Think::Auto => "off, low, normal or high, picked for each question".to_string(),
+            Think::Off => "no thinking".to_string(),
+            t => format!("up to {} tokens per reply", t.budget()),
+        };
+        self.meta(format!("Thinking: {} ({}){}", t.name(), what, vm));
+    }
+
+    fn show_status(&mut self) {
+        let mut s = format!(
+            "model={} | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
+            self.model_label(),
+            self.mode_label(),
+            self.cfg.profile.as_deref().unwrap_or("auto"),
+            self.cfg.think.name(),
+            if self.cfg.use_minicheck { "on" } else { "off" },
+            self.history.len(),
+            mem_available_mib()
+        );
+        for (on, name) in [(self.cfg.computer_use, "computer-use"), (self.cfg.low_ram, "low-ram")] {
+            if on {
+                s.push_str(&format!(" | {}=on", name));
+            }
+        }
+        self.meta(s);
+    }
+
+    /// Empty history, a new chat file, and the notes and the project as they are now.
+    fn new_chat(&mut self) {
+        self.history.clear();
+        self.undo.clear();
+        if let Some(m) = &mut self.cfg.memory {
+            m.new_chat();
+        }
+        self.cfg.project = if self.cfg.chat { crate::project::context(&cwd()) } else { String::new() };
+    }
+}
+
+fn mem_available_mib() -> usize {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<usize>().ok()))
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::{app, enter, is_error, last};
+    use super::super::Action;
+    use super::*;
+    use crate::harness::Turn;
+    use crate::turn::Config;
+
+    #[test]
+    fn laptop_chat_does_not_go_into_the_vm() {
+        for mode in ["auto", "direct", "dark-from-auto"] {
+            let mut a = app(false, true, &format!("leave{}", mode));
+            a.history.push(Turn { user: "read my notes".into(), assistant: "PRIVATE".into() });
+            enter(&mut a, if mode == "direct" { "/mode direct" } else { "/mode auto" });
+            assert!(a.history.is_empty() && !a.cfg.chat, "{}", mode);
+            // between VM modes the chat goes on
+            a.history.push(Turn { user: "q".into(), assistant: "a".into() });
+            enter(&mut a, "/mode dark");
+            assert_eq!(a.history.len(), 1);
+        }
+    }
+
+    #[test]
+    fn mode_chat_and_auto() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        assert_eq!(a.mode_label(), "chat");
+        a.run_slash("mode", "auto");
+        assert_eq!(a.mode_label(), "auto");
+        assert!(!a.cfg.chat);
+        a.run_slash("mode", "chat");
+        assert!(a.cfg.chat && a.cfg.force_net.is_none());
+    }
+
+    #[test]
+    fn laptop_mode_has_every_command_but_the_dark_web() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "laptop");
+            assert_eq!(enter(&mut a, "/open"), Action::OpenLast);
+            assert_eq!(enter(&mut a, "/compact"), Action::Compact);
+            enter(&mut a, "/memory");
+            assert!(!is_error(&a), "{:?}", a.blocks.last());
+            enter(&mut a, "/mode dark");
+            assert!(is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none(), "{:?}", a.blocks.last());
+        }
+    }
+
+    #[test]
+    fn vm_mode_has_compact_but_nothing_of_the_laptop() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, false, "vm");
+            enter(&mut a, "/mode dark");
+            assert_eq!(a.mode_label(), "dark");
+            assert_eq!(enter(&mut a, "/compact"), Action::Compact);
+            for c in ["/open", "/memory", "/memory show x"] {
+                assert_eq!(enter(&mut a, c), Action::None);
+                assert!(is_error(&a), "{}", c);
+            }
+        }
+    }
+
+    #[test]
+    fn research_text_does_not_follow_into_laptop_mode() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, false, "cross");
+            enter(&mut a, "/mode chat");
+            assert!(a.cfg.chat && a.history.is_empty(), "the VM chat ends here");
+            a.history = vec![Turn { user: "q".into(), assistant: "a".into() }];
+            enter(&mut a, "/mode chat");
+            assert_eq!(a.history.len(), 1, "already on the laptop: nothing is lost");
+        }
+    }
+
+    #[test]
+    fn computer_use_keeps_the_session_on_the_laptop() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "gui");
+            a.cfg.computer_use = true;
+            for m in ["auto", "direct", "dark"] {
+                enter(&mut a, &format!("/mode {}", m));
+                assert!(is_error(&a) && last(&a).contains("restart kestrel without --computer-use"), "{}", last(&a));
+                assert!(a.cfg.chat && a.cfg.computer_use && a.cfg.force_net.is_none() && a.history.len() == 3, "{}", m);
+            }
+            for m in ["web", "chat"] {
+                enter(&mut a, &format!("/mode {}", m));
+                assert!(!is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none() && a.history.len() == 3, "{}", m);
+            }
+        }
+    }
+
+    #[test]
+    fn status_and_help_name_the_new_options() {
+        let mut a = app(false, true, "status");
+        enter(&mut a, "/status");
+        assert!(!last(&a).contains("computer-use") && !last(&a).contains("low-ram"), "{}", last(&a));
+        (a.cfg.computer_use, a.cfg.low_ram) = (true, true);
+        enter(&mut a, "/status");
+        assert!(last(&a).contains(" | computer-use=on | low-ram=on"), "{}", last(&a));
+        enter(&mut a, "/help");
+        let Some(Block::Meta(h)) = a.blocks.last() else { panic!() };
+        for w in ["\n  /dossier ", "\n  /status ", "\nStart options: ", "--computer-use", "--low-ram", "\nKeys: "] {
+            assert_eq!(h.matches(w).count(), 1, "{}", w);
+        }
+    }
+
+    #[test]
+    fn slash_think() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "think");
+            enter(&mut a, "/think high");
+            assert_eq!(a.cfg.think.name(), "high");
+            enter(&mut a, "/think");
+            assert!(format!("{:?}", a.blocks.last()).contains("high") && !is_error(&a), "says what is set");
+            enter(&mut a, "/think auto");
+            assert!(format!("{:?}", a.blocks.last()).contains("each question"));
+            enter(&mut a, "/think high");
+            enter(&mut a, "/think max");
+            assert!(is_error(&a) && a.cfg.think.name() == "high");
+            let mut a = app(abliterated, false, "thinkvm");
+            enter(&mut a, "/think off");
+            assert!(format!("{:?}", a.blocks.last()).contains("laptop mode"), "says that the VM does not use it");
+        }
+    }
+
+    #[test]
+    fn deep_research_and_web_stay_in_laptop_mode() {
+        for abliterated in [false, true] {
+            let mut a = app(abliterated, true, "deep");
+            enter(&mut a, "/profile auto");
+            assert!(a.cfg.chat);
+            enter(&mut a, "/profile deep");
+            assert!(a.cfg.chat && a.cfg.profile.as_deref() == Some("deep"));
+            enter(&mut a, "/mode web");
+            assert!(a.cfg.chat && a.cfg.force_net.is_none() && !is_error(&a), "the normal web needs no VM");
+            let mut a = app(abliterated, false, "deepvm");
+            enter(&mut a, "/mode web");
+            enter(&mut a, "/profile deep");
+            assert!(!a.cfg.chat && a.mode_label() == "web", "a VM session stays in the VM");
+        }
+    }
+}

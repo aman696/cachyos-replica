@@ -1,0 +1,418 @@
+//! kestrel UI state: transcript blocks, input line, scroll, confirm prompt. Pure (no terminal I/O).
+//!
+//! Here: the state and what turn events do to it. `keys.rs` keyboard, `commands.rs` slash commands, `saved.rs` the slash
+//! commands for file changes, chats, notes and dossiers.
+
+mod commands;
+mod keys;
+mod saved;
+
+use crate::harness::Turn;
+use crate::markdown::Theme;
+use crate::turn::{Config, StageState, TurnEvent};
+use crate::undo::Snapshot;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+pub const MAX_BLOCKS: usize = 200;
+pub const MAX_THINKING: usize = 64 * 1024;
+/// Turns that `/undo` can take back.
+const MAX_UNDO: usize = 10;
+
+#[derive(Debug)]
+pub enum Block {
+    User(String),
+    Stage { id: &'static str, label: String, state: StageState },
+    Log(String),
+    Activity(String),
+    Thinking { text: String, started: Instant, secs: Option<f64> },
+    Answer(String),
+    Diff(String),
+    Error(String),
+    Meta(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    None,
+    Submit(String),
+    Cancel,
+    Quit,
+    OpenLast,
+    Compact,
+    Confirm(bool),
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub theme: Theme,
+    pub blocks: Vec<Block>,
+    pub history: Vec<Turn>,
+    pub input: String,
+    pub cursor: usize,
+    pub input_hist: Vec<String>,
+    pub hidx: Option<usize>,
+    /// None = follow the bottom; Some(top line) = user scrolled.
+    pub top: Option<usize>,
+    pub view_h: usize,
+    /// Last top line that shows the bottom (set by the view each frame).
+    pub max_top: usize,
+    pub busy: bool,
+    pub busy_t0: Instant,
+    pub confirm: Option<(String, Sender<bool>)>,
+    /// When the question appeared, or the last key it ignored.
+    confirm_t0: Instant,
+    pub show_thinking: bool,
+    pub last_usage: Option<(u64, u64, f64)>,
+    pub engine_ok: bool,
+    pub quit: bool,
+    pub last_route: String,
+    turn_start: usize,
+    current_prompt: String,
+    /// What the last turns changed, newest last.
+    undo: Vec<Snapshot>,
+    /// The names behind the numbers of the last `/resume` list.
+    listed: Vec<String>,
+}
+
+impl App {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            theme: Theme::from_env(),
+            blocks: Vec::new(),
+            history: Vec::new(),
+            input: String::new(),
+            cursor: 0,
+            input_hist: Vec::new(),
+            hidx: None,
+            top: None,
+            view_h: 10,
+            max_top: 0,
+            busy: false,
+            busy_t0: Instant::now(),
+            confirm: None,
+            confirm_t0: Instant::now(),
+            show_thinking: false,
+            last_usage: None,
+            engine_ok: true,
+            quit: false,
+            last_route: "auto".into(),
+            turn_start: 0,
+            current_prompt: String::new(),
+            undo: Vec::new(),
+            listed: Vec::new(),
+        }
+    }
+    fn push(&mut self, b: Block) {
+        self.blocks.push(b);
+        if self.blocks.len() > MAX_BLOCKS {
+            let n = self.blocks.len() - MAX_BLOCKS;
+            self.blocks.drain(0..n);
+            self.turn_start = self.turn_start.saturating_sub(n);
+        }
+    }
+
+    /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
+    pub fn begin_stop(&mut self) {
+        if let Some((_, tx)) = self.confirm.take() {
+            let _ = tx.send(false);
+        }
+        let start = self.turn_start.min(self.blocks.len());
+        let mut scout = false;
+        for b in &mut self.blocks[start..] {
+            if let Block::Stage { id, label, state: StageState::Running } = b {
+                if !label.ends_with("stopping…") {
+                    label.push_str(" — stopping…");
+                }
+                scout |= *id == "scout";
+            }
+        }
+        if scout {
+            self.meta("Stopping the scout VM (cleanup can take up to ~40 s)…");
+        }
+    }
+
+    fn end_running_stages(&mut self, to: StageState) {
+        let start = self.turn_start.min(self.blocks.len());
+        for b in &mut self.blocks[start..] {
+            if let Block::Stage { state, .. } = b {
+                if *state == StageState::Running {
+                    *state = to;
+                }
+            }
+        }
+    }
+
+    pub fn meta(&mut self, text: impl Into<String>) {
+        self.push(Block::Meta(text.into()));
+    }
+
+    fn close_thinking(&mut self) {
+        if let Some(Block::Thinking { started, secs, .. }) = self.blocks.last_mut() {
+            if secs.is_none() {
+                *secs = Some(started.elapsed().as_secs_f64());
+            }
+        }
+    }
+
+    /// Record a submitted prompt and mark the app busy (the caller spawns the worker).
+    pub fn start_turn(&mut self, prompt: &str) {
+        self.push(Block::User(prompt.to_string()));
+        self.turn_start = self.blocks.len();
+        self.current_prompt = prompt.to_string();
+        self.busy = true;
+        self.busy_t0 = Instant::now();
+        self.top = None;
+    }
+
+    pub fn apply(&mut self, ev: TurnEvent) {
+        match ev {
+            TurnEvent::Stage { id, label, state } => {
+                self.close_thinking();
+                let start = self.turn_start.min(self.blocks.len());
+                let found = self.blocks[start..].iter_mut().find_map(|b| match b {
+                    Block::Stage { id: bid, label: bl, state: bs } if *bid == id => Some((bl, bs)),
+                    _ => None,
+                });
+                match found {
+                    Some((bl, bs)) => {
+                        *bl = label;
+                        *bs = state;
+                    }
+                    None => self.push(Block::Stage { id, label, state }),
+                }
+            }
+            TurnEvent::Log(l) => {
+                if let Some(Block::Log(prev)) = self.blocks.last_mut() {
+                    *prev = l;
+                } else {
+                    self.push(Block::Log(l));
+                }
+            }
+            TurnEvent::Activity(a) => {
+                self.close_thinking();
+                self.push(Block::Activity(a));
+            }
+            TurnEvent::Thinking(t) => match self.blocks.last_mut() {
+                Some(Block::Thinking { text, secs: None, .. }) => {
+                    if text.len() < MAX_THINKING {
+                        text.push_str(&t);
+                    }
+                }
+                _ => self.push(Block::Thinking { text: t, started: Instant::now(), secs: None }),
+            },
+            TurnEvent::Token(t) => {
+                self.close_thinking();
+                if let Some(Block::Answer(a)) = self.blocks.last_mut() {
+                    a.push_str(&t);
+                } else {
+                    self.push(Block::Answer(t));
+                }
+            }
+            TurnEvent::Usage { prompt_tokens, completion_tokens, secs } => {
+                self.last_usage = Some((prompt_tokens, completion_tokens, secs));
+            }
+            TurnEvent::Confirm(summary, reply) => {
+                self.confirm = Some((summary, reply));
+                self.confirm_t0 = Instant::now();
+            }
+            TurnEvent::Finished { route, answer } => {
+                self.close_thinking();
+                self.end_running_stages(StageState::Done);
+                self.busy = false;
+                let has_answer = self.blocks[self.turn_start.min(self.blocks.len())..].iter().any(|b| matches!(b, Block::Answer(_)));
+                if !has_answer && !answer.is_empty() {
+                    self.push(Block::Answer(answer.clone()));
+                }
+                self.last_route = route.route.clone();
+                self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
+            }
+            TurnEvent::Compacted { turns, summary } => {
+                crate::compact::apply(&mut self.history, turns, &summary);
+                self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
+            }
+            TurnEvent::Files(s) => {
+                self.undo.push(s);
+                if self.undo.len() > MAX_UNDO {
+                    self.undo.remove(0);
+                }
+            }
+            TurnEvent::Retract => {
+                if matches!(self.blocks.last(), Some(Block::Answer(_))) {
+                    self.blocks.pop();
+                }
+            }
+            TurnEvent::Idle => {
+                self.end_running_stages(StageState::Done);
+                self.busy = false;
+            }
+            TurnEvent::Error(e) => {
+                self.close_thinking();
+                self.end_running_stages(if e == "stopped" { StageState::Stopped } else { StageState::Failed });
+                self.busy = false;
+                self.confirm = None;
+                self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e }));
+            }
+        }
+    }
+
+    /// `/compact`: busy without a question.
+    pub fn start_compact(&mut self) {
+        self.turn_start = self.blocks.len();
+        self.busy = true;
+        self.busy_t0 = Instant::now();
+        self.top = None;
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        if self.cfg.chat {
+            return "chat";
+        }
+        match self.cfg.force_net.as_deref() {
+            Some("none") => "direct",
+            Some("internet") => "web",
+            Some("tor") => "dark",
+            _ => "auto",
+        }
+    }
+
+    pub fn model_label(&self) -> String {
+        let base = if self.cfg.model.is_empty() { "qwen4" } else { self.cfg.model.as_str() };
+        if self.cfg.abliterated { format!("{} (abliterated)", base) } else { base.to_string() }
+    }
+}
+
+/// Shared by the tests of all parts of `App`.
+#[cfg(test)]
+mod testutil {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    pub fn enter(a: &mut App, t: &str) -> Action {
+        a.set_input(t.into());
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    }
+    pub fn is_error(a: &App) -> bool {
+        matches!(a.blocks.last(), Some(Block::Error(_)))
+    }
+    pub fn app(abliterated: bool, chat: bool, tag: &str) -> App {
+        let d = std::env::temp_dir().join(format!("kestrel-zone-{}-{}-{}", tag, abliterated, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut a = App::new(Config { abliterated, chat, memory: Some(crate::memory::Memory::open(d)), ..Default::default() });
+        a.history = vec![Turn { user: "q".into(), assistant: "from the dark web".into() }; 3];
+        a
+    }
+    pub fn last(a: &App) -> String {
+        format!("{:?}", a.blocks.last().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_tokens_append_to_answer() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("Hel".into()));
+        a.apply(TurnEvent::Token("lo".into()));
+        assert!(matches!(a.blocks.last(), Some(Block::Answer(t)) if t == "Hello"), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn app_thinking_then_answer() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Thinking("x".into()));
+        a.apply(TurnEvent::Token("A".into()));
+        let n = a.blocks.len();
+        assert!(matches!(&a.blocks[n - 2], Block::Thinking { text, secs: Some(_), .. } if text == "x"), "{:?}", a.blocks);
+        assert!(matches!(&a.blocks[n - 1], Block::Answer(t) if t == "A"));
+    }
+
+    #[test]
+    fn app_stage_updates_in_place() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "scout", label: "Preparing scout VM".into(), state: StageState::Running });
+        a.apply(TurnEvent::Stage { id: "scout", label: "Exporting notes".into(), state: StageState::Running });
+        a.apply(TurnEvent::Stage { id: "scout", label: "Scout finished".into(), state: StageState::Done });
+        let stages: Vec<&Block> = a.blocks.iter().filter(|b| matches!(b, Block::Stage { id: "scout", .. })).collect();
+        assert_eq!(stages.len(), 1);
+        assert!(matches!(stages[0], Block::Stage { label, state: StageState::Done, .. } if label == "Scout finished"));
+    }
+
+    #[test]
+    fn stop_answers_pending_confirm_no() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Confirm("summary".into(), tx));
+        a.begin_stop();
+        assert!(a.confirm.is_none());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_millis(100)), Ok(false));
+    }
+
+    #[test]
+    fn stop_shows_feedback_on_running_stage() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "scout", label: "Scout VM searching".into(), state: StageState::Running });
+        a.begin_stop();
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Stage { label, .. } if label.contains("stopping"))), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn error_ends_running_stages() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
+        a.apply(TurnEvent::Error("stopped".into()));
+        assert!(!a.blocks.iter().any(|b| matches!(b, Block::Stage { state: StageState::Running, .. })), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn compacting_replaces_old_turns() {
+        let turn = |i: usize| Turn { user: format!("q{}", i), assistant: "a".into() };
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.history = (0..20).map(turn).collect();
+        a.start_turn("now");
+        a.apply(TurnEvent::Compacted { turns: 18, summary: "SUM".into() });
+        let route = crate::harness::RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        a.apply(TurnEvent::Finished { route, answer: "yes".into() });
+        let users: Vec<&str> = a.history.iter().map(|t| t.user.as_str()).collect();
+        assert_eq!(users[1..], ["q18", "q19", "now"]);
+        assert_eq!(a.history[0].assistant, "SUM");
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Meta(t) if t.contains("18 earlier"))), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn a_retracted_answer_disappears() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("First I look.".into()));
+        a.apply(TurnEvent::Activity("⌕ search".into()));
+        a.apply(TurnEvent::Token("wrong".into()));
+        a.apply(TurnEvent::Retract);
+        a.apply(TurnEvent::Token("right".into()));
+        let t: Vec<&str> = a.blocks.iter().filter_map(|b| if let Block::Answer(t) = b { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(t, ["First I look.", "right"]);
+        a.apply(TurnEvent::Retract);
+        a.apply(TurnEvent::Retract);
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Activity(_))), "only text goes");
+    }
+
+    #[test]
+    fn activity_lines_append() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        a.apply(TurnEvent::Thinking("t".into()));
+        a.apply(TurnEvent::Activity("⌕ search \"a\"".into()));
+        a.apply(TurnEvent::Activity("↗ open a.org".into()));
+        let n = a.blocks.iter().filter(|b| matches!(b, Block::Activity(_))).count();
+        assert_eq!(n, 2);
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Thinking { secs: Some(_), .. })), "thinking closed");
+    }
+}

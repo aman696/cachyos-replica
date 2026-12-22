@@ -1,0 +1,136 @@
+//! For the tests of all parts of a turn: replies of a fake engine, whole turns, and a fake computer-use server.
+
+use super::{execute_turn, Config, TurnEvent};
+use crate::engine::testutil::sse_delta;
+use crate::harness::Turn;
+use crate::{engine, json};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+pub(super) const SUMMARY: &str = "Goal: build the rover. Exact details: the motor pin is 17.";
+pub(super) const DIRECT: &str = r#"{"route":"direct","profile":"plain","query":"","needs_research":"none","reason":""}"#;
+
+pub(super) fn tc_sse(id: &str, name: &str, args: &str) -> String {
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"{}\",\"type\":\"function\",\"function\":{{\"name\":\"{}\",\"arguments\":{}}}}}]}}}}]}}\n\n",
+        id, name, json::escape_str(args)
+    )
+}
+
+pub(super) fn done(text: &str, prompt_tokens: u64) -> Vec<(String, u64)> {
+    let usage = format!("data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":5}}}}\n\n", prompt_tokens);
+    vec![(sse_delta(None, Some(text)), 0), (usage, 0), ("data: [DONE]\n\n".into(), 0)]
+}
+
+pub(super) fn tool(name: &str, args: &str, prompt_tokens: u64) -> Vec<(String, u64)> {
+    let mut v = done("", prompt_tokens);
+    v[0] = (tc_sse("c1", name, args), 0);
+    v
+}
+
+pub(super) fn call(name: &str, args: &str) -> engine::ToolCall {
+    engine::ToolCall { id: "c".into(), name: name.into(), arguments: args.into() }
+}
+
+pub(super) fn long_history(n: usize) -> Vec<Turn> {
+    (0..n).map(|i| Turn { user: format!("q{}", i), assistant: "a".repeat(4000) }).collect()
+}
+
+pub(super) fn past(prompts: &[&str]) -> Vec<Turn> {
+    prompts.iter().map(|p| Turn { user: p.to_string(), assistant: "ok".into() }).collect()
+}
+
+pub(super) fn mem_cfg(tag: &str, port: u16) -> Config {
+    let d = std::env::temp_dir().join(format!("kestrel-turnmem-{}-{}", tag, std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    Config { port, model: "m".into(), chat: true, memory: Some(crate::memory::Memory::open(d)), ..Default::default() }
+}
+
+pub(super) fn gui_cfg(port: u16) -> Config {
+    Config { port, model: "m".into(), chat: true, computer_use: true, ..Default::default() }
+}
+
+pub(super) fn events(cfg: &Config, prompt: &str, h: &[Turn]) -> Vec<TurnEvent> {
+    let (tx, rx) = mpsc::channel();
+    execute_turn(cfg, prompt, h, &AtomicBool::new(false), &tx);
+    drop(tx);
+    rx.into_iter().collect()
+}
+
+/// Like `events`; `answer` replies to questions (None: press Esc instead). Also returns the questions.
+pub(super) fn talk(cfg: &Config, prompt: &str, h: &[Turn], answer: Option<bool>) -> (Vec<TurnEvent>, Vec<String>) {
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = mpsc::channel();
+    let (mut evs, mut asked, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            execute_turn(cfg, prompt, h, &cancel, &tx);
+            drop(tx);
+        });
+        for e in rx {
+            if let TurnEvent::Confirm(q, reply) = e {
+                asked.push(q);
+                match answer {
+                    Some(yes) => reply.send(yes).unwrap(),
+                    None => cancel.store(true, Ordering::SeqCst),
+                }
+                open.push(reply);
+            } else {
+                evs.push(e);
+            }
+        }
+    });
+    (evs, asked)
+}
+
+/// Runs the test `name` of turn::`module` again in a process of its own, with other environment variables and with statics
+/// that no other test touches. Returns its folder there, and None in the first process.
+pub(super) fn isolated(module: &str, name: &str) -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("KESTREL_TEST_DIR") {
+        return Some(d.into());
+    }
+    let d = std::env::temp_dir().join(format!("kestrel-iso-{}-{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::create_dir_all(d.join("data/kestrel")).unwrap();
+    let path = std::env::join_paths(std::iter::once(d.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("turn::{}::tests::{}", module, name), "--exact", "--nocapture"])
+        .env("KESTREL_TEST_DIR", &d)
+        .env("PATH", path)
+        .env("XDG_DATA_HOME", d.join("data"))
+        .env("CACHY_RESEARCH_JOBS", d.join("jobs"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && text.contains("1 passed"), "{}", text);
+    let _ = fs::remove_dir_all(d);
+    None
+}
+
+pub(super) fn script(path: &std::path::Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Stands in for computer-use-linux and, with another argument, for a server from mcp.toml. get_app_state shows the
+/// file `screen`; `log` gets a line per start, call and end.
+pub(super) const FAKE_GUI: &str = r##"#!/usr/bin/env python3
+import sys, json, os
+D = os.environ["KESTREL_TEST_DIR"]; GUI = sys.argv[1] == "mcp"
+def log(s): open(D + "/log", "a").write(s + "\n")
+log("start " + sys.argv[1])
+for line in sys.stdin:
+    m = json.loads(line); k = m["method"]; p = m.get("params", {})
+    if "id" not in m: continue
+    if k == "initialize": r = {"protocolVersion": p["protocolVersion"], "capabilities": {}}
+    elif k == "tools/list": r = {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in (["get_app_state", "click", "type_text"] if GUI else ["add"])]}
+    else:
+        n = p["name"]; log(n)
+        r = {"content": [{"type": "text", "text": open(D + "/screen").read() if n == "get_app_state" else n + " done"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+log("end " + sys.argv[1])
+"##;

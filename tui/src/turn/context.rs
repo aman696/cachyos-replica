@@ -1,0 +1,242 @@
+//! Keeps a chat within the context of the engine: summaries, and leaving out old parts when no summary can be made.
+
+use super::gui::running_defs;
+use super::prompt::{chat_msgs, chat_tool_defs};
+use super::{deep, stage, Config, StageState, TurnEvent};
+use crate::harness::Turn;
+use crate::think::Think;
+use crate::{compact, engine, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+
+pub(super) fn compact_limit(cfg: &Config, think: Think) -> usize {
+    match cfg.compact_at {
+        // a longer reply needs its room in the context
+        0 => compact::COMPACT_AT - think.budget().saturating_sub(6144) as usize,
+        n => n,
+    }
+}
+
+/// If compacting fails: above CTX_MAX chars, old tool output is dropped until
+/// CTX_TARGET is reached (far below the limit, so the cached prefix does not change at every step).
+pub(super) const CTX_MAX: usize = 240_000;
+pub(super) const CTX_TARGET: usize = 120_000;
+const REMOVED: &str = "[old tool output removed to save space; run the tool again if you need it]";
+
+/// Shorten the oldest tool results and tool-call arguments. The last call and its result always stay.
+pub(super) fn trim_msgs(msgs: &mut [json::Val], max: usize, target: usize) {
+    let mut total: usize = msgs.iter().map(|m| m.to_json().len()).sum();
+    if total <= max {
+        return;
+    }
+    let end = msgs.len().saturating_sub(2);
+    for m in &mut msgs[..end] {
+        if total <= target {
+            return;
+        }
+        let before = m.to_json().len();
+        let json::Val::Obj(o) = m else { continue };
+        if o.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            o.insert("content".into(), json::Val::Str(REMOVED.into()));
+        } else if let Some(json::Val::Arr(calls)) = o.get_mut("tool_calls") {
+            for c in calls {
+                let json::Val::Obj(c) = c else { continue };
+                let Some(json::Val::Obj(f)) = c.get_mut("function") else { continue };
+                if f.get("arguments").and_then(|a| a.as_str()).map(|a| a.len() > 500).unwrap_or(false) {
+                    f.insert("arguments".into(), json::Val::Str(r#"{"note":"old arguments removed to save space"}"#.into()));
+                }
+            }
+        } else {
+            continue;
+        }
+        total = (total + m.to_json().len()).saturating_sub(before);
+    }
+}
+
+/// Last resort when no summary could be made: leave out the oldest turns until the rest fits. Returns where the
+/// current prompt now is.
+pub(super) fn drop_oldest(msgs: &mut Vec<json::Val>, mut turn_start: usize, max: usize) -> usize {
+    let mut total: usize = msgs.iter().map(|m| m.to_json().len()).sum();
+    while total > max && turn_start > 1 {
+        total -= msgs.drain(1..3).map(|m| m.to_json().len()).sum::<usize>();
+        turn_start -= 2;
+    }
+    turn_start
+}
+
+/// Let Qwen summarise what `p` removes, and tell the UI. The request starts like the last one, so the engine has
+/// already read nearly all of it.
+pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], p: &compact::Plan, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
+    stage(tx, "compact", "Compacting the chat", StageState::Running);
+    let body = summary_request(cfg, think, msgs, mcp, p.cut);
+    let res = engine::chat_stream_full(cfg.port, &body, cancel, &mut |_| {}).and_then(|(text, calls)| match text.trim() {
+        t if calls.is_empty() && t.len() >= 40 => Ok(t.to_string()),
+        _ => Err("Qwen wrote no summary".into()),
+    });
+    match &res {
+        Ok(s) => {
+            let _ = tx.send(TurnEvent::Compacted { turns: p.turns, summary: s.clone() });
+            stage(tx, "compact", "Chat compacted", StageState::Done);
+        }
+        Err(e) => stage(tx, "compact", format!("Compacting failed ({}); oldest parts are left out instead", e), StageState::Failed),
+    }
+    res
+}
+
+/// Tokens for a summary: 900 words full of names and numbers need up to about 2,500, thinking included 4,000.
+const SUMMARY_MAX: u64 = 6000;
+/// Without a limit of its own the thinking may take most of SUMMARY_MAX. It is not part of the prompt, so the engine
+/// still has the chat in its cache.
+const SUMMARY_THINK: u64 = 1500;
+
+pub(super) fn summary_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], cut: usize) -> String {
+    let mut ask = msgs[..cut].to_vec();
+    ask.push(engine::msg("user", compact::ASK));
+    let defs = cfg.chat.then(|| chat_tool_defs(cfg.mem().is_some(), mcp));
+    // laptop mode: the same tools and level as in the chat, or the engine would read everything again
+    let effort = if cfg.chat { think.effort() } else { "" };
+    let budget = (effort != "off").then_some(SUMMARY_THINK);
+    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), SUMMARY_MAX, 0.3, effort, budget)
+}
+
+/// Everything but the last two turns becomes a summary.
+pub(super) fn shorten(cfg: &Config, think: Think, history: &[Turn], mcp: &[json::Val], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<Vec<Turn>, String> {
+    let turns = history.len().saturating_sub(compact::KEEP_TURNS);
+    let plan = compact::Plan { cut: 1 + 2 * turns, turns };
+    let summary = summarise(cfg, think, &chat_msgs(cfg, history), mcp, &plan, cancel, tx)?;
+    let mut h = history.to_vec();
+    compact::apply(&mut h, turns, &summary);
+    Ok(h)
+}
+
+/// `/compact`: summarise all but the last two turns now.
+pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
+    // "continue": the level this chat has now
+    let think = cfg.think.resolve("continue", history, deep(cfg), cfg.abliterated && cfg.chat);
+    // the tools of the last turn. Servers that do not run yet are not started: then the engine has not read this chat either
+    let mcp = running_defs(cfg);
+    let end = match shorten(cfg, think, history, &mcp, cancel, tx) {
+        Err(_) if cancel.load(Ordering::SeqCst) => TurnEvent::Error("stopped".into()),
+        _ => TurnEvent::Idle,
+    };
+    let _ = tx.send(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::*;
+    use super::*;
+    use crate::engine::testutil::mock_server;
+    use std::sync::mpsc;
+
+    #[test]
+    fn long_chats_are_trimmed() {
+        let call = engine::ToolCall { id: "c".into(), name: "write".into(), arguments: format!(r#"{{"content":"{}"}}"#, "y".repeat(5000)) };
+        let mut msgs = vec![engine::msg("system", "sys"), engine::msg("user", "the question")];
+        for _ in 0..40 {
+            msgs.push(crate::web::assistant_calls_msg("", std::slice::from_ref(&call)));
+            msgs.push(crate::web::tool_result_msg(&call, &"z".repeat(30_000)));
+        }
+        let untouched = msgs[..6].to_vec();
+        let mut short = untouched.clone();
+        trim_msgs(&mut short, CTX_MAX, CTX_TARGET);
+        assert_eq!(json::Val::Arr(short).to_json(), json::Val::Arr(untouched).to_json());
+        trim_msgs(&mut msgs, CTX_MAX, CTX_TARGET);
+        let total: usize = msgs.iter().map(|m| m.to_json().len()).sum();
+        assert!(total <= CTX_TARGET, "{}", total);
+        assert_eq!(msgs.len(), 82, "every call keeps its result message");
+        assert_eq!(msgs[1].get_str("content"), Some("the question"));
+        assert_eq!(msgs[81].get_str("content").unwrap().len(), 30_000);
+        assert_eq!(msgs[3].get_str("content"), Some(REMOVED));
+    }
+
+    #[test]
+    fn oldest_turns_go_when_trimming_is_not_enough() {
+        let mut msgs = vec![engine::msg("system", "sys")];
+        for t in long_history(100) {
+            msgs.push(engine::msg("user", &t.user));
+            msgs.push(engine::msg("assistant", &t.assistant));
+        }
+        msgs.push(engine::msg("user", "now"));
+        let start = drop_oldest(&mut msgs, 201, CTX_MAX);
+        assert_eq!(msgs[start].get_str("content"), Some("now"));
+        assert_eq!(msgs[start - 2].get_str("content"), Some("q99"));
+        assert!(msgs.iter().map(|m| m.to_json().len()).sum::<usize>() <= CTX_MAX);
+    }
+
+    #[test]
+    fn a_summary_is_asked_for_at_the_level_of_the_chat() {
+        // another level changes the start of the prompt, and the engine would read everything again
+        let cfg = Config { chat: true, ..Default::default() };
+        for name in ["off", "low", "high"] {
+            let t = Think::parse(name).unwrap();
+            let b = json::parse(&summary_request(&cfg, t, &chat_msgs(&cfg, &long_history(3)), &[], 3)).unwrap();
+            assert_eq!(b.get_str("reasoning_effort"), Some(t.effort()));
+        }
+    }
+
+    #[test]
+    fn a_summary_has_room_next_to_the_thinking() {
+        for (chat, name, budget) in [(true, "off", None), (true, "low", Some(1500)), (true, "high", Some(1500)), (false, "low", Some(1500))] {
+            let cfg = Config { chat, ..Default::default() };
+            let b = json::parse(&summary_request(&cfg, Think::parse(name).unwrap(), &chat_msgs(&cfg, &long_history(3)), &[], 3)).unwrap();
+            assert_eq!(b.get("thinking_budget").and_then(|v| v.as_u64()), budget, "{} {}", chat, name);
+            let max = b.get("max_tokens").and_then(|v| v.as_u64()).unwrap();
+            assert!(max - budget.unwrap_or(0) >= 4000 && compact::COMPACT_AT as u64 + max < 131_072);
+        }
+    }
+
+    #[test]
+    fn long_chat_is_compacted_before_the_answer() {
+        let port = mock_server(vec![done(SUMMARY, 0), done("Pin 17.", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, compact_at: 8000, ..Default::default() };
+        let evs = events(&cfg, "which pin?", &long_history(10));
+        assert!(matches!(&evs[1..3], [TurnEvent::Compacted { turns: 8, summary }, TurnEvent::Stage { state: StageState::Done, .. }] if summary == SUMMARY), "{:?}", evs);
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Token(t) if t.contains("rover"))), "the summary is not shown as an answer");
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Pin 17."), "{:?}", evs);
+    }
+
+    #[test]
+    fn the_engines_count_starts_compacting_inside_a_turn() {
+        // first request: 20,000 tokens by the engine's count, although the text looks short
+        let args = r#"{"command":"head -c 9000 /dev/zero | tr '\\0' x"}"#;
+        let port = mock_server(vec![tool("bash", args, 100), tool("bash", args, 20_000), done(SUMMARY, 0), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, compact_at: 9000, ..Default::default() };
+        let evs = events(&cfg, "go", &long_history(1));
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { turns: 1, .. })), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "ok"), "{:?}", evs);
+    }
+
+    #[test]
+    fn failed_summary_does_not_stop_the_chat() {
+        let port = mock_server(vec![done("", 0), done("still here", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, compact_at: 8000, ..Default::default() };
+        let evs = events(&cfg, "go", &long_history(10));
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })));
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Stage { state: StageState::Failed, .. })), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "still here"), "{:?}", evs);
+    }
+
+    #[test]
+    fn a_text_reply_after_compacting_does_not_break_the_count() {
+        // the compacted chat is shorter than the part the engine had counted
+        let args = r#"{"command":"head -c 9000 /dev/zero | tr '\\0' x"}"#;
+        let empty = || done("", 0);
+        let port = mock_server(vec![tool("bash", args, 100), tool("bash", args, 20_000), done(SUMMARY, 0), empty(), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, compact_at: 9000, ..Default::default() };
+        let evs = events(&cfg, "go", &long_history(6));
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "ok"), "{:?}", evs);
+    }
+
+    #[test]
+    fn compact_by_hand() {
+        let port = mock_server(vec![done(SUMMARY, 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        compact_now(&cfg, &long_history(5), &AtomicBool::new(false), &tx);
+        drop(tx);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { turns: 3, .. })), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Idle)), "{:?}", evs);
+    }
+}

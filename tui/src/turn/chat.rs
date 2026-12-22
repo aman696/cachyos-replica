@@ -1,0 +1,415 @@
+//! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
+
+use super::context::{compact_limit, drop_oldest, summarise, trim_msgs, CTX_MAX, CTX_TARGET};
+use super::guard::{LoopGuard, REPEATED};
+use super::prompt::{chat_msgs, chat_tool_defs, user_text};
+use super::{deep, Config, TurnEvent};
+use crate::engine::{self, StreamEvent};
+use crate::harness::{RouteDecision, Turn};
+use crate::think::Think;
+use crate::{compact, json, sanitize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+
+pub(super) const CHAT_MAX_STEPS: usize = 40;
+/// Most reminders per turn after an empty reply.
+const EMPTY_MAX: u32 = 2;
+/// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
+const ANSWER_MAX: u64 = 18_432;
+
+/// Runs a tool call and returns the line for the UI and the result for Qwen.
+type Tools<'a> = dyn FnMut(&engine::ToolCall, &AtomicBool) -> (String, String) + 'a;
+
+fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
+    let budget = think.budget();
+    // no budget with off: the engine reads 0 as no limit
+    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, think.effort(), Some(budget).filter(|b| *b > 0))
+}
+
+/// One prompt on its way to the answer: the messages so far and what was counted on the way.
+struct ChatTurn<'a> {
+    cfg: &'a Config,
+    think: Think,
+    /// Tokens that start compacting.
+    limit: usize,
+    mcp: &'a [json::Val],
+    mcp_tokens: usize,
+    cancel: &'a AtomicBool,
+    tx: &'a Sender<TurnEvent>,
+    msgs: Vec<json::Val>,
+    /// Where the current prompt is.
+    turn_start: usize,
+    /// Tokens the engine counted, for this many messages.
+    counted: (usize, usize),
+    may_compact: bool,
+    guard: LoopGuard,
+    rewrites: u32,
+    empty: u32,
+}
+
+impl ChatTurn<'_> {
+    /// Before a request: compact the chat if it is too long, or else leave out its oldest parts.
+    fn make_room(&mut self) -> Result<(), String> {
+        let uncounted = if self.counted.0 == 0 { self.mcp_tokens } else { 0 };
+        if self.counted.0 + uncounted + compact::est_tokens(&self.msgs[self.counted.1..]) > self.limit {
+            let before = compact::est_tokens(&self.msgs);
+            let plan = if self.may_compact { compact::plan(&self.msgs, self.turn_start, self.limit) } else { None };
+            match plan.map(|p| summarise(self.cfg, self.think, &self.msgs, self.mcp, &p, self.cancel, self.tx).map(|s| (p, s))) {
+                Some(Ok((p, s))) => {
+                    self.msgs = compact::rebuild(&self.msgs, self.turn_start, &p, &s);
+                    self.turn_start = if p.cut > self.turn_start { 3 } else { self.turn_start - p.cut + 3 };
+                }
+                _ if self.cancel.load(Ordering::SeqCst) => return Err("stopped".into()),
+                failed => {
+                    self.may_compact &= failed.is_none();
+                    trim_msgs(&mut self.msgs, CTX_MAX, CTX_TARGET);
+                    self.turn_start = drop_oldest(&mut self.msgs, self.turn_start, CTX_MAX);
+                }
+            }
+            if compact::est_tokens(&self.msgs) != before {
+                self.counted = (0, 0); // the messages are others now
+                self.guard = LoopGuard::default(); // results are gone, so asking for them again is right
+            }
+        }
+        Ok(())
+    }
+
+    /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
+    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>) -> Result<Option<String>, String> {
+        let mut text = text.trim().to_string();
+        if text.is_empty() {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            if self.empty == EMPTY_MAX || last {
+                return Err("Qwen's reply stayed empty. Ask again, or in other words".into());
+            }
+            self.empty += 1;
+            let _ = self.tx.send(TurnEvent::Activity("empty reply; asking Qwen again".into()));
+            self.msgs.push(engine::msg("user", "(kestrel: your reply was empty: call a tool or give the answer. Do not mention this remark.)"));
+            return Ok(None);
+        }
+        let bad = unread(&text);
+        let broken_call = text.ends_with("</tool_call>") || text.ends_with("</function>");
+        if (broken_call || !bad.is_empty()) && self.rewrites < 2 && !last {
+            self.rewrites += 1;
+            let _ = self.tx.send(TurnEvent::Retract);
+            self.msgs.push(engine::msg("assistant", &text));
+            if broken_call {
+                let _ = self.tx.send(TurnEvent::Activity("a tool call came as text ✗".into()));
+                self.msgs.push(engine::msg("user", "(kestrel: your last tool call was written as text and did not run. Call one of the tools you were given, or answer.)"));
+                return Ok(None);
+            }
+            let _ = self.tx.send(TurnEvent::Activity(format!("checking sources: {} not opened yet", bad.len())));
+            self.msgs.push(engine::msg("user", &format!(
+                "(kestrel: your answer was not shown, because it cites pages you never opened:\n{}\nA search result is not a source, and curl does not count. Use the open tool on the ones \
+                 that matter and check what they say. Then write the complete answer again, citing only pages you opened. Leave out claims that no \
+                 opened page supports. Other useful links may stand at the very end under the heading \"Not read:\", without claims about their \
+                 content. Do not mention this check.)",
+                bad.join("\n")
+            )));
+            return Ok(None);
+        }
+        if !bad.is_empty() {
+            let note = format!("\n\n{}\n{}", crate::cite::CAREFUL, bad.iter().map(|u| format!("- {}\n", u)).collect::<String>());
+            let _ = self.tx.send(TurnEvent::Token(note.clone()));
+            text.push_str(note.trim_end());
+        }
+        Ok(Some(text))
+    }
+
+    /// Run one call, unless it is a repetition or arrived incomplete, and add its result to the messages.
+    fn run_call(&mut self, c: &engine::ToolCall, tools: &mut Tools) {
+        let (label, result) = if self.guard.blocks(c) {
+            let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+            (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
+        } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
+            let out = tools(c, self.cancel);
+            self.guard.note(c, &out.1);
+            out
+        } else {
+            let why = "Error: your reply reached its length limit, so this call arrived incomplete and was not run. Send less at once: for a long file, write the first part, then add the rest in further calls.";
+            (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
+        };
+        let _ = self.tx.send(TurnEvent::Activity(label));
+        self.msgs.push(crate::web::tool_result_msg(c, &result));
+    }
+}
+
+/// Chat mode: Qwen answers directly and calls tools itself (at most CHAT_MAX_STEPS tool steps). `mcp`: definitions of the
+/// tools from MCP servers.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_chat(
+    cfg: &Config,
+    prompt: &str,
+    history: &[Turn],
+    cancel: &AtomicBool,
+    tx: &Sender<TurnEvent>,
+    tools: &mut Tools,
+    unread: &dyn Fn(&str) -> Vec<String>,
+    mcp: &[json::Val],
+) -> Result<(RouteDecision, String), String> {
+    let mut msgs = chat_msgs(cfg, history);
+    let turn_start = msgs.len(); // where the current prompt is
+    msgs.push(engine::msg("user", &user_text(cfg, prompt)));
+    let defs = chat_tool_defs(cfg.mem().is_some(), mcp);
+    let mcp_tokens = compact::est_tokens(mcp); // can be many, and the engine has not counted them at first
+    let think = cfg.think.resolve(prompt, history, deep(cfg), cfg.abliterated && cfg.chat);
+    if cfg.think == Think::Auto && think != Think::Low {
+        let _ = tx.send(TurnEvent::Log(format!("thinking: {}", think.name())));
+    }
+    let limit = compact_limit(cfg, think);
+    let used = std::cell::Cell::new(0);
+    let mut forward = |ev: StreamEvent| {
+        if let StreamEvent::Done { prompt_tokens: p, completion_tokens: c, .. } = &ev {
+            used.set(if *p > 0 { (p + c) as usize } else { 0 });
+        }
+        let _ = tx.send(match ev {
+            StreamEvent::Thinking(t) => TurnEvent::Thinking(t),
+            StreamEvent::Token(t) => TurnEvent::Token(t),
+            StreamEvent::Done { prompt_tokens, completion_tokens, secs } => TurnEvent::Usage { prompt_tokens, completion_tokens, secs },
+        });
+    };
+    let mut turn = ChatTurn {
+        cfg,
+        think,
+        limit,
+        mcp,
+        mcp_tokens,
+        cancel,
+        tx,
+        msgs,
+        turn_start,
+        counted: (0, 0),
+        may_compact: true,
+        guard: LoopGuard::default(),
+        rewrites: 0,
+        empty: 0,
+    };
+    for step in 0..=CHAT_MAX_STEPS {
+        let last = step == CHAT_MAX_STEPS;
+        if last {
+            turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found."));
+        }
+        turn.make_room()?;
+        let body = chat_request(cfg, think, &turn.msgs, if last { None } else { Some(&defs) });
+        let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
+        if calls.is_empty() {
+            let Some(text) = turn.check_reply(&text, last, unread)? else { continue };
+            let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
+            return Ok((dec, text));
+        }
+        if last {
+            break;
+        }
+        turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
+        turn.counted = if used.get() > 0 { (used.get(), turn.msgs.len()) } else { (0, 0) };
+        for c in &calls {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            turn.run_call(c, tools);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+    }
+    Err("Qwen kept calling tools without answering".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::*;
+    use super::super::execute_turn;
+    use super::*;
+    use crate::engine::testutil::{mock_server, mock_server_log, sse_delta};
+    use std::sync::mpsc;
+
+    #[test]
+    fn chat_tool_loop_then_answer() {
+        let port = mock_server(vec![
+            vec![(sse_delta(Some("look it up"), None), 0), (tc_sse("c1", "search", r#"{"q":"rbi rate"}"#), 0), ("data: [DONE]\n\n".into(), 0)],
+            vec![(sse_delta(None, Some("It is 5.25% [1].")), 0), ("data: [DONE]\n\n".into(), 0)],
+        ]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut seen = Vec::new();
+        let res = run_chat(&cfg, "rbi rate?", &[], &AtomicBool::new(false), &tx, &mut |c, _| {
+            seen.push(c.name.clone());
+            ("⌕ search \"rbi rate\"".into(), "1. RBI — https://rbi.org.in/".into())
+        }, &|_| Vec::new(), &[]);
+        drop(tx);
+        assert_eq!(res.unwrap().1, "It is 5.25% [1].");
+        assert_eq!(seen, vec!["search"]);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.contains("rbi rate"))), "{:?}", evs);
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { .. })), "chat mode shows no stages: {:?}", evs);
+    }
+
+    #[test]
+    fn a_cut_off_tool_call_is_explained() {
+        let port = mock_server(vec![tool("write", r#"{"content":"half a fi"#, 0), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut ran = false;
+        run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+            ran = true;
+            ("".into(), "".into())
+        }, &|_| Vec::new(), &[])
+        .unwrap();
+        drop(tx);
+        assert!(!ran, "half a call is never run");
+        assert!(rx.into_iter().any(|e| matches!(e, TurnEvent::Activity(a) if a == "write: the reply was cut off ✗")));
+    }
+
+    #[test]
+    fn an_answer_with_unread_sources_is_written_again() {
+        let bad = |t: &str| crate::cite::unread(t, &["https://read.org/1".into()], "");
+        let run = |replies: Vec<&str>| {
+            let port = mock_server(replies.into_iter().map(|r| done(r, 0)).collect());
+            let (tx, rx) = mpsc::channel();
+            let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| ("".into(), "".into()), &bad, &[]);
+            drop(tx);
+            (res.unwrap().1, rx.into_iter().filter(|e| matches!(e, TurnEvent::Retract)).count())
+        };
+        assert_eq!(run(vec!["Fine https://read.org/1"]), ("Fine https://read.org/1".into(), 0));
+        assert_eq!(run(vec!["See https://no.org/2", "See https://read.org/1"]), ("See https://read.org/1".into(), 1));
+        let (a, n) = run(vec!["See https://no.org/2", "See https://no.org/2", "Still https://no.org/2"]);
+        assert!(n == 2 && a.starts_with("Still") && a.contains("not opened") && a.matches("https://no.org/2").count() == 2, "{}", a);
+    }
+
+    #[test]
+    fn a_tool_call_written_as_text_is_not_an_answer() {
+        let call = "<tool_call>\n<function=web>\n<parameter=url>\nhttps://a.com\n</parameter>\n</function>\n</tool_call>";
+        let cfg = |port| Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let evs = events(&cfg(mock_server(vec![done(call, 0), done("Real answer.", 0)])), "q", &[]);
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Retract)));
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Real answer."), "{:?}", evs);
+        let about = "Qwen writes calls as `<function=name>` in its template.";
+        let evs = events(&cfg(mock_server(vec![done(about, 0)])), "q", &[]);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == about), "talking about it is fine");
+    }
+
+    #[test]
+    fn auto_shows_the_level_it_picked() {
+        let port = mock_server(vec![done("QED.", 0), done("Fixed.", 0)]);
+        let cfg = mem_cfg("auto", port);
+        let level = |evs: &[TurnEvent]| evs.iter().any(|e| matches!(e, TurnEvent::Log(l) if l == "thinking: high"));
+        assert!(level(&events(&cfg, "prove the lemma", &[])));
+        assert!(!level(&events(&cfg, "fix the bug", &[])));
+    }
+
+    #[test]
+    fn long_files_fit_in_one_reply() {
+        let cfg = Config::default();
+        for name in ["off", "low", "normal", "high"] {
+            let think = Think::parse(name).unwrap();
+            let budget = think.budget() as usize;
+            let b = json::parse(&chat_request(&cfg, think, &[], None)).unwrap();
+            let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
+            if name == "off" {
+                assert!(b.get("thinking_budget").is_none(), "the engine reads 0 as no limit");
+            } else {
+                assert_eq!(n("thinking_budget"), budget);
+            }
+            assert_eq!(b.get_str("reasoning_effort"), Some(think.effort()));
+            let on = b.get("chat_template_kwargs").and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool());
+            assert_eq!(on, Some(name != "off"));
+            assert!(n("max_tokens") - budget >= 16_000, "room for a file of about 50 KB");
+            assert!(compact_limit(&cfg, think) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
+            assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
+        }
+        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }, Think::High), 60);
+        let mut acc = engine::ToolAcc::default();
+        acc.push(0, None, Some("write".into()), "x".repeat(200_000));
+        acc.push(0, None, None, "END".into());
+        assert!(acc.finish()[0].arguments.ends_with("END"), "long arguments are kept whole");
+    }
+
+    #[test]
+    fn chat_step_cap() {
+        let mut resps = Vec::new();
+        for i in 0..=CHAT_MAX_STEPS {
+            resps.push(vec![(tc_sse(&format!("c{}", i), "search", r#"{"q":"x"}"#), 0), ("data: [DONE]\n\n".into(), 0)]);
+        }
+        let port = mock_server(resps);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, _rx) = mpsc::channel();
+        let mut n = 0;
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+            n += 1;
+            ("a".into(), format!("r{}", n))
+        }, &|_| Vec::new(), &[]);
+        assert_eq!(n, CHAT_MAX_STEPS);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn chat_without_tools_is_plain_answer() {
+        let port = mock_server(vec![vec![(sse_delta(None, Some("Hi!")), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        execute_turn(&cfg, "hello", &[], &AtomicBool::new(false), &tx);
+        drop(tx);
+        let evs: Vec<TurnEvent> = rx.into_iter().collect();
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Hi!"), "{:?}", evs);
+    }
+
+    #[test]
+    fn the_same_call_with_the_same_result_is_not_run_again() {
+        let args = [r#"{"command":"make x","n":1}"#, r#"{ "n": 1.0, "command": "make x" }"#];
+        let mut replies: Vec<_> = (0..5).map(|i| tool("bash", args[i % 2], 0)).collect();
+        replies.push(done("I am stuck.", 0));
+        let (port, log) = mock_server_log(replies);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut n = 0;
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _| {
+            n += 1;
+            ("$ make x ✗".into(), format!("Error: no rule  in 0.{}s\n[exit code 2]", n))
+        }, &|_| Vec::new(), &[]);
+        drop(tx);
+        assert_eq!((n, res.unwrap().1.as_str()), (3, "I am stuck."));
+        assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("↻ bash") && a.contains("not run again"))).count(), 2);
+        assert!(!log.lock().unwrap()[3].contains("repeating yourself") && log.lock().unwrap()[4].contains("repeating yourself"), "Qwen is told");
+    }
+
+    #[test]
+    fn an_empty_reply_is_not_an_answer() {
+        let think = || vec![(sse_delta(Some("hmm"), None), 0), ("data: [DONE]\n\n".to_string(), 0)];
+        let cfg = |port| Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (port, log) = mock_server_log(vec![think(), done(" \n", 0), done("Here.", 0)]);
+        let evs = events(&cfg(port), "q", &[]);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Here."), "{:?}", evs);
+        assert_eq!(log.lock().unwrap()[2].matches("your reply was empty: call a tool or give the answer").count(), 2);
+        let evs = events(&cfg(mock_server(vec![think(), think(), think(), done("too late", 0)])), "q", &[]);
+        assert!(matches!(evs.last(), Some(TurnEvent::Error(e)) if e.contains("stayed empty")), "{:?}", evs);
+        // it has its own count: two reminders of another kind do not use it up
+        let broken = "<tool_call></tool_call>";
+        let evs = events(&cfg(mock_server(vec![done(broken, 0), think(), done(broken, 0), think(), done("Here.", 0)])), "q", &[]);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Here."), "{:?}", evs);
+    }
+
+    #[test]
+    fn esc_at_an_empty_reply_is_a_stop() {
+        let (port, log) = mock_server_log(vec![vec![(sse_delta(Some("hmm"), None), 300), ("data: [DONE]\n\n".into(), 0)], done("no", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                execute_turn(&cfg, "q", &[], &cancel, &tx);
+                drop(tx);
+            });
+            for e in rx {
+                match e {
+                    TurnEvent::Thinking(_) => cancel.store(true, Ordering::SeqCst),
+                    TurnEvent::Error(e) => assert_eq!(e, "stopped"),
+                    e => assert!(!matches!(e, TurnEvent::Activity(_)), "{:?}", e),
+                }
+            }
+        });
+        assert_eq!(log.lock().unwrap().len(), 1, "Qwen is not asked again");
+    }
+}
