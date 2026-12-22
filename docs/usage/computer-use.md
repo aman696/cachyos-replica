@@ -7,7 +7,7 @@ With `--computer-use`, Qwen gets extra tools from local programs that speak MCP 
 
 Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
 
-**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text and read it back. Not tested: typing and keys, clicking by position, and other desktops.
+**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. Not tested: clicking, and other desktops.
 
 ## Install computer-use-linux
 
