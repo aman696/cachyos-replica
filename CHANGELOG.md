@@ -22,6 +22,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
 
 ### Added
+- kestrel stops the search VM when it quits, if it started it (it kept about 500 MB of memory). VM answers point out old 16-character onion addresses, which no longer work.
 - kestrel checks sources. In laptop mode an answer from web research may only cite pages that were opened: otherwise it is not accepted, and Qwen has to open them or leave the claims out (twice at most; then the answer ends with a list of the unopened pages). Links may stand under "Not read:". In VM mode pages that were only found are listed apart from the sources. A tool call that Qwen writes as text is sent back instead of ending the turn.
 - kestrel laptop mode as a coding agent. At the start of a chat Qwen gets the project's `AGENTS.md` (or `CLAUDE.md`; repo root and working folder, 12,000 bytes together) and the git status. New read-only tools `glob` and `grep` (ripgrep, or plain text search without it). `/diff` shows and `/undo` takes back what `write` and `edit` changed, turn by turn, up to 10 turns; files changed later are only overwritten with `/undo force`; changes by shell commands are not covered. `/resume` lists saved chats and goes on with one. `/clear` now starts a new chat file. None of this exists in VM mode.
 - MIT license.

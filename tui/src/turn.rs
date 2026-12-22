@@ -1135,13 +1135,32 @@ mod tests {
     }
 
     #[test]
+    fn the_search_vm_is_stopped_only_if_kestrel_started_it() {
+        for (before, stops) in [("running", 0), ("stopped", 1)] {
+            let root = std::env::temp_dir().join(format!("kestrel-searchvm-{}-{}", before, std::process::id()));
+            fs::create_dir_all(root.join("bin")).unwrap();
+            let script = root.join("bin/cachy-research");
+            fs::write(&script, format!("#!/usr/bin/bash\necho \"$1 $2\" >> {}/log\n[ $1 = searxng ] && echo searxng: {}\nexit 0\n", root.display(), before)).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            harness::stop_search_vm(&root);
+            assert!(!root.join("log").exists(), "nothing ran yet");
+            harness::run_cachy_research(&root, "t", "q", "tor", "short", false, &AtomicBool::new(false), &mut |_| {});
+            harness::stop_search_vm(&root);
+            harness::stop_search_vm(&root);
+            let log = fs::read_to_string(root.join("log")).unwrap();
+            assert!(log.contains("run t") && log.matches("searxng stop").count() == stops, "{}: {}", before, log);
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
     fn cancel_kills_research_child() {
         let root = std::env::temp_dir().join(format!("kestrel-cancel-{}", harness::slug("t")));
         fs::create_dir_all(root.join("bin")).unwrap();
         let script = root.join("bin/cachy-research");
         fs::write(
             &script,
-            "#!/usr/bin/bash\ntrap 'echo stopped >&2; exit 130' TERM\necho \"cachy-research [0.1s]: start x\" >&2\nsleep 30 2>/dev/null &\nwait\n",
+            "#!/usr/bin/bash\n[ $1 = searxng ] && exit\ntrap 'echo stopped >&2; exit 130' TERM\necho \"cachy-research [0.1s]: start x\" >&2\nsleep 30 2>/dev/null &\nwait\n",
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();

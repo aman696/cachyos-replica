@@ -429,6 +429,7 @@ fn main() {
         note("stopping the search engine we started...");
         web::searxng_host(&find_repo_root(), "stop");
     }
+    harness::stop_search_vm(&find_repo_root());
     if started_qwen {
         note("stopping Qwen server we started...");
         engine::stop_qwen();
