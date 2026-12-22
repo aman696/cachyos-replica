@@ -134,13 +134,13 @@ fn main() {
     if let Some(rest) = cli::watch_args(&args) {
         let mut c = cli::watch_command(&cli::find_repo_root(), rest);
         let e = c.exec(); // comes back only when it failed
-        eprintln!("kestrel: cannot run {}: {}", c.get_program().to_string_lossy(), e);
+        note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
     }
     let mut cfg = match cli::parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("kestrel: {}", sanitize::clean(&e));
+            note(&sanitize::clean(&e));
             std::process::exit(1);
         }
     };

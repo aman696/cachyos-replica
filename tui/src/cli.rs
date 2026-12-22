@@ -182,7 +182,7 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
                 i += 1;
                 let v = args.get(i).ok_or("--net needs tor|internet|none")?;
                 if !matches!(v.as_str(), "tor" | "internet" | "none") {
-                    return Err(format!("invalid --force-net: {}", v));
+                    return Err(format!("invalid --net: {} (use tor, internet or none)", v));
                 }
                 asked.other_net |= v != "tor";
                 cfg.force_net = Some(v.clone());
@@ -190,7 +190,7 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
             s if s.starts_with("--net=") || s.starts_with("--force-net=") => {
                 let v = s.split_once('=').unwrap().1;
                 if !matches!(v, "tor" | "internet" | "none") {
-                    return Err(format!("invalid --force-net: {}", v));
+                    return Err(format!("invalid --net: {} (use tor, internet or none)", v));
                 }
                 asked.other_net |= v != "tor";
                 cfg.force_net = Some(v.to_string());

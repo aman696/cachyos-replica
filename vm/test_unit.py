@@ -1,5 +1,5 @@
 """Host-only tests for cachy: manifest validation, explicit import selection, export stream parser, safe export writes."""
-import base64, hashlib, importlib.util, io, json, os, subprocess as sp, sys, tempfile
+import base64, hashlib, importlib.util, io, json, os, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 tmp = Path(tempfile.mkdtemp(prefix='cachy-unit-', dir=os.environ.get('TMPDIR', '/tmp')))
@@ -67,7 +67,19 @@ used = saved('old-used', layers=['rust@0123456789abcdef'])
 try: commands.start(used); why = ''
 except settings.CachyError as e: why = str(e)
 check('saved config that used layers is refused, not started without them', 'layer' in why and spawned == ['old-empty'], why)
-sp.Popen, commands.wait_state = real_popen, real_wait
+commands.wait_state = real_wait
+def failing_start(name, write_state):
+    sess = saved(name); state = commands.RUNTIME / name / 'state.json'
+    code = f"import json, os; open({str(state)!r}, 'w').write(json.dumps(dict(state='failed', error='bad image hash', supervisor_pid=os.getpid())))" if write_state else ''
+    sp.Popen = lambda argv, **kw: real_popen([sys.executable, '-I', '-c', code])
+    t0 = time.monotonic()
+    try: commands.start(sess); return '', 0
+    except settings.CachyError as e: return str(e), time.monotonic() - t0
+why, took = failing_start('bad-image', True)
+check('a failed start is reported at once, with the reason', 'bad image hash' in why and took < 10, (why, took))
+why, took = failing_start('dies', False)
+check('a supervisor that dies without a word is noticed too', 'ended early' in why and took < 10, (why, took))
+sp.Popen = real_popen
 check('relay and engine gate load from vm/relay', make_gated_relay().__name__ == 'GatedRelay')
 
 # environment overrides

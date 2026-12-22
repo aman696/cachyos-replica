@@ -1,4 +1,6 @@
 //! Plain and pipe mode: one prompt or a line loop without the full screen, with approvals on the terminal.
+// Write with `let _ = writeln!(…)`, not println!/eprintln!: those panic when the terminal is closed, and the release
+// build then aborts before the clean-up of Qwen and the VMs.
 
 use crate::harness::{RouteDecision, Turn};
 use crate::turn::{self, Config, TurnEvent};
@@ -14,13 +16,13 @@ pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     match plain_turn(cfg, &p, &mut Vec::new(), stop) {
         Ok(_) => {
             if io::stdin().is_terminal() && opener::OPENER.lock().unwrap().is_running() {
-                eprint!("kestrel: what I opened is still running. Press Enter to stop it. ");
+                let _ = write!(io::stderr(), "kestrel: what I opened is still running. Press Enter to stop it. ");
                 let _ = read_line_or_stop(stop);
             }
             0
         }
         Err(e) => {
-            eprintln!("kestrel: {}", sanitize::clean(&e));
+            let _ = writeln!(io::stderr(), "kestrel: {}", sanitize::clean(&e));
             1
         }
     }
@@ -28,10 +30,10 @@ pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
 
 /// Prompts line by line from stdin. Returns the exit code.
 pub fn run_lines(cfg: &Config, stop: &'static AtomicBool) -> i32 {
-    println!("kestrel plain mode (empty line or Ctrl-D to exit).");
+    let _ = writeln!(io::stdout(), "kestrel plain mode (empty line or Ctrl-D to exit).");
     let mut history = Vec::new();
     loop {
-        print!("\nask> ");
+        let _ = write!(io::stdout(), "\nask> ");
         let _ = io::stdout().flush();
         let Some(line) = read_line_or_stop(stop) else { break };
         let trimmed = line.trim().to_string();
@@ -45,7 +47,9 @@ pub fn run_lines(cfg: &Config, stop: &'static AtomicBool) -> i32 {
                     assistant: ans,
                 });
             }
-            Err(e) => eprintln!("kestrel: {}", sanitize::clean(&e)),
+            Err(e) => {
+                let _ = writeln!(io::stderr(), "kestrel: {}", sanitize::clean(&e));
+            }
         }
     }
     0
@@ -181,7 +185,7 @@ fn confirm_prompt_text(summary: &str) -> String {
 }
 
 fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
-    eprint!("{}", confirm_prompt_text(summary));
+    let _ = write!(io::stderr(), "{}", confirm_prompt_text(summary));
     let _ = io::stderr().flush();
     let Some(line) = read_line_or_stop(stop) else { return false };
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")

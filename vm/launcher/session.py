@@ -24,6 +24,12 @@ class Session:
         except (OSError, KeyError): pass
         return {'state': 'stopped', 'stale': True}
     def running(self): return self.state()['state'] != 'stopped'
+    def failure(self, supervisor_pid):
+        '''Why a supervisor that has already ended did not start the session.'''
+        try: s = json.loads((self.run / 'state.json').read_text())
+        except (OSError, ValueError): s = {}
+        if s.get('supervisor_pid') != supervisor_pid: s = {}
+        return {'error': 'the supervisor ended early', **s, 'state': 'failed'}
     def request(self, op, timeout=900, **kw):
         s = socket.socket(socket.AF_UNIX); s.settimeout(timeout)
         try: s.connect(str(self.run / 'sup.sock'))

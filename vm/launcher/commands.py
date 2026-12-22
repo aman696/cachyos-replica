@@ -39,11 +39,12 @@ def cmd_import(a):
     _report_import(*stage_import(sess.dir, a.paths, to), to)
     if sess.running(): print('  (session is running: stop and start it to apply)')
 
-def wait_state(sess, want, timeout):
+def wait_state(sess, want, timeout, supervisor=None):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         s = sess.state()
         if s.get('state') in want: return s
+        if supervisor and supervisor.poll() is not None: return sess.failure(supervisor.pid)   # it ended: nothing more to wait for
         time.sleep(0.1)
     return sess.state()
 
@@ -54,9 +55,9 @@ def start(sess, helper=False):
     RUNTIME.mkdir(parents=True, exist_ok=True); os.chmod(RUNTIME, 0o700)
     sess.run.mkdir(parents=True, exist_ok=True)
     log = open(sess.run / 'supervisor.out', 'ab')
-    sp.Popen([sys.executable, '-I', '-B', str(HERE / 'cachy.py'), '_supervise', sess.name] + (['--helper'] if helper else []),
-             stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, start_new_session=True, close_fds=True)
-    s = wait_state(sess, ('running', 'failed'), 180)
+    child = sp.Popen([sys.executable, '-I', '-B', str(HERE / 'cachy.py'), '_supervise', sess.name] + (['--helper'] if helper else []),
+                     stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, start_new_session=True, close_fds=True)
+    s = wait_state(sess, ('running', 'failed'), 180, child)
     if s.get('state') != 'running':
         tail = (sess.run / 'supervisor.log').read_text()[-1500:] if (sess.run / 'supervisor.log').exists() else ''
         raise CachyError(f'{sess.name} failed to start: {s.get("error", "")}\n{tail}')

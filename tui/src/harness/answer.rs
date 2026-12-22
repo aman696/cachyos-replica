@@ -126,7 +126,8 @@ pub fn synthesize_answer(
     for n in notes.iter().take(40) {
         let flag = match (n.flagged, n.mc_score) {
             (true, Some(sc)) => format!(" [verifier-flag: {:.2}]", sc),
-            _ => String::new(),
+            (true, None) => " [verifier-flag]".into(),
+            (false, _) => String::new(),
         };
         let q: String = n.quote.chars().take(350).collect();
         ctx.push_str(&format!("[n{}]{} ({}) {}\n  Quote: \"{}\"\n  Source: {}\n", n.id, flag, n.kind, n.claim, q, n.url));
@@ -154,6 +155,18 @@ mod tests {
     use crate::harness::{load_page_texts, load_unread, slug};
     use crate::json;
     use std::{env, fs};
+
+    #[test]
+    fn flagged_notes_are_marked_with_or_without_a_score() {
+        let note = |id, flagged, mc_score| Note { id, flagged, mc_score, kind: "fact".into(), claim: "c".into(), quote: "q".into(), url: "https://a.example/".into() };
+        let mut ctx = String::new();
+        let notes = [note(1, true, Some(0.25)), note(2, true, None), note(3, false, Some(0.9))];
+        synthesize_answer("q", "", &notes, &[], &[], &[], &mut |m, _, _, _| {
+            ctx = m[1].1.clone();
+            Ok("a [n1]".into())
+        }).unwrap();
+        assert!(ctx.contains("[n1] [verifier-flag: 0.25]") && ctx.contains("[n2] [verifier-flag] (") && ctx.contains("[n3] ("), "{}", ctx);
+    }
 
     #[test]
     fn answer_uses_full_pages() {
