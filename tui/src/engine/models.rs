@@ -9,6 +9,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The most that fits on the 8 GB GPU: 65,536 runs out of memory. With 41,600 tokens in it 618 MiB stay free.
+const MIRO_CTX: u32 = 49_152;
 const DEFAULT_MODELS_DIR: &str = "/mnt/shared/AI/models";
 const MIROTHINKER_SCRIPT: &str = "run-mirothinker.sh";
 const MIROTHINKER_FILE: &str = "mirothinker-v1.5-30b/MiroThinker-v1.5-30B.i1-IQ4_XS.gguf";
@@ -81,8 +83,8 @@ impl Model {
             id: "mirothinker-v1.5-30b".into(),
             abliterated: false,
             start: Start::LlamaServer { script: models_dir.join(MIROTHINKER_SCRIPT), file: Some(models_dir.join(MIROTHINKER_FILE)) },
-            ctx: 65_536,
-            compact_at: compact_at(65_536),
+            ctx: MIRO_CTX,
+            compact_at: compact_at(MIRO_CTX),
         }
     }
 
@@ -317,7 +319,7 @@ mod tests {
         let c = p.catalog();
         assert!(c.skipped.is_empty(), "{:?}", c.skipped);
         let m = c.find("Miro").unwrap();
-        assert!(m.is_llama_server() && !m.abliterated && m.compact_at == 45_000 && m.ctx == 65_536);
+        assert!(m.is_llama_server() && !m.abliterated && m.compact_at == compact_at(MIRO_CTX) && m.ctx == MIRO_CTX);
         assert_eq!(c.find("qwen"), Ok(Model::default()));
         assert_eq!(c.find("ab"), Ok(Model::abliterated_qwen()));
         assert!(Model::abliterated_qwen().abliterated && !Model::default().abliterated && Model::default().compact_at == 0);

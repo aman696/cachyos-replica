@@ -11,13 +11,13 @@ In a chat, `/model` lists the models and `/model NAME` switches. The start of a 
 |---|---|---|
 | `qwen` | Qwen4-35B-A3B, the default | everywhere except `kestrel dark` |
 | `abliterated` | the same model without refusals; easier to fool by web pages ([test](../HANDOFF.md#injection-test-in-kestrel)) | everywhere |
-| `mirothinker` | MiroThinker v1.5 30B, trained for searching, through `llama-server`; 65,536 tokens of context | laptop mode only |
+| `mirothinker` | MiroThinker v1.5 30B, trained for searching, through `llama-server`; 49,152 tokens of context (more does not fit on an 8 GB GPU); writes about 14 tokens/s, qwen about 89 | laptop mode only |
 
 Other Strata run configs in `strata-linux/install/strata-*.json` are found by themselves if all their files exist.
 
 ## Good to know
 
-- Only one model fits on the GPU, so a switch stops one and loads the other.
+- Only one model fits on the GPU, so a switch stops one and loads the other: about 40 s between the Qwen models.
 - You can go on typing during a switch, and send when the model is ready. Esc cancels and goes back to the old model; Esc again leaves no model running.
 - If the new model does not start, the old one is started again. If that fails too, the header says so and `/model NAME` tries again.
 - The mode sets the limits, not the model. `--model` never changes the mode. While the dark web is on, only abliterated models can be switched to.
