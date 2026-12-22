@@ -24,7 +24,7 @@ Paths like `m5/` and `m6/` below are from before the restructuring of 2026-12-22
 | Audit | Four audit rounds of both repos + A-to-Z follow-up (2026-12-20): security/parity/perf fixes, lint + CI extended | Done: host 16 suites (incl. `kestrel-tui`, `jsfetch`, `repair`), KVM 11/11 |
 | Unified Harness | `kestrel` Rust TUI (streaming, stages, thinking) + router + `/proc` gate + `TaskLedger` + `m5/repair.py` Best-of-N + `MiniCheck-FT5` CPU verifier | Done (`tui/`, `search/verifier.py`); `TaskLedger` and `m5/repair.py` were removed again on 2026-12-22 |
 | kestrel 1: open results | `open_result`, `/open`, local server for web projects, all stopped on exit | Done 2026-12-22 (`tui/src/opener.rs`; live: snake game) |
-| kestrel 2: lasting memory | Notes and saved chats, `remember`/`recall`/`forget`, `/memory`; VM modes save nothing | Done 2026-12-22 (`tui/src/memory.rs`; live: preference and code word found in a new session) |
+| kestrel 2: lasting memory | Notes and saved chats, `remember`/`recall`/`forget`, `/memory`; VM modes save nothing | Done 2026-12-22 (`tui/src/memory/`; live: preference and code word found in a new session) |
 | kestrel 3: compacting | Automatic at 90,000 tokens, `/compact` | Done 2026-12-22 (`tui/src/compact.rs`; live: detail from the first message used after compacting) |
 | Restructuring | `m5/` → `vm/`, relay → `vm/relay/`; old milestones, image builders and the frozen 1.0.0 moved to the archive tag | Done 2026-12-22 on `refactor/lean-kestrel`, not merged yet |
 | kestrel 4: daily use | `deep`, `dark`, `abl`, `watch`; `--low-ram`; `/dossier`; loop guard; memory limit for `bash`; search filters; Lightpanda for JavaScript pages | Done 2026-12-22 on `refactor/lean-kestrel`, not merged yet |

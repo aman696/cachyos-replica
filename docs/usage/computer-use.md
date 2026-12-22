@@ -7,11 +7,19 @@ With `--computer-use`, Qwen gets extra tools from local programs that speak MCP 
 
 Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
 
-**State:** `computer-use-linux` is not installed and this repo does not install it. kestrel was tested only against a fake server, never with the real program.
+**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text and read it back. Not tested: typing and keys, clicking by position, and other desktops.
 
 ## Install computer-use-linux
 
 You install it by hand; the steps are in the README of [agent-sh/computer-use-linux](https://github.com/agent-sh/computer-use-linux). Check there which desktop and permissions it needs, and that you have the right project: it will be able to click and type as you.
+
+On Hyprland (version 0.7.73) it needs:
+
+- `computer-use-linux setup` once. It turns on the desktop's accessibility setting, through which windows are read. Apps that were open before may need a restart. Undo: `gsettings set org.gnome.desktop.interface toolkit-accessibility false`.
+- the package `wtype` for `type_text` and `press_key`. Setting a text field directly (`set_value`) works without it.
+- access to `/dev/uinput` for clicks by position. That lets every program of the user send input, so it is not recommended; named buttons and fields do not need it.
+
+`computer-use-linux doctor` shows what is missing. Its files have checksums but no signature. While Qwen acts, a small indicator program shows it on the screen; it ends by itself after ten idle minutes.
 
 kestrel looks for `computer-use-linux` on `PATH` (absolute folders only) and starts it as `computer-use-linux mcp`. If it is missing, kestrel says so and goes on without it.
 
@@ -28,7 +36,7 @@ Other tools of the program are not offered. Qwen gets text only: screenshots are
 Once text from the web may be in the chat, every changing action needs your yes, because a web page could be behind it. This holds until you start a new chat. It begins when:
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
-- a window's text shows an `http://` or `https://` link;
+- a window's text shows a link, a web or mail address, or the name of a browser, mail or chat program. The list of open windows counts too, so with a browser open Qwen asks from the start;
 - a server from `mcp.toml` returned anything;
 - `recall` returned an older chat with a link;
 - the chat was resumed with `/resume`.
@@ -37,8 +45,8 @@ The question shows the tool and its arguments; what is cut is marked. `y` allows
 
 **What this does not cover:**
 
-- `bash`, `write` and `edit` never ask. Laptop mode has full access by decision.
-- Text from strangers without a link, such as a chat message in a window, does not start the questions.
+- `write` and `edit` never ask, and `bash` asks only before it runs a download. Laptop mode has full access by decision.
+- Text from strangers in a window that shows none of these signs does not start the questions.
 - Web text that Qwen reads from a file (for example a saved dossier or digest) does not start them either.
 
 So close windows with private or untrusted content first, and watch what Qwen does.

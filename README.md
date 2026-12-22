@@ -67,7 +67,8 @@ Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`,
 
 ## Safety
 
-- **Laptop mode has full access and no sandbox.** This is the owner's decision. Qwen runs commands and edits files as you, without asking. A web page that fools the model can do what you can do.
+- **Laptop mode has full access and no sandbox.** This is the owner's decision. Qwen runs commands and edits files as you, without asking. A web page that fools the model can do what you can do. One exception: once a chat has read web text, kestrel asks before it runs something it downloads.
+- **For web questions prefer the normal model.** The abliterated one is easier to fool ([test results](docs/HANDOFF.md#injection-test-in-kestrel)).
 - `bash` commands have a memory limit (4 GiB) and a time limit (120 s). They protect against runaway commands, not against attacks.
 - **The dark web runs only in the VM.** There Qwen has no laptop tools, files or memory. A host check (`search/gate.py`) inspects every result.
 - With `--computer-use`, Qwen must ask before each action once web text is in the chat.
