@@ -7,7 +7,7 @@ With `--computer-use`, Qwen gets extra tools from local programs that speak MCP 
 
 Both run **only** with `--computer-use`, and only in laptop mode: `kestrel --computer-use`, also with `deep` or `abl`. Without the option nothing in `mcp.toml` is started. `kestrel dark`, `--net tor`, `--auto` and `/mode auto|direct|dark` are refused together with it.
 
-**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. Not tested: clicking, and other desktops.
+**State:** this repo does not install `computer-use-linux`. Tested on 2026-12-22 with version 0.7.73 on Hyprland: Qwen found a text editor window, asked, replaced its text, activated the window, pressed keys, typed (with `wtype`) and read it back. It also clicked a calculation in the calculator, typed the result into an editor and opened a page in a new browser tab, in one go (68 s, 10 questions). Not tested: other desktops.
 
 ## Install computer-use-linux
 
@@ -28,6 +28,18 @@ kestrel looks for `computer-use-linux` on `PATH` (absolute folders only) and sta
 | Looking (never asks) | Changing something |
 |---|---|
 | `list_windows`, `focused_window`, `get_app_state` | `activate_window`, `click`, `set_value`, `perform_action`, `type_text`, `press_key` |
+
+### Buttons by name
+
+The program numbers all elements of a window, and the numbers change whenever the window does. Qwen never sees them:
+
+1. `get_app_state` gives Qwen a short list with one element per line: `button "3"`, `text box #2 (focused): "12"`. With `find` it shows only matching lines, for large windows.
+2. Qwen names what it wants: `click` with `target: "3"`.
+3. kestrel reads the window again, finds that name and clicks with the number it has now. If the window is read again in between, the program refuses the click.
+4. If no element has the name, or several have it, nothing is clicked. Qwen gets the names there are, or picks one of the equal ones with `nth`.
+5. The result says what was clicked and what changed in the window, so that Qwen can notice a mistake.
+
+Your question shows the same name and the window's title. Clicks by position, right clicks and double clicks are not offered. Qwen can still choose the wrong name, so check important results yourself.
 
 Other tools of the program are not offered. Qwen gets text only: screenshots are always switched off and pictures in results are left out. An app that offers no text to screen readers (AT-SPI) cannot be used well.
 

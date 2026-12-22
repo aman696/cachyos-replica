@@ -18,10 +18,17 @@ def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 def tool(n, **p): return {"name": n, "description": "does \x1b]0;x\x07" + n, "inputSchema": {"type": "object", "properties": p}}
 S = {"type": "string"}
 names = ["echo", "fail", "slow", "big", "long", "quit", "image", "log", "child", "bad.name", "refuse"]
-if MODE == "preset": names = ["list_windows", "click", "screenshot", "run_shell", "bash"]
+if MODE == "preset": names = ["list_windows", "click", "screenshot", "run_shell", "bash", "type_text"]
 pages = [[tool(n, text=S) for n in names[:4]], [tool(n, text=S) for n in names[4:]]]
 if MODE == "preset": pages[1].append(tool("get_app_state", include_screenshot={"type": "boolean"}, screenshot_file_path=S, title=S))
 seen = []
+# a window with buttons whose numbers move after every click
+typed = ""; snap = 0
+def state():
+    global snap; snap += 1; base = 10 * len(typed)
+    tree = [{"index": 0, "role": "window", "name": "Calc"}, {"index": 1, "role": "text box", "states": ["editable"], "text": {"content": typed}}]
+    tree += [{"index": base + 2 + j, "role": "button", "name": b, "actions": ["click"], "states": ["sensitive"]} for j, b in enumerate(["1", "2", "3", "4", "dead"])]
+    return json.dumps({"accessibility_tree": tree, "snapshot_id": "s%d" % snap, "window_context": {"app_id": "org.calc", "title": "Calc"}})
 sys.stderr.write("noise " * 50000)
 print("this is not JSON", flush=True)
 for line in sys.stdin:
@@ -35,7 +42,13 @@ for line in sys.stdin:
         else: out({"jsonrpc": "2.0", "id": i, "result": {"tools": pages[0], "nextCursor": "two"}})
     elif k == "tools/call":
         n = p["name"]; a = p["arguments"]
-        if n == "echo":
+        if MODE == "preset" and n == "get_app_state": res(state())
+        elif MODE == "preset" and n == "type_text": typed += a["text"]; res(json.dumps({"ok": True}))
+        elif MODE == "preset" and n == "click":
+            j = a["element_index"] - 10 * len(typed) - 2
+            if a["snapshot_id"] != "s%d" % snap or j == 4: res(json.dumps({"ok": False, "message": "Input was not sent"}))
+            else: typed += "1234"[j]; res(json.dumps({"ok": True}))
+        elif n == "echo":
             out({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
             out({"jsonrpc": "2.0", "id": i + 1000, "result": {"content": [{"type": "text", "text": "not yours"}]}})
             out({"jsonrpc": "2.0", "id": "s1", "method": "ping"})

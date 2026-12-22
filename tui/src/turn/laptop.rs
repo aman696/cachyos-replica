@@ -46,7 +46,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 let downloads = lock(&WEB_SEEN).downloads.clone();
                 let risky = (from_web || chat_web) && crate::agent::runs_download(&cmd, &downloads);
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
-                if risky && !confirmed(tx, describe_action(RUNS_DOWNLOAD, c), cancel) {
+                if risky && !confirmed(tx, describe_action(RUNS_DOWNLOAD, c, None), cancel) {
                     (format!("$ {}: declined ✗", sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
@@ -54,11 +54,12 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 }
             }
             (_, Some(m)) if m.is_tool(&c.name) => {
-                if (from_web || chat_web) && mcp::is_mutating(&c.name) && !confirmed(tx, describe_action(ACTS, c), cancel) {
+                if (from_web || chat_web) && mcp::is_mutating(&c.name) && !confirmed(tx, describe_action(ACTS, c, m.window_of(&c.arguments)), cancel) {
                     (format!("⚙ {}: declined ✗", sanitize::clean(&c.name)), DECLINED.into())
                 } else {
                     let out = m.run(c, cancel);
-                    from_web |= may_be_web(&c.name, &out.1);
+                    // also what the short result leaves out
+                    from_web |= may_be_web(&c.name, &out.1) || may_be_web(&c.name, m.screen_text());
                     out
                 }
             }

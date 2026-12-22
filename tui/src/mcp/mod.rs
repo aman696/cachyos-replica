@@ -3,8 +3,10 @@
 //! in. No network transports. What a server sends is untrusted: sizes are capped and all text is cleaned.
 
 mod config;
+mod desktop;
 #[cfg(test)]
 mod fake_server;
+mod screen;
 mod server;
 mod tools;
 
@@ -24,9 +26,8 @@ const PRESET: &str = "computer-use-linux";
 const PRESET_ARGS: [&str; 1] = ["mcp"];
 const PRESET_READS: [&str; 3] = ["list_windows", "focused_window", "get_app_state"];
 const PRESET_ACTS: [&str; 6] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key"];
-/// Screenshot options of get_app_state (same README): not offered to the model, and always off.
+/// Screenshots are not offered to the model, and always off.
 const SHOT_ON: &str = "include_screenshot";
-const SHOT_FILE: &str = "screenshot_file_path";
 
 /// May this tool change something? Only the preset's three reading tools may not; configured servers cannot take their
 /// names (see `add_tools`).
@@ -54,6 +55,7 @@ pub struct Mcp {
     servers: Vec<Server>,
     tools: Vec<Tool>,
     limits: Limits,
+    desk: desktop::Desk,
 }
 
 impl Mcp {
@@ -84,7 +86,7 @@ impl Mcp {
     }
 
     fn with_specs(specs: Vec<Spec>, limits: Limits, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
-        let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits };
+        let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits, desk: Default::default() };
         let mut problems = Vec::new();
         // all at once: a slow server does not hold up the others
         let started: Vec<_> = std::thread::scope(|sc| {
@@ -125,26 +127,33 @@ impl Mcp {
 
     fn call(&mut self, call: &ToolCall, cancel: &AtomicBool) -> Result<String, String> {
         let tool = self.tools.iter().find(|t| t.name == call.name).ok_or("unknown tool")?;
-        let server = &mut self.servers[tool.server];
+        let (server, remote) = (tool.server, tool.remote.clone());
+        self.desk.raw.clear();
         let given = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
-        let Ok(Val::Obj(mut args)) = json::parse(given) else {
+        let Ok(Val::Obj(args)) = json::parse(given) else {
             return Err("the arguments must be one JSON object".into());
         };
-        if server.preset && tool.remote == "get_app_state" {
-            args.remove(SHOT_FILE);
-            args.insert(SHOT_ON.into(), Val::Bool(false));
+        if self.servers[server].preset {
+            return self.desktop_call(server, &remote, &args, cancel);
         }
-        let params = obj([("name", text(&tool.remote)), ("arguments", Val::Obj(args))]);
-        let res = server.request("tools/call", params, Instant::now() + self.limits.call, cancel).map_err(|e| match e {
+        let res = self.request(server, &remote, Val::Obj(args), cancel)?;
+        let out = result_text(&res);
+        if res.get("isError").and_then(Val::as_bool) == Some(true) { Err(out) } else { Ok(out) }
+    }
+
+    /// One call to a server, with its own name for the tool.
+    fn request(&mut self, server: usize, remote: &str, args: Val, cancel: &AtomicBool) -> Result<Val, String> {
+        let server = &mut self.servers[server];
+        let acts = !server.preset || is_mutating(remote);
+        let params = obj([("name", text(remote)), ("arguments", args)]);
+        server.request("tools/call", params, Instant::now() + self.limits.call, cancel).map_err(|e| match e {
             // the server may have done it all the same
-            Fail::Stopped if is_mutating(&tool.name) => "stopped by user; the action may still have happened".to_string(),
-            Fail::Timeout if is_mutating(&tool.name) => format!("no answer within {} s; the action may still have happened", self.limits.call.as_secs()),
+            Fail::Stopped if acts => "stopped by user; the action may still have happened".to_string(),
+            Fail::Timeout if acts => format!("no answer within {} s; the action may still have happened", self.limits.call.as_secs()),
             Fail::Stopped => "stopped by user".into(),
             Fail::Timeout => format!("no answer within {} s", self.limits.call.as_secs()),
             Fail::Other(e) => e,
-        })?;
-        let out = result_text(&res);
-        if res.get("isError").and_then(Val::as_bool) == Some(true) { Err(out) } else { Ok(out) }
+        })
     }
 }
 
@@ -210,14 +219,14 @@ mod tests {
     fn preset_offers_only_its_tools() {
         let s = Spec { command: "python3".into(), args: spec("preset").args, ..preset(String::new()) };
         let (mut m, p) = start(vec![s], Duration::from_secs(20));
-        assert_eq!(names(&m), ["list_windows", "click", "get_app_state"]);
+        assert_eq!(names(&m), ["list_windows", "click", "type_text", "get_app_state"]);
         assert!(p.len() == 1 && p[0].contains("no tool focused_window"), "{:?}", p);
-        assert!(!m.tool_defs()[2].to_json().contains("screenshot"));
+        assert!(!m.tool_defs()[3].to_json().contains("screenshot"));
         for t in ["screenshot", "run_shell", "bash"] {
             assert!(!m.is_tool(t) && call(&mut m, t, "{}").1.contains("unknown tool"));
         }
-        let out = call(&mut m, "get_app_state", r#"{"include_screenshot":true,"screenshot_file_path":"/tmp/x","title":"a"}"#).1;
-        assert_eq!(out, r#"get_app_state {"include_screenshot": false, "title": "a"}"#);
+        let out = call(&mut m, "get_app_state", r#"{"window_id":7,"include_screenshot":true}"#).1;
+        assert!(out.contains("no parameter include_screenshot"), "{}", out);
     }
 
     #[test]

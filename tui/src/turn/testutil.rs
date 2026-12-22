@@ -133,7 +133,9 @@ for line in sys.stdin:
     elif k == "tools/list": r = {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in (["get_app_state", "click", "type_text"] if GUI else ["add"])]}
     else:
         n = p["name"]; log(n)
-        r = {"content": [{"type": "text", "text": open(D + "/screen").read() if n == "get_app_state" else n + " done"}]}
+        tree = [{"index": 1, "role": "label", "name": open(D + "/screen").read()}, {"index": 2, "role": "button", "name": "Go", "actions": ["click"]}] if GUI else []
+        state = json.dumps({"snapshot_id": "s", "window_context": {"app_id": "org.files", "title": "App"}, "accessibility_tree": tree})
+        r = {"content": [{"type": "text", "text": state if n == "get_app_state" else n + " done"}]}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 log("end " + sys.argv[1])
 "##;

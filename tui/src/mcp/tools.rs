@@ -1,7 +1,7 @@
 //! The servers' tools as the model sees them: names, descriptions, parameters and results, all cleaned and capped.
 
 use super::config::Spec;
-use super::{Mcp, Tool, PRESET_ACTS, PRESET_READS, SHOT_FILE, SHOT_ON};
+use super::{desktop, Mcp, Tool, PRESET_ACTS, PRESET_READS};
 use crate::json::Val;
 use crate::sanitize;
 use std::collections::BTreeMap;
@@ -36,11 +36,15 @@ impl Mcp {
                 skip(&format!("the name {} is already used", name));
                 continue;
             }
-            let Some(params) = parameters(t.get("inputSchema"), spec.preset) else {
+            // the built-in server's own descriptions are long and offer elements by number
+            let (desc, params) = match desktop::definition(remote).filter(|_| spec.preset) {
+                Some((d, p)) => (d.to_string(), Some(p)),
+                None => (clip(t.get_str("description").unwrap_or(""), DESC_CAP), parameters(t.get("inputSchema"))),
+            };
+            let Some(params) = params else {
                 skip("the description of its parameters is too large");
                 continue;
             };
-            let desc = clip(t.get_str("description").unwrap_or(""), DESC_CAP);
             let func = obj([("name", text(&name)), ("description", text(&desc)), ("parameters", params)]);
             let def = obj([("type", text("function")), ("function", func)]);
             let len = def.to_json().len();
@@ -116,7 +120,7 @@ fn offered_name(server: &str, tool: &str) -> String {
 }
 
 /// A tool's parameters for the model; None if they are too large even without descriptions.
-fn parameters(schema: Option<&Val>, preset: bool) -> Option<Val> {
+fn parameters(schema: Option<&Val>) -> Option<Val> {
     let mut v = schema.map_or(Val::Null, |s| tidy(s, true));
     let Val::Obj(m) = &mut v else {
         return Some(obj([("type", text("object")), ("properties", Val::Obj(BTreeMap::new()))]));
@@ -125,14 +129,6 @@ fn parameters(schema: Option<&Val>, preset: bool) -> Option<Val> {
     m.insert("type".into(), text("object"));
     if !matches!(m.get("properties"), Some(Val::Obj(_))) {
         m.insert("properties".into(), Val::Obj(BTreeMap::new()));
-    }
-    if preset {
-        if let Some(Val::Obj(p)) = m.get_mut("properties") {
-            p.retain(|k, _| k != SHOT_ON && k != SHOT_FILE);
-        }
-        if let Some(Val::Arr(r)) = m.get_mut("required") {
-            r.retain(|k| !matches!(k.as_str(), Some(SHOT_ON | SHOT_FILE)));
-        }
     }
     if v.to_json().len() > SCHEMA_CAP {
         v = tidy(&v, false);
@@ -165,7 +161,7 @@ mod tests {
 
     /// Offer tools without a running program behind them.
     fn add(name: &str, list: Vec<Val>) -> (Mcp, Vec<String>) {
-        let mut m = Mcp { servers: Vec::new(), tools: Vec::new(), limits: LIMITS };
+        let mut m = Mcp { servers: Vec::new(), tools: Vec::new(), limits: LIMITS, desk: Default::default() };
         m.servers.push(Server::idle());
         let p = m.add_tools(&Spec { name: name.into(), ..Spec::default() }, &list, &mut 0);
         (m, p)

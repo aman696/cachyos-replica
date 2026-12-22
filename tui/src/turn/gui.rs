@@ -129,16 +129,16 @@ mod tests {
 
         script(&d.join("bin/computer-use-linux"), FAKE_GUI);
         fs::write(d.join("screen"), "Button 4").unwrap();
-        let (c, reqs) = cfg(vec![tool("get_app_state", "{}", 0), tool("click", "", 0), done("a", 0), done("b", 0), done(SUMMARY, 0)]);
+        let (c, reqs) = cfg(vec![tool("get_app_state", r#"{"window_id":7}"#, 0), tool("click", r#"{"window_id":7,"target":"Go"}"#, 0), done("a", 0), done("b", 0), done(SUMMARY, 0)]);
         let (evs, asked) = talk(&c, "one", &[], None);
         assert_eq!(started(&evs), 1);
         assert!(asked.is_empty(), "no web text: no question");
-        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a == "⚙ click")), "{:?}", evs);
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("⚙ click"))), "{:?}", evs);
         let (evs, _) = talk(&c, "two", &past(&["one"]), None);
         assert_eq!(started(&evs), 0);
         let (tx, _rx) = mpsc::channel();
         compact_now(&c, &past(&["one", "two", "three", "four"]), &AtomicBool::new(false), &tx);
-        assert_eq!(log(), "start mcp\nget_app_state\nclick\n");
+        assert_eq!(log(), "start mcp\nget_app_state\nget_app_state\nclick\nget_app_state\n", "looked up right before, checked right after");
         // the engine only keeps what it has read if the start of the prompt stays the same
         let defs: Vec<String> = reqs.lock().unwrap().iter().map(|r| json::parse(r).unwrap().get("tools").unwrap().to_json()).collect();
         assert!(defs.len() == 5 && defs.iter().all(|x| *x == defs[0]) && defs[0].contains("get_app_state"));

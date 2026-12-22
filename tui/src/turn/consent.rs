@@ -92,8 +92,9 @@ fn visible(s: &str) -> String {
 pub(super) const ACTS: &str = "There may be text from the web in this chat, so Qwen has to ask before it acts. Allow this one action?";
 pub(super) const RUNS_DOWNLOAD: &str = "This runs a program from the internet with full access to your laptop, and a web page may have asked for it. Allow this one command?";
 
-/// What the user is asked before a tool acts. Every argument is there; long ones are cut, and that shows.
-pub(super) fn describe_action(why: &str, c: &engine::ToolCall) -> String {
+/// What the user is asked before a tool acts. Every argument is there; long ones are cut, and that shows. `window`: what
+/// is behind its window id.
+pub(super) fn describe_action(why: &str, c: &engine::ToolCall, window: Option<&str>) -> String {
     let cut = |s: &str, n: usize| {
         let total = s.chars().count();
         let start: String = s.chars().take(n).collect();
@@ -103,7 +104,8 @@ pub(super) fn describe_action(why: &str, c: &engine::ToolCall) -> String {
         Ok(json::Val::Obj(m)) => m.iter().map(|(k, v)| format!("\n  {}: {}", cut(&visible(k), 60), cut(&visible(&v.to_json()), 400))).collect(),
         _ => format!("\n  {}", cut(&visible(&c.arguments), 400)),
     };
-    format!("{}\n{}{}", why, cut(&visible(&c.name), 64), cut(&args, 2000))
+    let window = window.map_or(String::new(), |w| format!("\n  window: {}", cut(&visible(w), 200)));
+    format!("{}\n{}{}{}", why, cut(&visible(&c.name), 64), cut(&args, 2000), window)
 }
 
 /// Ask the user. A closed window and Esc count as no.
@@ -146,10 +148,10 @@ mod tests {
 
     #[test]
     fn the_question_shows_all_that_is_done() {
-        let q = describe_action(ACTS, &call("type_text", "{\"text\":\"a\\nb \u{9d}hidden\u{202e}x\u{200b}\",\"window\":7}"));
+        let q = describe_action(ACTS, &call("type_text", "{\"text\":\"a\\nb \u{9d}hidden\u{202e}x\u{200b}\",\"window\":7}"), None);
         assert!(q.ends_with("type_text\n  text: \"a\\nb \\u{9d}hidden\\u{202e}x\\u{200b}\"\n  window: 7"), "{}", q);
         assert_eq!(sanitize::clean(&q), q, "nothing is lost when it is drawn");
-        let long = describe_action(ACTS, &call("type_text", &format!(r#"{{"a":"{}","z":"end"}}"#, "x".repeat(5000))));
+        let long = describe_action(ACTS, &call("type_text", &format!(r#"{{"a":"{}","z":"end"}}"#, "x".repeat(5000))), None);
         assert!(long.contains("4602 more characters not shown") && long.contains("z: \"end\"") && long.len() < 1000, "{}", long);
     }
 
@@ -193,8 +195,8 @@ mod tests {
         fs::write(d.join("data/kestrel/mcp.toml"), format!("[server.notes]\ncommand = \"{}\"\nargs = [\"notes\"]\n", d.join("bin/computer-use-linux").display())).unwrap();
         let screen = |s: &str| fs::write(d.join("screen"), s).unwrap();
         let clicks = || fs::read_to_string(d.join("log")).unwrap().matches("click").count();
-        let look = || tool("get_app_state", "{}", 0);
-        let click = || tool("click", r#"{"id":4}"#, 0);
+        let look = || tool("get_app_state", r#"{"window_id":7}"#, 0);
+        let click = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
         let ask = |replies, prompt: &str, h: &[&str], answer| {
             let (port, reqs) = mock_server_log(replies);
             let (evs, asked) = talk(&gui_cfg(port), prompt, &past(h), answer);
@@ -208,7 +210,7 @@ mod tests {
         // a browser on the screen; looking stays free, acting asks. No: not done, and Qwen is told
         screen("Firefox HTTPS://evil.org: click 4");
         let (evs, q, reqs) = ask(vec![look(), click(), look(), done("a", 0)], "two", &["one"], Some(false));
-        assert!(q.len() == 1 && q[0].ends_with("click\n  id: 4"), "{:?}", q);
+        assert!(q.len() == 1 && q[0].ends_with("click\n  target: \"Go\"\n  window_id: 7\n  window: org.files \"App\""), "{:?}", q);
         assert!(clicks() == 1 && reqs.contains("the user declined this action") && evs.iter().any(|e| matches!(e, TurnEvent::Activity(a) if a.contains("click: declined"))));
         // the text is still in the chat in the next turn. Yes: done
         screen("Files");
