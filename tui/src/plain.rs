@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn plain_turn_stops_on_signal_flag() {
         static STOP: AtomicBool = AtomicBool::new(false);
-        let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 47.31\"}"}}]}}]}"#;
+        let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 47.PID\"}"}}]}}]}"#.replace("PID", &std::process::id().to_string()); // no other test run may have the same
         let port = engine::testutil::mock_server(vec![vec![(format!("{}\n\n", call), 0), ("data: [DONE]\n\n".into(), 0)]]);
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         thread::spawn(|| {
@@ -373,7 +373,7 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(plain_turn(&cfg, "go", &mut Vec::new(), &STOP).unwrap_err(), "stopped");
         assert!(t.elapsed() < std::time::Duration::from_secs(8));
-        let left = std::process::Command::new("pgrep").args(["-f", "^sleep 47.31$"]).output().unwrap();
+        let left = std::process::Command::new("pgrep").args(["-f", &format!("^sleep 47.{}$", std::process::id())]).output().unwrap();
         assert!(left.stdout.is_empty(), "the command is still running");
         assert!(read_line_or_stop(&STOP).is_none());
     }

@@ -231,7 +231,7 @@ pub(super) fn run_chat(
         None if cfg.think == Think::Auto && think != Think::Low => tx.send(TurnEvent::Log(format!("thinking: {}", think.name()))),
         None => Ok(()),
     };
-    let limit = compact_limit(cfg, think);
+    let limit = compact_limit(cfg);
     let used = std::cell::Cell::new(0);
     let mut forward = |ev: StreamEvent| {
         if let StreamEvent::Done { prompt_tokens: p, completion_tokens: c, .. } = &ev {
@@ -401,10 +401,10 @@ mod tests {
             let on = b.get("chat_template_kwargs").and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool());
             assert_eq!(on, Some(name != "off"));
             assert!(n("max_tokens") - budget >= 16_000, "room for a file of about 50 KB");
-            assert!(compact_limit(&cfg, think) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
+            assert!(compact_limit(&cfg) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
             assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
         }
-        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }, Think::High), 60);
+        assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }), 60);
         let mut acc = engine::ToolAcc::default();
         acc.push(0, None, Some("write".into()), "x".repeat(200_000));
         acc.push(0, None, None, "END".into());

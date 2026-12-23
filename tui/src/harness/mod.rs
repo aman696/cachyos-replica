@@ -34,7 +34,10 @@ pub fn recent(history: &[Turn], user: usize, assistant: usize) -> Vec<(String, S
         .iter()
         .enumerate()
         .filter(|(i, h)| *i >= start || (*i == 0 && is_summary(h)))
-        .map(|(_, h)| (h.user.chars().take(user).collect(), h.assistant.chars().take(if is_summary(h) { 12_000 } else { assistant }).collect()))
+        .map(|(_, h)| {
+            let (u, a) = crate::compact::said(h);
+            (u.chars().take(if is_summary(h) { 12_000 } else { user }).collect(), a.chars().take(assistant).collect())
+        })
         .collect()
 }
 

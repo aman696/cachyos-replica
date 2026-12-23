@@ -60,7 +60,9 @@ fn ip_public(ip: &IpAddr) -> bool {
         }
         IpAddr::V6(v) => {
             let s = v.segments();
-            !(v.is_loopback() || v.is_unspecified() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || v.to_ipv4_mapped().is_some())
+            // Only 2000::/3 is given out for the internet. Outside are ::1, fc00::/7, fe80::/10, ff00::/8 (multicast),
+            // ::ffff:0:0/96 and 64:ff9b::/96 (NAT64). Inside, not: Teredo, 6to4 (both can hold a local IPv4 address), documentation.
+            (s[0] & 0xe000) == 0x2000 && !(s[..2] == [0x2001, 0] || s[0] == 0x2002 || s[..2] == [0x2001, 0xdb8] || (s[0] == 0x3fff && s[1] < 0x1000))
         }
     }
 }
@@ -178,6 +180,19 @@ mod tests {
             "http://127.1:8890/", "http://0x7f.0.0.1/", "http://0177.0.0.1/", "http://1.2.3.0x4/", "https://{example.com,127.0.0.1}/",
         ] {
             assert!(url_allowed(bad).is_err(), "{} should be refused", bad);
+        }
+    }
+
+    #[test]
+    fn ipv6_only_from_the_internet() {
+        for ok in ["2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001::1", "2001:db9::1", "2003::1"] {
+            assert!(url_allowed(&format!("http://[{}]/", ok)).is_ok(), "{}", ok);
+        }
+        for bad in [
+            "ff02::1", "ff0e::1", "2001:db8::1", "3fff::1", "2002:7f00:1::", "2002:c0a8:101::1", "2001::1", "2001:0:7f00:1::", "64:ff9b::7f00:1", "64:ff9b::10.0.0.1",
+            "64:ff9b:1::1", "::", "::1", "::127.0.0.1", "::ffff:10.0.0.1", "fd00::1", "fe80::1", "fec0::1", "100::1", "4000::1",
+        ] {
+            assert!(url_allowed(&format!("http://[{}]/", bad)).is_err(), "{} should be refused", bad);
         }
     }
 

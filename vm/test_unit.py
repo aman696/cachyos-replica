@@ -141,6 +141,18 @@ for label, st in [
 big = io.BytesIO(f'XFER v1 session=abcd id=5 kind=ws\nFILE big {exports.EXPORT_MAX_FILE + 1} {"0" * 64}\n'.encode())
 r = parse(big); check('export stream refused: declared size over cap', r and r.get('error') and 'cap' in r['error'], r)
 
+for n, ok in [(exports.EXPORT_MAX_FILES, True), (exports.EXPORT_MAX_FILES + 1, False)]:
+    r = parse(stream('abcd', 5, [(f'd/{i}', b'') for i in range(n)]))
+    check(f'export stream with {n} empty files: {"kept" if ok else "refused"}', r and (not r.get('error') and len(r['files']) == n if ok else 'more than 2048 files' in r['error']), str(r)[:200])
+for n, ok in [(exports.EXPORT_MAX_REFUSED, True), (exports.EXPORT_MAX_REFUSED + 1, False)]:
+    r = parse(stream('abcd', 5, [], [('x', 'symlink')] * n))
+    check(f'export stream with {n} refusals: {"kept" if ok else "refused"}', r and (not r.get('error') and len(r['refused']) == n if ok else 'more than 512 refused' in r['error']), str(r)[:200])
+many = tmp / 'many'; many.mkdir()
+for i in range(2600): (many / f'f{i:04}').touch()
+sp.run([sys.executable, '-I', '-B', str(here / 'xfer.py'), str(tmp / 'port'), 'abcd', '5', 'ws', str(many), '*'], check=True)
+r = parse(io.BytesIO((tmp / 'port').read_bytes()))
+check('a folder over the caps still gives an export the host accepts', r and not r.get('error') and len(r['files']) == 2000 and len(r['refused']) == 501 and r['refused'][-1] == ('(100 more)', 'not listed'), str(r)[-200:])
+
 # writing exports to the user's folder
 sdir = tmp / 'xsrc'; (sdir / 'd').mkdir(parents=True); (sdir / 'd' / 'f.txt').write_text('new'); (sdir / 'g.txt').write_text('g')
 out = tmp / 'out'; out.mkdir(); os.symlink('/tmp', out / 'd'); (out / 'g.txt').write_text('old')

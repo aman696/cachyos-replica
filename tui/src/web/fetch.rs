@@ -24,14 +24,22 @@ fn socks_up(socks: &str) -> bool {
     socks.parse().ok().map(|a| TcpStream::connect_timeout(&a, Duration::from_millis(800)).is_ok()).unwrap_or(false)
 }
 
-/// Run curl once (no redirect following). Returns (body, content_type, redirect_url, http_code).
-fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, String, String, u32), String> {
-    const META: &str = "\n\u{1}KESTREL\u{1}";
-    let mut child = Command::new("curl")
-        .args(["-sS", "--globoff", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &pdf::WEB_CAP.to_string(), "--compressed"])
+const META: &str = "\n\u{1}KESTREL\u{1}";
+
+/// The proxy resolves the name, so this computer never connects to an address that a DNS answer names. That only holds
+/// if curl always uses the proxy: not with settings from ~/.curlrc (-q), and not around it because of NO_PROXY.
+fn curl_command(url: &str, socks: &str) -> Command {
+    let mut c = Command::new("curl");
+    c.args(["-q", "--noproxy", "", "-sS", "--globoff", "--proto", "=http,https", "--max-time", "20", "--max-filesize", &pdf::WEB_CAP.to_string(), "--compressed"])
         .args(["--socks5-hostname", socks, "-A", UA])
         .args(["-H", "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,application/pdf;q=0.7", "-H", "Accept-Language: en-US,en;q=0.7"])
-        .args(["-w", &format!("{}%{{content_type}}\t%{{redirect_url}}\t%{{http_code}}", META), "--", url])
+        .args(["-w", &format!("{}%{{content_type}}\t%{{redirect_url}}\t%{{http_code}}", META), "--", url]);
+    c
+}
+
+/// Run curl once (no redirect following). Returns (body, content_type, redirect_url, http_code).
+fn curl_once(url: &str, socks: &str, cancel: &AtomicBool) -> Result<(Vec<u8>, String, String, u32), String> {
+    let mut child = curl_command(url, socks)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -92,25 +100,37 @@ fn part(p: &super::pages::Page, offset: usize) -> Result<String, String> {
     Ok(format!("{} {}\n--- page text (untrusted) ---\n{}\n--- end ---\n{}", p.id, p.url, shown, next))
 }
 
+/// A page that is open already.
+fn again(p: &super::pages::Page, offset: Option<usize>) -> Result<String, String> {
+    match offset {
+        Some(o) => part(p, o),
+        None => Ok(format!("Already open as {}. Use find to search it, or open it with offset to read on.", p.id)),
+    }
+}
+
 impl Web {
     /// Open a page. `offset`: show a later part of it. `js` is set when lightpanda was run for it.
     pub(super) fn open(&mut self, url: &str, offset: Option<usize>, cancel: &AtomicBool, js: &mut bool) -> Result<String, String> {
         url_allowed(url)?;
-        if let Some(p) = self.pages.pages.iter().find(|p| p.url == url) {
-            return match offset {
-                Some(o) => part(p, o),
-                None => Ok(format!("Already open as {}. Use find to search it, or open it with offset to read on.", p.id)),
-            };
+        if let Some(p) = self.pages.at(url) {
+            return again(p, offset);
         }
         if !socks_up(&self.socks) {
             return Err(format!("WARP is not running (no proxy on {}); kestrel does not fetch pages without it", self.socks));
         }
         let mut cur = url.to_string();
+        let mut aliases: Vec<String> = Vec::new(); // the addresses before `cur`
         for _ in 0..6 {
             url_allowed(&cur)?;
+            // a redirect to a page that is open already
+            if let Some(p) = self.pages.pages.iter_mut().find(|p| p.url == cur || p.aliases.contains(&cur)) {
+                p.aliases.append(&mut aliases);
+                self.read.push(url.to_string());
+                return again(p, offset);
+            }
             let (body, ctype, redir, code) = curl_once(&cur, &self.socks, cancel)?;
             if (300..400).contains(&code) && !redir.is_empty() {
-                cur = redir;
+                aliases.push(std::mem::replace(&mut cur, redir));
                 continue;
             }
             if code >= 400 {
@@ -151,7 +171,8 @@ impl Web {
                 match got.map(|(html, last)| (html_to_text(&html), html, last)) {
                     Ok(((t, x), html, last)) if !x.trim().is_empty() => {
                         links = extract_links(&html, &last);
-                        (title, text, cur) = (t, x, last);
+                        (title, text) = (t, x);
+                        aliases.push(std::mem::replace(&mut cur, last));
                     }
                     Ok(_) => why = "; no text with JavaScript either".into(),
                     Err(e) => why = format!("; JavaScript try failed: {}", e),
@@ -168,6 +189,10 @@ impl Web {
                 n => format!("\n[{} link{} found on this page; use links to list or filter them]", n, if n == 1 { "" } else { "s" }),
             };
             let id = self.pages.add(&cur, &title, &text, links, lim.pages);
+            if let Some(p) = self.pages.pages.last_mut() {
+                aliases.retain(|a| *a != cur);
+                p.aliases = aliases;
+            }
             if let (Some(o), Some(p)) = (offset, self.pages.pages.last()) {
                 return part(p, o);
             }
@@ -225,6 +250,41 @@ mod tests {
         }
         for u in ["", "https://b.org/", "https://b.org/2?k=secret", "https://b.org/2#x", "http://127.0.0.1/", "http://app.example.com/"] {
             assert!(!w.knows_url(u), "{}", u);
+        }
+    }
+
+    #[test]
+    fn a_page_is_known_by_every_address_that_led_to_it() {
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = hits.clone();
+        let socks = fake_site(move |req| {
+            n.fetch_add(1, Ordering::SeqCst);
+            match req.split(' ').nth(1).unwrap() {
+                "/a" | "/c" => ("302 Found\r\nLocation: /b".into(), String::new()),
+                "/b" => ("302 Found\r\nLocation: /end".into(), String::new()),
+                _ => ("200 OK\r\nContent-Type: text/plain".into(), "word ".repeat(3000)),
+            }
+        });
+        let mut w = Web { socks, js_bin: None, ..Default::default() };
+        let no = AtomicBool::new(false);
+        let mut open = |path: &str, offset: usize| w.run(&call("open", &format!(r#"{{"url":"http://app.example.com{}","offset":{}}}"#, path, offset)), &no).1;
+        assert!(open("/a", 0).starts_with("P1 ") && hits.load(Ordering::SeqCst) == 3);
+        for path in ["/a", "/b", "/end"] {
+            assert!(open(path, 6000).starts_with("P1 http://app.example.com/end\n") && open(path, 0).starts_with("Already open as P1."), "{}", path);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "not fetched again");
+        // another way to the same page: only the redirect is asked for
+        assert!(open("/c", 6000).starts_with("P1 ") && hits.load(Ordering::SeqCst) == 4);
+        assert!(open("/c", 0).starts_with("Already open") && hits.load(Ordering::SeqCst) == 4);
+        assert!(w.pages.pages.len() == 1 && w.read.contains(&"http://app.example.com/c".to_string()));
+    }
+
+    #[test]
+    fn curl_never_goes_around_the_proxy() {
+        let socks = fake_warp("through the proxy".into(), "200 OK", "text/plain");
+        for var in ["NO_PROXY", "no_proxy"] {
+            let out = curl_command("http://app.example.com/", &socks).env(var, "*").output().unwrap();
+            assert!(String::from_utf8_lossy(&out.stdout).starts_with("through the proxy"), "{:?}", out);
         }
     }
 

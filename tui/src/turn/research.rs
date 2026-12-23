@@ -68,7 +68,7 @@ pub(super) fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicB
         })
     };
     // Router and answer see only the newest turns, so older ones are summarised before they would be lost.
-    let limit = compact_limit(cfg, Think::Low);
+    let limit = compact_limit(cfg);
     let long = history.len() > harness::MAX_HISTORY_TURNS
         || (history.len() > compact::KEEP_TURNS && compact::est_tokens(&chat_msgs(cfg, history)) > limit);
     let shorter = if long && !cfg.dry_route { shorten(cfg, Think::Low, history, &[], cancel, tx).ok() } else { None };

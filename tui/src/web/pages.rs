@@ -9,6 +9,8 @@ const LINKS_CHARS: usize = 8000;
 pub struct Page {
     pub id: String,
     pub url: String,
+    /// Other addresses that lead here: before redirects.
+    pub aliases: Vec<String>,
     pub title: String,
     pub text: String,
     /// (text, address), already checked and cleaned by `extract_links`.
@@ -23,13 +25,18 @@ pub struct Pages {
 }
 
 impl Pages {
+    /// The open page with this address, also one from before a redirect.
+    pub fn at(&self, url: &str) -> Option<&Page> {
+        self.pages.iter().find(|p| p.url == url || p.aliases.iter().any(|a| a == url))
+    }
+
     /// Add a page and drop the oldest ones above `max_pages`.
     pub fn add(&mut self, url: &str, title: &str, text: &str, links: Vec<(String, String)>, max_pages: usize) -> String {
         self.next += 1;
         let id = format!("P{}", self.next);
         let mut t: String = text.chars().take(TEXT_KEEP).collect();
         t.shrink_to_fit();
-        self.pages.push(Page { id: id.clone(), url: url.to_string(), title: title.to_string(), text: t, links });
+        self.pages.push(Page { id: id.clone(), url: url.to_string(), aliases: Vec::new(), title: title.to_string(), text: t, links });
         let extra = self.pages.len().saturating_sub(max_pages);
         self.pages.drain(..extra);
         id

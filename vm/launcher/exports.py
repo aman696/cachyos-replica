@@ -6,6 +6,8 @@ from .settings import FILE_NAME, CachyError
 
 EXPORT_MAX_FILE, EXPORT_MAX_TOTAL = 64 * 2**20, 256 * 2**20
 HISTORY_MAX = 32 * 2**20
+# above what xfer.py sends: empty files and refusals cost the guest nothing, but the host inodes and memory
+EXPORT_MAX_FILES, EXPORT_MAX_REFUSED = 2048, 512
 
 class XferParser:
     def __init__(self, session_nonce, staging):
@@ -30,6 +32,7 @@ class XferParser:
             if m := re.fullmatch(rb'FILE (\S{1,400}) (\d{1,12}) ([0-9a-f]{64})\n', line):
                 name, size, want = m.group(1).decode(), int(m.group(2)), m.group(3).decode()
                 if not FILE_NAME.fullmatch(name) or '..' in name.split('/') or name in files: raise ValueError(f'unsafe or duplicate name {name[:80]}')
+                if len(files) >= EXPORT_MAX_FILES: raise ValueError(f'more than {EXPORT_MAX_FILES} files')
                 if size > EXPORT_MAX_FILE or total + size > cap: raise ValueError(f'{name}: over size cap')
                 h, got, dest = hashlib.sha256(), 0, out / 'data' / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +47,7 @@ class XferParser:
                 if got != size or h.hexdigest() != want: raise ValueError(f'{name}: size or sha256 mismatch')
                 files[name] = (size, want); total += size
             elif m := re.fullmatch(rb'REFUSED ([A-Za-z0-9+/=]{1,600}) (\S{1,80})\n', line):
+                if len(refused) >= EXPORT_MAX_REFUSED: raise ValueError(f'more than {EXPORT_MAX_REFUSED} refused names')
                 refused.append((base64.b64decode(m.group(1)).decode('utf-8', 'replace'), m.group(2).decode().replace('_', ' ')))
             elif m := re.fullmatch(rb'END (\d+) (\d+)\n', line):
                 if int(m.group(1)) != len(files) or int(m.group(2)) != len(refused): raise ValueError('END counts do not match')

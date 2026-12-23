@@ -83,8 +83,8 @@ pub(super) fn new_unit() -> String {
     format!("kestrel-bash-{}-{}-{}.scope", std::process::id(), t, N.fetch_add(1, Ordering::SeqCst))
 }
 
-/// `bash` in a scope of its own; the caller adds the arguments of bash.
-pub(super) fn fused_bash(mem: &str, unit: &str) -> Command {
+/// `bash` in a scope of its own; the caller adds the arguments of bash. `start`: what starts bash, see `root::bash`.
+pub(super) fn fused_bash(mem: &str, unit: &str, start: &[&str]) -> Command {
     let mut c = scope_command("systemd-run", mem);
     c.arg(format!("--unit={}", unit)).args(["--", "env"]);
     // systemd-run sets this one variable: put it back
@@ -96,7 +96,7 @@ pub(super) fn fused_bash(mem: &str, unit: &str) -> Command {
         }
         None => c.args(["-u", "INVOCATION_ID"]),
     };
-    c.arg("bash");
+    c.args(start);
     c
 }
 
@@ -241,8 +241,15 @@ mod tests {
         plain.mem = None;
         // $$, ${HOME} and % must reach bash as written
         let state = "env | grep -v '^_=' | sort; pwd; umask; nice; ulimit -a; ulimit -Ha; grep -E '^(Uid|Gid|Groups|Cap|NoNew|Seccomp:|SigIgn|SigBlk)' /proc/self/status; readlink /proc/self/ns/*; echo \"${HOME} $HOME 50%\"; [ $$ = $(cut -d' ' -f5 /proc/$$/stat) ] && echo leader; echo err >&2; readlink /proc/$$/fd/0";
-        let out = sh(&a, state).unwrap();
-        assert_eq!(out, sh(&plain, state).unwrap());
+        // a service of the system (ananicy) can change the priority of one of them in between: then once more
+        let mut both = (sh(&a, state).unwrap(), sh(&plain, state).unwrap());
+        for _ in 0..3 {
+            if both.0 != both.1 {
+                both = (sh(&a, state).unwrap(), sh(&plain, state).unwrap());
+            }
+        }
+        assert_eq!(both.0, both.1);
+        let out = both.0;
         assert!(out.contains("leader\nerr\n/dev/null"), "{}", out);
         assert!(sh(&a, "cat /proc/self/cgroup").unwrap().contains("/kestrel-bash-"));
         assert!(!sh(&plain, "cat /proc/self/cgroup").unwrap().contains("/kestrel-bash-"));

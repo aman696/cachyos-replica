@@ -1,7 +1,7 @@
 //! The `bash` tool: run a command, keep a bounded part of its output, and stop it at the time limit or when the user asks.
 
 use super::memory_limit::{ask, fused_bash, fuse_works, memory_note, new_unit, scope_end, ScopeEnd, FUSE};
-use super::{Agent, OUT_CAP};
+use super::{root, Agent, OUT_CAP};
 use crate::sanitize;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -46,14 +46,22 @@ impl Agent {
     /// Ok(output) for exit 0; Err(output + exit code) otherwise.
     pub(super) fn bash(&self, cmd: &str, cancel: &AtomicBool) -> Result<String, String> {
         let fuse = self.mem.as_deref().filter(|_| fuse_works()).map(|m| (m, new_unit()));
+        let start = root::bash(cmd);
         let mut c = match &fuse {
-            Some((mem, unit)) => fused_bash(mem, unit),
-            None => Command::new("bash"),
+            Some((mem, unit)) => fused_bash(mem, unit, start),
+            None => {
+                let mut c = Command::new(start[0]);
+                c.args(&start[1..]);
+                c
+            }
         };
         c.arg("-c").arg(format!("exec 2>&1\n{}", cmd));
         let (text, code) = self.run_command(c, cancel, fuse.as_ref().map(|f| f.1.as_str()));
         let silent = text.is_empty();
-        let text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        let mut text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        if start.len() > 1 && root::needed(&text, code == Ok(0)) {
+            text.push_str(root::NOTE);
+        }
         if let Some((mem, unit)) = &fuse {
             let end = scope_end(unit);
             if end == ScopeEnd::Unknown {

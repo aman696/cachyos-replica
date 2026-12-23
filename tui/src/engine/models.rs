@@ -123,9 +123,9 @@ pub(super) fn path_says_abliterated(p: &Path) -> bool {
     says_abliterated(&p.to_string_lossy()) || p.canonicalize().is_ok_and(|c| says_abliterated(&c.to_string_lossy()))
 }
 
-/// About 70% of the context, in whole thousands; the usual limit when the context is the usual one.
+/// About 70% of the context, in whole thousands, but never more than usual; the usual limit when the context is the usual one.
 fn compact_at(ctx: u32) -> usize {
-    if ctx >= STRATA_CTX { 0 } else { (ctx as usize * 7 / 10 / 1000 * 1000).max(1000) }
+    if ctx >= STRATA_CTX { 0 } else { (ctx as usize * 7 / 10 / 1000 * 1000).clamp(1000, crate::compact::COMPACT_AT) }
 }
 
 /// Every model that can be used now, normal Qwen first.

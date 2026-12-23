@@ -7,6 +7,11 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel compacts a chat at 50,000 tokens instead of 90,000, and Qwen gets the summary as something it was told, not as its own words. When system prompt, tools and the newest step alone are near the limit, it no longer summarises at every step.
+- kestrel `bash`: a command that does not name `sudo` (or another program that needs root, such as `paru` or `makepkg`) can no longer become root through a script; the output then says how to go on. This is not a sandbox.
+- kestrel: `pdftotext` runs without network, and only once while Qwen reads on in the same PDF.
+- kestrel `open`: a page is also known by its address before a redirect, so reading on no longer fetches it again. IPv6 addresses that are not on the internet (multicast, documentation, 6to4, Teredo, NAT64) are refused.
+- `cachy` exports end at 2,048 files or 512 refused names, so a guest cannot fill the host with empty files.
 - kestrel memory: `recall` compares whole words by their stem and ranks with BM25, so rare words such as part names count most. It shows the turns around a match too, takes at most 3 matches per chat, and asks Qwen to try other words after a weak result.
 - kestrel memory: Qwen sees the titles of the newest 8 chats (your questions only, never its answers) at the start of a chat. `/resume WORDS` searches all saved chats.
 - kestrel memory: a turn that you stop or that fails after its first step stays in the chat and is saved, with the steps that were done.
@@ -133,6 +138,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ### Fixed
 - kestrel: the mouse wheel scrolls the chat. It went through earlier prompts, because terminals send Up and Down for it. To select text with the mouse, hold Shift.
+- kestrel `open`: with `NO_PROXY` or a `~/.curlrc` set, curl could go around WARP. It now ignores both.
 - kestrel no longer repeats itself endlessly: a call that gave the same result 3 times is not run again.
 - An empty reply from Qwen is asked again (twice at most) instead of ending the turn as an answer.
 - Summaries for compacting keep room for their text: thinking is limited to 1,500 of 6,000 tokens.

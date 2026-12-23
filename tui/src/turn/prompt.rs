@@ -89,8 +89,9 @@ pub(super) fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
     let system = if cfg.chat { chat_system(cfg) } else { "You are Qwen, a helpful assistant.".into() };
     let mut msgs = vec![engine::msg("system", &system)];
     for h in history {
-        msgs.push(engine::msg("user", &h.user));
-        msgs.push(engine::msg("assistant", &h.assistant));
+        let (user, assistant) = crate::compact::said(h);
+        msgs.push(engine::msg("user", &user));
+        msgs.push(engine::msg("assistant", &assistant));
     }
     msgs
 }

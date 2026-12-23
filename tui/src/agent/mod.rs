@@ -6,6 +6,7 @@ mod download_rules;
 mod file_tools;
 mod memory_limit;
 mod private;
+mod root;
 mod shell;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
@@ -15,7 +16,7 @@ use crate::json::{self, Val};
 use crate::opener::{self, Target};
 use crate::sanitize;
 use command_rules::{starts_server, uses_tor};
-use file_tools::{edit_file, read_file, write_file};
+use file_tools::{edit_file, read_file, write_file, PdfTexts};
 use memory_limit::mem_limit;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -61,6 +62,7 @@ pub struct Agent {
     pub mem: Option<String>,
     /// Files changed in this turn.
     pub undo: crate::undo::Snapshot,
+    pdfs: PdfTexts,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -83,7 +85,7 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default() }
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -139,7 +141,7 @@ impl Agent {
                     self.undo.record(&full);
                 }
                 let res = match call.name.as_str() {
-                    "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()), cancel),
+                    "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()), cancel, &mut self.pdfs),
                     "write" => match s("content") {
                         None => Err("write needs \"content\"".into()),
                         Some(c) => write_file(&full, &c),

@@ -5,9 +5,10 @@ use crate::files;
 use crate::pdf;
 use crate::sanitize;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
 
 const READ_LINES: usize = 2000;
 const LINE_CAP: usize = 4000;
@@ -82,12 +83,38 @@ impl Agent {
 }
 
 /// Numbered lines of a text file, or of the text of a PDF.
-pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool) -> Result<String, String> {
-    read_with(p, offset, limit, cancel, None)
+pub(super) fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, pdfs: &mut PdfTexts) -> Result<String, String> {
+    read_with(p, offset, limit, cancel, None, pdfs)
+}
+
+/// The text of the last PDFs, so that reading on in one does not run pdftotext on the whole file again.
+#[derive(Default)]
+pub(super) struct PdfTexts(Vec<((PathBuf, SystemTime, u64), String)>);
+
+impl PdfTexts {
+    const KEEP: usize = 3;
+
+    /// The text kept for this path, unless the file has changed since, or else what `extract` gives.
+    fn text(&mut self, p: &Path, meta: &std::fs::Metadata, extract: impl FnOnce() -> Result<String, String>) -> Result<&str, String> {
+        let key = (p.canonicalize().unwrap_or_else(|_| p.into()), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        let kept = match self.0.iter().position(|e| e.0 == key) {
+            Some(i) => self.0.remove(i),
+            None => {
+                let text = extract()?;
+                self.0.retain(|e| e.0 .0 != key.0);
+                (key, text)
+            }
+        };
+        self.0.push(kept); // the newest is the last
+        if self.0.len() > Self::KEEP {
+            self.0.remove(0);
+        }
+        Ok(&self.0[self.0.len() - 1].1)
+    }
 }
 
 /// `pdftotext` None: look for it on PATH.
-fn read_with(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, pdftotext: Option<&str>) -> Result<String, String> {
+fn read_with(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, pdftotext: Option<&str>, pdfs: &mut PdfTexts) -> Result<String, String> {
     let err = |e: std::io::Error| format!("{}: {}", p.display(), e);
     let meta = std::fs::metadata(p).map_err(err)?;
     if meta.is_dir() {
@@ -99,7 +126,7 @@ fn read_with(p: &Path, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicB
     let mut r = BufReader::with_capacity(64 * 1024, std::fs::File::open(p).map_err(err)?);
     // by its first bytes, not by its name
     if r.fill_buf().map_err(err)?.starts_with(pdf::MAGIC) {
-        let text = pdf::extract_file(p, cancel, pdftotext)?;
+        let text = pdfs.text(p, &meta, || pdf::extract_file(p, cancel, pdftotext))?;
         let cut = text.chars().count() >= pdf::TEXT_KEEP;
         return number_lines(text.as_bytes(), offset, limit, Some(cut)).map_err(err);
     }
@@ -210,7 +237,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn read_file(p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-        super::read_file(p, offset, limit, &AtomicBool::new(false))
+        super::read_file(p, offset, limit, &AtomicBool::new(false), &mut PdfTexts::default())
     }
 
     /// A file that starts like a PDF, in the folder of the fake pdftotext.
@@ -221,7 +248,7 @@ mod tests {
     }
 
     fn read_pdf(f: &FakePdf, p: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-        read_with(p, offset, limit, &AtomicBool::new(false), Some(&f.bin()))
+        read_with(p, offset, limit, &AtomicBool::new(false), Some(&f.bin()), &mut PdfTexts::default())
     }
 
     #[test]
@@ -324,6 +351,38 @@ mod tests {
     }
 
     #[test]
+    fn reading_on_in_a_pdf_runs_pdftotext_once() {
+        let f = FakePdf::new("read-once", "echo run >> $D/ran; for i in {1..9}; do echo \"line $i of the datasheet\"; done");
+        let mut pdfs = PdfTexts::default();
+        let mut read = |name: &str, offset: u64| read_with(&f.0.join(name), Some(offset), Some(3), &AtomicBool::new(false), Some(&f.bin()), &mut pdfs).unwrap();
+        let ran = || std::fs::read_to_string(f.0.join("ran")).unwrap().lines().count();
+        let a = pdf_file(&f, "a.pdf");
+        for o in [1, 4, 7] {
+            assert!(read("a.pdf", o).starts_with(&format!("{}\tline {} of", o, o)));
+        }
+        std::os::unix::fs::symlink(&a, f.0.join("link.pdf")).unwrap();
+        read("link.pdf", 1);
+        assert_eq!(ran(), 1);
+        // a changed file is read again
+        std::fs::write(&a, "%PDF-1.7 longer than before").unwrap();
+        read("a.pdf", 1);
+        assert_eq!(ran(), 2);
+        // three are kept, the one used longest ago goes
+        for n in ["b.pdf", "c.pdf"] {
+            pdf_file(&f, n);
+            read(n, 1);
+        }
+        read("a.pdf", 1);
+        pdf_file(&f, "d.pdf");
+        read("d.pdf", 1);
+        assert_eq!(ran(), 5);
+        read("a.pdf", 1);
+        assert_eq!(ran(), 5);
+        read("b.pdf", 1);
+        assert_eq!(ran(), 6);
+    }
+
+    #[test]
     fn long_pdf_stays_under_the_cap() {
         let f = FakePdf::new("read-long", "yes 'one row of a very long table' | head -n 5000");
         let p = pdf_file(&f, "a.pdf");
@@ -368,7 +427,7 @@ mod tests {
         let f = FakePdf::new("read-errors", "echo ' 1 '");
         let p = pdf_file(&f, "a.pdf");
         assert_eq!(read_pdf(&f, &p, None, None).unwrap_err(), pdf::NO_TEXT);
-        let out = read_with(&p, None, None, &AtomicBool::new(false), Some("/nonexistent/pdftotext"));
+        let out = read_with(&p, None, None, &AtomicBool::new(false), Some("/nonexistent/pdftotext"), &mut PdfTexts::default());
         assert_eq!(out.unwrap_err(), pdf::NOT_INSTALLED);
     }
 
@@ -377,7 +436,7 @@ mod tests {
         let f = FakePdf::new("read-stop", "sleep 30");
         let p = pdf_file(&f, "a.pdf");
         let start = std::time::Instant::now();
-        let out = read_with(&p, None, None, &AtomicBool::new(true), Some(&f.bin())).unwrap_err();
+        let out = read_with(&p, None, None, &AtomicBool::new(true), Some(&f.bin()), &mut PdfTexts::default()).unwrap_err();
         assert!(out.contains("stopped") && start.elapsed().as_secs() < 5, "{} after {:?}", out, start.elapsed());
     }
 

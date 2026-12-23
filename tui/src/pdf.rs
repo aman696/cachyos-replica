@@ -1,4 +1,4 @@
-//! Text of PDFs, with the system's `pdftotext`. The PDF is untrusted: the child gets a bare environment, a time limit and
+//! Text of PDFs, with the system's `pdftotext`. The PDF is untrusted: the child gets no network, a bare environment, a time limit and
 //! an output limit, its whole process group is killed at the end, and its text is cleaned like all other foreign text.
 
 use crate::sanitize;
@@ -57,11 +57,36 @@ fn extract_file_in(cwd: &Path, path: &Path, cancel: &AtomicBool, bin: Option<&st
     run(path.as_os_str(), None, cancel, bin, LIMIT)
 }
 
+/// `bin` without network and without a way to more rights, where this computer allows that (user namespaces), else as it
+/// is. It stays the same process: pid, group, stdin and files do not change. The caller sets the rest of its environment.
+pub(crate) fn offline(bin: &str) -> Command {
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    const PRE: [&str; 6] = ["--map-current-user", "--net", "--", "/usr/bin/setpriv", "--no-new-privs", "--"];
+    let wrapped = |bin: &str| {
+        let mut c = Command::new("/usr/bin/unshare");
+        c.args(PRE).arg(bin);
+        c
+    };
+    let probe = || wrapped("true").current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if *WORKS.get_or_init(probe) { wrapped(bin) } else { Command::new(bin) }
+}
+
+/// Can it be started? `offline` would only tell by an exit code.
+fn runnable(bin: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(bin) {
+        Err(_) => Err(NOT_INSTALLED.into()),
+        Ok(m) if !m.is_file() || m.permissions().mode() & 0o111 == 0 => Err("cannot run pdftotext: not an executable file".into()),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// Run pdftotext on `input` (a path, or `-` for `data` on stdin). No thread is joined: something may still hold its pipe.
 fn run(input: &OsStr, data: Option<&[u8]>, cancel: &AtomicBool, bin: Option<&str>, limit: Duration) -> Result<String, String> {
     let bin = bin.map(str::to_string).or_else(find_bin).ok_or(NOT_INSTALLED)?;
+    runnable(&bin)?;
     let t0 = Instant::now();
-    let child = Command::new(bin)
+    let child = offline(&bin)
         .args(["-layout", "-enc", "UTF-8", "-nopgbrk"])
         .arg(input)
         .arg("-")
@@ -268,6 +293,18 @@ mod tests {
         assert!(extract_file(&f.0.join("a b.pdf"), &GO, Some(&f.bin())).is_ok());
         assert!(extract_file(&f.0, &GO, Some(&f.bin())).unwrap_err().contains("not a regular file"));
         assert!(extract_file(&f.0.join("none.pdf"), &GO, Some(&f.bin())).unwrap_err().contains("No such file"));
+    }
+
+    #[test]
+    fn the_child_has_no_network() {
+        let f = FakePdf::new("offline", &format!("tail -n +3 /proc/net/dev | wc -l > $D/net; grep NoNewPrivs /proc/self/status > $D/priv; id -u > $D/id; echo '{}'", LINE));
+        bytes(&f, b"%PDF-").unwrap();
+        if offline("x").get_program() == "x" {
+            return eprintln!("skipped: no user namespaces");
+        }
+        assert_eq!((read(&f, "net").trim(), read(&f, "priv").trim()), ("1", "NoNewPrivs:\t1"), "only lo");
+        let me = Command::new("id").arg("-u").output().unwrap().stdout;
+        assert_eq!(read(&f, "id").as_bytes(), me);
     }
 
     #[test]

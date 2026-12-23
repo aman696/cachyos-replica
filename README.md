@@ -42,7 +42,7 @@ Inside kestrel:
 | `/mode chat\|auto\|direct\|web\|dark` | `chat` is laptop mode, the others are VM modes. Going from VM to laptop starts a new chat |
 | `/profile auto\|plain\|short\|deep` | Depth of research |
 | `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; in a long chat it only rises for proofs and hard maths, and says so if it holds back |
-| `/compact` | Summarises the older part of the chat. Also happens by itself at about 90,000 tokens |
+| `/compact` | Summarises the older part of the chat. Also happens by itself at about 50,000 tokens |
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
 | `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |

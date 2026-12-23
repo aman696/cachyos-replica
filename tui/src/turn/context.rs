@@ -11,10 +11,9 @@ use crate::{compact, engine, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-pub(super) fn compact_limit(cfg: &Config, think: Think) -> usize {
+pub(super) fn compact_limit(cfg: &Config) -> usize {
     match cfg.compact_at {
-        // a longer reply needs its room in the context
-        0 => compact::COMPACT_AT - think.budget().saturating_sub(6144) as usize,
+        0 => compact::COMPACT_AT, // leaves room for the longest reply
         n => n,
     }
 }
@@ -237,6 +236,23 @@ mod tests {
         assert_eq!(msgs[start].get_str("content"), Some("now"));
         assert_eq!(msgs[start - 2].get_str("content"), Some("q99"));
         assert!(msgs.iter().map(|m| m.to_json().len()).sum::<usize>() <= CTX_MAX);
+    }
+
+    #[test]
+    fn a_compacted_chat_starts_the_same_in_the_next_turn() {
+        // or the engine would read it again
+        let cfg = Config { chat: true, ..Default::default() };
+        let mut history = long_history(10);
+        let mut now = chat_msgs(&cfg, &history);
+        now.push(engine::msg("user", "now"));
+        let plan = compact::Plan { cut: 17, turns: 8 };
+        let now = compact::rebuild(&now, 21, &plan, SUMMARY);
+        compact::apply(&mut history, 8, SUMMARY);
+        let next = chat_msgs(&cfg, &history);
+        let text = |m: &[json::Val]| m.iter().map(|v| v.to_json()).collect::<Vec<_>>();
+        assert_eq!(text(&next), text(&now)[..next.len()]);
+        assert_eq!((next[1].get_str("role"), next[2].get_str("role")), (Some("user"), Some("assistant")));
+        assert!(next[1].get_str("content").unwrap().ends_with(SUMMARY) && !next[2].to_json().contains(SUMMARY));
     }
 
     #[test]

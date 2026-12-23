@@ -4,6 +4,7 @@ Refuses symlinks, special files, paths leaving BASEDIR and anything over the cap
 import base64, hashlib, json, os, re, stat, sys
 
 MAX_FILE, MAX_TOTAL, MAX_COUNT = 64 * 2**20, 256 * 2**20, 2000
+MAX_REFUSED = 500  # the host ends a transfer with more than 512
 NAME = re.compile(r'[A-Za-z0-9._+@-]+(/[A-Za-z0-9._+@-]+)*')
 
 def collect(base, spec):
@@ -55,6 +56,7 @@ def main():
         b = base64.b64encode(data)
         for i in range(0, len(b), 76): w(b[i:i + 76] + b'\n')
         w('ENDFILE\n')
+    if len(refused) > MAX_REFUSED: refused[MAX_REFUSED:] = [(f'({len(refused) - MAX_REFUSED} more)', 'not listed')]
     for rel, why in refused:
         w(f'REFUSED {base64.b64encode(rel.encode()).decode()} {why.replace(" ", "_")}\n')
     w(f'END {sent} {len(refused)}\n')
