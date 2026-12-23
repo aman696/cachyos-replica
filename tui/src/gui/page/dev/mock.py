@@ -250,7 +250,7 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW}
+                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True}
         self.blocks = []
 
     # ---- to the page
@@ -502,6 +502,13 @@ class Kestrel:
                 return 403, {"error": "Previews work in laptop mode only."}
             kind = "markdown" if o["lang"] in ("md", "markdown") else o["lang"]
             return 200, {"id": self.artifact(f"c{len(self.content)}", "from the chat." + o["lang"], kind, [o["text"]], path=None)}
+        elif d == "tor_open":                # no screen here: /api/tor belongs to the real program
+            self.set(tor={"state": "starting", "text": "Starting the Tor VM", "url": o["url"], "pictures": False, "scripts": False})
+            threading.Timer(1, lambda: s["tor"] and self.set(tor={**s["tor"], "state": "ready", "text": ""})).start()
+        elif d == "tor_set":
+            self.set(tor={**s["tor"], "pictures": o["pictures"], "scripts": o["scripts"]})
+        elif d == "tor_close":
+            self.set(tor=None)
         elif d == "quit":
             self.set(stopping=True)
             threading.Timer(0.4, lambda: self.push({"t": "bye"})).start()
@@ -521,7 +528,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], turns=0, undo=0, busy=False, context=None, speed=None)
+        self.set(artifacts=[], tor=None, turns=0, undo=0, busy=False, context=None, speed=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
@@ -569,6 +576,14 @@ const q = new URLSearchParams(location.search), $$ = s => document.querySelector
 if (q.get('theme')) localStorage.setItem('theme', q.get('theme'));
 // For tests: `const` and `let` of app.js are not on `window`.
 window.dev = () => ({ slots, listening, below: below() });
+// A still picture in place of the Tor window, as long as screen.js is not there.
+addEventListener('load', () => { window.startScreen ||= (canvas, key) => {
+  [canvas.width, canvas.height] = [1280, 800];
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#dfe6ea'; c.fillRect(0, 0, 1280, 800); c.fillStyle = '#203a47'; c.font = '40px sans-serif'; c.fillText('The screen of Tor Browser stands here', 60, 120);
+  document.body.dataset.screen = key;
+  return () => { document.body.dataset.screen = 'ended'; };
+}; });
 const type = t => { const i = $$('#input'); i.focus(); i.value = t; i.setSelectionRange(t.length, t.length); i.dispatchEvent(new Event('input')); };
 const steps = { model: () => $$('#model-btn').click(), mode: () => $$('#mode-btn').click(), think: () => $$('#think-btn').click(), depth: () => $$('#depth-btn').click(), more: () => $$('#more-btn').click(),
   slash: () => type('/'), files: () => type('look at @src'), side: () => $$('#side-btn').click(), notes: () => $$('#tab-notes').click(), tasks: () => $$('#tab-tasks').click(),

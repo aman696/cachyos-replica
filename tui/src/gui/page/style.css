@@ -273,6 +273,7 @@ dialog::backdrop { background: rgb(8 18 25 / .6); }
 dialog h2 { font-size: 20px; font-weight: 800; padding: 16px 20px 0; overflow-wrap: anywhere; }
 dialog .body { padding: 10px 20px 4px; overflow: auto; }
 dialog .body > * + * { margin-top: 12px; }
+#box-body > p { white-space: pre-line; overflow-wrap: anywhere; }
 dialog h3 { font-size: 16px; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 20px 16px; }
 dl { display: grid; grid-template-columns: minmax(8rem, auto) 1fr; gap: 5px 18px; }
@@ -313,6 +314,11 @@ dt { color: var(--soft); overflow-wrap: anywhere; } dd { overflow-wrap: anywhere
 .seg button:focus-visible { outline-offset: -3px; }
 .seg [aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 700; }
 .stepper { display: inline-flex; align-items: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--code); }
+.switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.switch input { width: 16px; height: 16px; accent-color: var(--accent); }
+#stage.tor { padding: 8px; background: var(--well); }
+#stage canvas { display: block; max-width: 100%; }
 #art-hint { padding: 6px 12px; font-size: 14px; background: var(--tint); }
 #stage { flex: 1; min-height: 0; position: relative; overflow: auto; }
 #stage iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; color-scheme: light; }

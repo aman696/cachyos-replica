@@ -189,7 +189,7 @@ function render(changed, first) {
   renderTop();
   renderWorking();
   if (first || 'confirm' in changed) renderConfirm();
-  if (first || 'artifacts' in changed || 'mode' in changed) { renderPanel(); openWanted(); }
+  if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
   if (!first && changed.busy === false) {
     refreshSide();
     const b = slots.at(-1)?.b;
@@ -482,16 +482,29 @@ log.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') 
 async function useInChat(e, target) {
   const b = target.closest?.('[data-act]');
   if (!b) return;
-  if (b.dataset.act === 'address') return useAddress(b.textContent.trim());
+  if (b.dataset.act === 'address') return useAddress(b.textContent.trim(), b);
   const code = b.closest('.code').querySelector('pre').textContent;
   if (b.dataset.act === 'code') return copy(code.replace(/\n$/, ''), 'the code', b);
   const r = await act({ do: 'snippet', lang: b.dataset.lang, text: code });
   if (r) { wantOpen = r.id; openWanted(true); }
 }
 /** Never a link: the normal browser would open it from the user's real address. */
-function useAddress(address) {
+function useAddress(address, el) {
   const a = webpages().find(p => p.path === address);
-  if (a) openArtifact(a.id, true); else copy(address, 'the address');
+  const items = [a && { name: 'Show the text', note: 'As the VM read it', run: () => openArtifact(a.id, true) },
+    torReady() && { name: 'Open in Tor', note: 'In a Tor Browser of its own, inside a throwaway VM', run: () => openInTor(address) },
+    { name: 'Copy address', run: () => copy(address, 'the address') }].filter(Boolean);
+  if (items.length > 1 && !$('box').open) openMenu(el, items); else items.at(-1).run();
+}
+const torReady = () => vm() && S.tor_ready === true;
+let wantTor = false;              // opened by the user here, but not in the state yet
+function showTor() { if (wantTor && S.tor) { wantTor = false; art = 'tor'; showPanel(true); } }
+async function openInTor(url) {
+  if (!await question('Open in Tor?', `${url}\n\nThis opens the real page in a Tor Browser in its own throwaway VM. It starts without pictures and scripts. If you turn pictures on, nothing filters them. Qwen does not see this window, and nothing of it is saved.`, 'Open in Tor')) return;
+  showPanel(true);                  // for its size
+  const st = $('stage');
+  wantTor = !!await act({ do: 'tor_open', url, pictures: false, scripts: false, width: Math.max(640, st.clientWidth), height: Math.max(480, st.clientHeight) });
+  showTor();
 }
 
 let allThinking = false;
@@ -612,10 +625,11 @@ function fillMenu(all) {
     onclick: () => { if (i.off) return; const b = menuBtn; closeMenu(); b?.focus(); i.run(); },
   }, h('b', {}, i.name), i.note && h('span', {}, i.note))));
   m.hidden = false;
-  const r = menuBtn.getBoundingClientRect();
-  m.style.top = r.bottom + 6 + 'px';
+  const r = menuBtn.getBoundingClientRect(), up = r.bottom > innerHeight * 0.6;      // low on the page it opens upwards
+  m.style.top = up ? '' : r.bottom + 6 + 'px';
+  m.style.bottom = up ? innerHeight - r.top + 6 + 'px' : '';
   m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
-  m.style.maxHeight = innerHeight - r.bottom - 20 + 'px';
+  m.style.maxHeight = (up ? r.top : innerHeight - r.bottom) - 20 + 'px';
   (m.querySelector('.on') || m.querySelector('button'))?.focus();
 }
 function closeMenu() {
@@ -963,7 +977,7 @@ document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').hi
 document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e)) { e.preventDefault(); if (!ask.open) addFiles([...e.dataTransfer.files]); } });
 
 document.addEventListener('keydown', e => {
-  if (ask.open || $('box').open || !$('gate').hidden) return;
+  if (ask.open || $('box').open || !$('gate').hidden || e.target.id === 'tor-screen') return;
   if (e.key === 'Escape') {
     if (menuBtn) { const b = menuBtn; closeMenu(); b.focus(); }
     else if (!$('shade').hidden) toggleSide(false);
@@ -1090,7 +1104,7 @@ async function reader(head, load, buttons = [], after) {
     const md = h('div.md');
     md.append(fromServer(html, true));
     for (const b of md.querySelectorAll('.preview')) b.remove();
-    md.onclick = e => { const b = e.target.closest('[data-act]'); if (b?.dataset.act === 'code') copy(b.closest('.code').querySelector('pre').textContent, 'the code', b); if (b?.dataset.act === 'address') useAddress(b.textContent.trim()); };
+    md.onclick = e => { const b = e.target.closest('[data-act]'); if (b?.dataset.act === 'code') copy(b.closest('.code').querySelector('pre').textContent, 'the code', b); if (b?.dataset.act === 'address') useAddress(b.textContent.trim(), b); };
     dialog(head, [md], buttons, 'wide');
     if (buttons.length) $('box-foot').lastChild.textContent = 'Close';
     after?.();
@@ -1147,7 +1161,7 @@ function showPanel(open, focus) {
   $('panel').hidden = !open;
   $('grip').hidden = !open;
   document.body.classList.toggle('paneled', open);
-  if (!open) { setFull(false); $('stage').replaceChildren(); stageKey = ''; if (covers() || focus) input.focus(); }
+  if (!open) { setFull(false); leaveScreen(); $('stage').replaceChildren(); stageKey = ''; if (covers() || focus) input.focus(); }
   fitWindow();
   renderPanel();
   if (open && focus) ($('art-tabs').querySelector('[aria-selected=true]') || $('panel-close')).focus({ preventScroll: true });
@@ -1167,16 +1181,17 @@ function renderPanel() {
   if ($('panel').hidden) return;
   const pages = webpages(), files = made();
   let a = S.artifacts.find(x => x.id === art);
-  if (!a && !(art === 'pages' && pages.length)) { a = files.at(-1); art = a ? a.id : pages.length || vm() ? 'pages' : null; codeView = false; }
+  const tor = vm() && S.tor;
+  if (!a && !(art === 'pages' && pages.length) && !(art === 'tor' && tor)) { a = files.at(-1); art = a ? a.id : pages.length || vm() ? 'pages' : null; codeView = false; }
   $('panel').setAttribute('aria-label', vm() ? 'Pages read' : 'What Qwen made');
 
   const inPages = art === 'pages' || a?.kind === 'webpage';
-  const tabs = JSON.stringify([files.map(f => [f.id, f.name]), pages.length, vm(), art]);
+  const tabs = JSON.stringify([files.map(f => [f.id, f.name]), pages.length, vm(), art, !!tor]);
   if (tabs !== tabsKey) {
     tabsKey = tabs;
     const had = $('art-tabs').contains(document.activeElement);
-    const t = (on, name, id, tip) => h('button', { role: 'tab', 'aria-selected': String(on), tabIndex: on ? 0 : -1, title: tip, onclick: () => (id === 'pages' ? openPages() : openArtifact(id, true)) }, name);
-    $('art-tabs').replaceChildren(...files.map(f => t(f.id === art, f.name, f.id, f.path || 'From the chat')), ...(pages.length || vm() ? [t(inPages, `Pages read${pages.length ? ` (${pages.length})` : ''}`, 'pages')] : []));
+    const t = (on, name, id, tip) => h('button', { role: 'tab', 'aria-selected': String(on), tabIndex: on ? 0 : -1, title: tip, onclick: () => { if (id === 'pages') openPages(); else if (id === 'tor') { art = 'tor'; showPanel(true, true); } else openArtifact(id, true); } }, name);
+    $('art-tabs').replaceChildren(...files.map(f => t(f.id === art, f.name, f.id, f.path || 'From the chat')), ...(pages.length || vm() ? [t(inPages, `Pages read${pages.length ? ` (${pages.length})` : ''}`, 'pages')] : []), ...(tor ? [t(art === 'tor', 'Tor window', 'tor')] : []));
     const on = $('art-tabs').querySelector('[aria-selected=true]');
     on?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (had) on?.focus();
@@ -1184,11 +1199,12 @@ function renderPanel() {
 
   const version = a ? Math.min(oldVersion.get(a.id) || a.versions, a.versions) : 0;
   const code = !!a && !BINARY.has(a.kind) && (codeView || PLAIN.has(a.kind));
-  const bar = JSON.stringify([art, a?.versions, version, code, pages.length, a?.path]);
+  const inTor = art === 'tor' && tor;
+  const bar = JSON.stringify([art, a?.versions, version, code, pages.length, a?.path, torReady(), inTor && [tor.url, tor.pictures, tor.scripts]]);
   if (bar !== barKey) {
     barKey = bar;
     const f = document.activeElement, had = $('art-bar').contains(f) && (f.getAttribute('aria-label') || f.textContent);
-    $('art-bar').replaceChildren(...(a ? barOf(a, version, code, pages) : []));
+    $('art-bar').replaceChildren(...(inTor ? torBar(tor) : a ? barOf(a, version, code, pages) : []));
     if (had) [...$('art-bar').querySelectorAll('button')].find(b => !b.disabled && (b.getAttribute('aria-label') || b.textContent) === had)?.focus();
   }
 
@@ -1197,8 +1213,27 @@ function renderPanel() {
   $('art-hint').hidden = !hint;
   $('art-hint').textContent = hint;
 
-  const stage = JSON.stringify([art, version, version === a?.versions && a.rev, code, reloads, a ? S.preview : pages.map(p => p.id)]);
-  if (stage !== stageKey) { stageKey = stage; fillStage(a, version, code, pages, stage); }
+  const stage = JSON.stringify([art, version, version === a?.versions && a.rev, code, reloads, a ? S.preview : pages.map(p => p.id), inTor && [tor.state, tor.text]]);
+  if (stage !== stageKey) { stageKey = stage; leaveScreen(); if (inTor) torStage(tor); else fillStage(a, version, code, pages, stage); }
+}
+
+// The Tor window. screen.js draws it: `startScreen(canvas, key)` begins to read /api/tor and gives back what ends it.
+// The canvas exists only while it is seen, so a hidden panel asks for no pictures.
+let endScreen = null;
+function leaveScreen() { endScreen?.(); endScreen = null; }
+function torBar(tor) {
+  const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', checked: !!tor[k], onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
+  return [h('span.where', { title: tor.url }, tor.url || ''), h('span.gap'), flip('Pictures', 'pictures'), flip('Scripts', 'scripts'),
+    h('button.btn', { onclick: () => act({ do: 'tor_close' }) }, 'Close the Tor window')];
+}
+function torStage(tor) {
+  const st = $('stage');
+  st.className = 'tor';
+  if (tor.state === 'ready' && window.startScreen) {
+    const c = h('canvas', { id: 'tor-screen', tabIndex: 0, 'aria-label': 'Screen of the Tor Browser' });
+    st.replaceChildren(c);
+    endScreen = window.startScreen(c, key) || null;
+  } else st.replaceChildren(h('p.empty' + (tor.state === 'error' ? '.bad' : ''), { role: 'status' }, tor.text || (tor.state === 'starting' ? 'Starting the Tor VM. This takes a while.' : tor.state === 'error' ? 'The Tor window does not work.' : 'The Tor window is ready.')));
 }
 
 function barOf(a, version, code, pages) {
@@ -1209,7 +1244,7 @@ function barOf(a, version, code, pages) {
   if (a.kind === 'webpage') {
     const at = pages.findIndex(p => p.id === a.id) + 1;
     return [h('button.btn', { onclick: openPages }, 'All pages'), step('Page before', 'Next page', `${at} of ${pages.length}`, d => openArtifact(pages[at - 1 + d].id), at, pages.length),
-      h('span.seg', {}, seg('Page', !code, false), seg('Text', code, true)), h('span.gap'), h('button.btn', { onclick: e => copy(a.path, 'the address', e.currentTarget) }, 'Copy address')];
+      h('span.seg', {}, seg('Page', !code, false), seg('Text', code, true)), h('span.gap'), torReady() && h('button.btn', { onclick: () => openInTor(a.path) }, 'Open in Tor'), h('button.btn', { onclick: e => copy(a.path, 'the address', e.currentTarget) }, 'Copy address')].filter(Boolean);
   }
   const go = d => { const v = version + d; if (v >= a.versions) oldVersion.delete(a.id); else oldVersion.set(a.id, v); renderPanel(); };
   return [both && h('span.seg', {}, seg(a.kind === 'csv' ? 'Table' : 'Preview', !code, false), seg('Code', code, true)),
