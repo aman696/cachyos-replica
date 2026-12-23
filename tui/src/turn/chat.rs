@@ -314,6 +314,42 @@ mod tests {
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { .. })), "chat mode shows no stages: {:?}", evs);
     }
 
+    /// The engine reads again from the first byte that differs from the last request.
+    #[test]
+    fn a_request_begins_like_the_one_before() {
+        // up to the end of the messages, and what comes after them (the tools)
+        let parts = |body: &str| {
+            let end = body.find(r#"],"model""#).expect("messages come before model");
+            (body[..end].to_string(), body[end..].to_string())
+        };
+        let (port, log) = mock_server_log(vec![
+            done("one", 0),
+            done("two", 0),
+            tool("bash", r#"{"command":"echo a"}"#, 0),
+            tool("remember", r#"{"name":"board","text":"STM32F411"}"#, 0),
+            done("", 0),
+            done("three", 0),
+            done("four", 0),
+        ]);
+        let cfg = mem_cfg("prefix", port);
+        let mut h = Vec::new();
+        for (q, a) in [("q1", "one"), ("q2", "two"), ("remember the board", "three"), ("q4", "four")] {
+            events(&cfg, q, &h);
+            h.push(Turn { user: q.into(), assistant: a.into() });
+        }
+        let log: Vec<(String, String)> = log.lock().unwrap().iter().map(|b| parts(b)).collect();
+        assert_eq!(log.len(), 7);
+        assert!(log.iter().all(|l| l.1 == log[0].1), "same tools, same order");
+        // each turn after a plain one, and each step of a turn, only adds to the end
+        for i in 1..6 {
+            assert!(log[i].0.starts_with(&log[i - 1].0), "request {}: {}", i, log[i].0);
+        }
+        // the tool steps of a finished turn are left out (they are long): the same up to its question
+        let question = log[1].0.len() + r#",{"content":"two","role":"assistant"},{"content":"remember the board","role":"user"}"#.len();
+        assert_eq!(log[6].0[..question], log[5].0[..question]);
+        assert!(log[6].0[question..].starts_with(r#",{"content":"three""#) && log[6].0.contains("notes were saved in this chat"));
+    }
+
     #[test]
     fn a_cut_off_tool_call_is_explained() {
         let port = mock_server(vec![tool("write", r#"{"content":"half a fi"#, 0), done("ok", 0)]);

@@ -5,6 +5,7 @@
 mod address;
 mod fetch;
 mod html;
+mod markdown;
 mod javascript;
 mod links;
 mod pages;

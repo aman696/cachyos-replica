@@ -1,5 +1,6 @@
-//! HTML to readable text for the model, without a parser library.
+//! HTML to readable text for the model: Markdown, made by `markdown` from the pieces found here.
 
+use super::markdown::{self, markdown, Piece};
 use crate::sanitize;
 
 /// Elements that start a new line.
@@ -18,6 +19,19 @@ fn decode_entity(e: &str) -> Option<char> {
         "nbsp" => Some(' '),
         "mdash" => Some('—'),
         "ndash" => Some('–'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "deg" => Some('°'),
+        "micro" | "mu" => Some('µ'),
+        "Omega" | "ohm" => Some('Ω'),
+        "plusmn" => Some('±'),
+        "times" => Some('×'),
+        "middot" => Some('·'),
+        "bull" => Some('•'),
+        "rarr" => Some('→'),
+        "le" => Some('≤'),
+        "ge" => Some('≥'),
         "hellip" => Some('…'),
         "rsquo" | "lsquo" => Some('\''),
         "rdquo" | "ldquo" => Some('"'),
@@ -81,10 +95,10 @@ fn element_end(low: &str, name: &str, from: usize) -> Option<usize> {
     }
 }
 
-/// HTML to readable text: drops script/style/nav/etc, keeps block structure as lines. Returns (title, text).
+/// HTML to Markdown: drops script/style/nav/etc. Returns (title, text).
 pub(super) fn html_to_text(html: &str) -> (String, String) {
     let (title, text) = extract_text(html, false);
-    if text.chars().count() < 200 {
+    if text.chars().count() < 200 && html.to_ascii_lowercase().contains("<noscript") {
         // Forums (Discourse) keep the readable page in <noscript>.
         let (_, full) = extract_text(html, true);
         if full.len() > text.len() {
@@ -94,11 +108,16 @@ pub(super) fn html_to_text(html: &str) -> (String, String) {
     (title, text)
 }
 
+fn letters(s: &str) -> usize {
+    s.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
 fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
     const SKIP: [&str; 9] = ["script", "style", "noscript", "svg", "template", "nav", "footer", "iframe", "select"];
     let mut out = String::new();
     let mut title = String::new();
     let mut in_title = false;
+    let mut pieces: Vec<Piece> = Vec::new();
     let low = html.to_ascii_lowercase(); // same byte offsets as `html`
     let mut unclosed = 0; // elements without an end tag; bounded so a hostile page cannot make this quadratic
     let mut i = 0;
@@ -146,9 +165,15 @@ fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
             if BLOCK.contains(&name.as_str()) {
                 out.push('\n');
             }
+            if let Some(t) = markdown::tag(&name) {
+                pieces.push(if closing { Piece::Close(t) } else { markdown::open(t, inner) });
+            }
             continue;
         }
         let next = html[i..].find('<').map(|j| i + j).unwrap_or(b.len());
+        if !in_title {
+            pieces.push(Piece::Text(i, next));
+        }
         push_text(&mut out, &mut title, in_title, &decode_entities(&html[i..next]));
         i = next;
     }
@@ -157,8 +182,10 @@ fn extract_text(html: &str, keep_noscript: bool) -> (String, String) {
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| l.chars().count() >= 2)
         .collect();
-    let mut text = lines.join("\n");
-    text = sanitize::clean(&text);
+    let plain = lines.join("\n");
+    let md = markdown(&pieces, |a, b| decode_entities(&html[a..b]));
+    // a conversion that loses text would mislead Qwen; the plain lines have all of it
+    let text = sanitize::clean(if letters(&md) * 50 >= letters(&plain) * 49 { &md } else { &plain });
     (sanitize::clean(title.split_whitespace().collect::<Vec<_>>().join(" ").trim()), text)
 }
 
@@ -198,6 +225,40 @@ mod tests {
         let t = Instant::now();
         let (_, x) = html_to_text(&format!("{}<p>AFTER</p>", "<nav>".repeat(400_000)));
         assert!(x.contains("AFTER") && t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn the_structure_becomes_markdown() {
+        let md = |h: &str| html_to_text(h).1;
+        let table = "<table class=x><caption>Pins</caption><thead><tr><th>Pin<th>Function</tr></thead><tr><td rowspan=2>PB6<td>I2C1_SCL | T4</tr><tr><td>a long remark about it</table>after";
+        assert_eq!(md(table), "Pins\n\n| Pin | Function |\n| --- | --- |\n| PB6 | I2C1_SCL \\| T4 |\n| | a long remark about it |\n\nafter");
+        assert_eq!(md("<h2 id=a>Setup <a href='#a'>¶</a></h2><p>Set <code>a_b</code>,<br>then x_y*2 &amp; [z] at 5&nbsp;&micro;s.</p>"), "## Setup\n\nSet `a_b`,\nthen x_y*2 & [z] at 5 µs.");
+        assert_eq!(md("<ol start=3><li>one<li>two<ul><li>sub</ul></ol>"), "3. one\n4. two\n   - sub");
+        let code = "<pre><code class=\"hljs language-c\"><span>int</span> main() {\n\n\n    a[1] = b_c &lt;&lt; 2; \\\n}</code></pre>";
+        assert_eq!(md(code), "```c\nint main() {\n\n\n    a[1] = b_c << 2; \\\n}\n```");
+        assert_eq!(md("<pre>``` <div>x</div><div>y</div>\n```</pre><pre> </pre>z1"), "````\n``` \nx\ny\n\n```\n````\n\nz1");
+        // no addresses and pictures: `links` has them
+        assert_eq!(md("<p><a href='https://a.org/x' title=T>the page</a><img src='data:image/png;base64,AAAA' alt=pic></p>"), "the page");
+        // a table that only arranges the page is no table
+        assert_eq!(md("<table><tr><td><table><tr><td>menu</table><td><h1>Head</h1><p>text</table>"), "menu\n\n# Head\n\ntext");
+        assert_eq!(md("<p>\u{e02a}icon\u{e07c}</p>"), "icon", "the page cannot write kestrel's own marks");
+    }
+
+    #[test]
+    fn hostile_pages_stay_fast_and_small() {
+        let size = 400_000;
+        let mut pages: Vec<String> = ["<ul><li>", "<blockquote>", "<table>", "<table><tr><td>", "<b><p>", "<h1>", "<h1>a<li>b", "<ol><li><table>", "<pre>`", "<code>`", "<tr><td>a<td>b", "x<br>"]
+            .iter()
+            .map(|t| t.repeat(size / t.len()))
+            .collect();
+        pages.push(format!("<table>{}", "<td colspan=4000000000 rowspan=4000000000>a".repeat(size / 44)));
+        pages.push(format!("<table><tr>{}{}", "<td>a".repeat(size / 10), "<tr><td>b<td>c".repeat(size / 28))); // wide and long
+        pages.push(format!("<table><tr><td>{}<td>b{}", "long ".repeat(size / 10), "<tr><td>b<td>c".repeat(size / 28))); // one long cell
+        for p in pages {
+            let t = Instant::now();
+            let x = html_to_text(&format!("{}<p>AFTER</p>", p)).1;
+            assert!(x.contains("AFTER") && x.len() < 3 * size && t.elapsed() < Duration::from_secs(8), "{}: {} in {:?}", &p[..30], x.len(), t.elapsed());
+        }
     }
 
     #[test]
