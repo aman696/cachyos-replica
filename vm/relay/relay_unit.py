@@ -32,16 +32,16 @@ ok_all &= good; print(('PASS ' if good else 'FAIL ') + f'clamp max_tokens 1e6 ->
 ok, clean, info = R.check_request('POST', '/v1/chat/completions', body())
 good = ok and json.loads(clean)['max_tokens'] == R.MAX_TOKENS_CAP; ok_all &= good
 print(('PASS ' if good else 'FAIL ') + 'missing max_tokens gets the cap')
-# --- nested content and tool schemas (M4.3), mutations of a real captured Pi request ---
+# --- nested content and tool schemas (M4.3), mutations of a real captured agent request ---
 import copy
-golden = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'pi-request.json').read_text())
+golden = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'agent-request.json').read_text())
 def mut(f):
     r = copy.deepcopy(golden); f(r); return json.dumps(r).encode()
 def first(r, role): return next(m for m in r['messages'] if m['role'] == role)
 def first_call(r): return next(m for m in r['messages'] if m.get('tool_calls'))['tool_calls'][0]
 def set_(d, k, v): d[k] = v
 nested = [
- ('real Pi request (golden)', mut(lambda r: None), True),
+ ('real agent request (golden)', mut(lambda r: None), True),
  ('image part in user content', mut(lambda r: first(r, 'user')['content'].append({'type': 'image_url', 'image_url': {'url': 'http://x/y.png'}})), False),
  ('extra key in a text part', mut(lambda r: first(r, 'user')['content'][0].update(cache_control={'type': 'x'})), False),
  ('unknown role "function"', mut(lambda r: r['messages'].append({'role': 'function', 'name': 'x', 'content': 'y'})), False),
@@ -82,10 +82,10 @@ for eff in ('off', 'xhigh'):
 scout_tools = [{'type': 'function', 'function': {'name': 'search', 'parameters': {'type': 'object', 'properties': {'q': {'type': 'string'}}}}},
                {'type': 'function', 'function': {'name': 'note', 'parameters': {'type': 'object'}}}]
 ok_s, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=scout_tools), tool_profile='scout')
-ok_pi, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=scout_tools), tool_profile='pi')
+ok_cd, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=scout_tools), tool_profile='coding')
 ok_sb, _, _ = R.check_request('POST', '/v1/chat/completions', body(tools=[{'type': 'function', 'function': {'name': 'bash', 'parameters': {'type': 'object'}}}]), tool_profile='scout')
 ok_badp, _, _ = R.check_request('POST', '/v1/chat/completions', body(), tool_profile='unknown')
-for label, good in [('scout profile allows search/note', ok_s), ('pi profile refuses scout search tool', not ok_pi),
+for label, good in [('scout profile allows search/note', ok_s), ('coding profile refuses scout search tool', not ok_cd),
                     ('scout profile refuses bash exec tool', not ok_sb), ('unknown tool_profile refused', not ok_badp)]:
     ok_all &= good; print(('PASS ' if good else 'FAIL ') + label)
 # --- multiplexed relay (HostRelay <-> relay_guest.Port) ---

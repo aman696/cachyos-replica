@@ -36,6 +36,23 @@ fn jobs_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_JOBS_ROOT))
 }
 
+/// Remove what a run of a VM mode left: notes, page texts and logs. What the user wants to keep is saved from the chat.
+/// Also takes dark web runs of a day ago or more: a kestrel that was killed could not remove them.
+pub fn delete_job(name: &str) -> std::io::Result<()> {
+    let root = jobs_root();
+    let old = |p: &Path| p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 86_400));
+    for e in fs::read_dir(&root).into_iter().flatten().flatten() {
+        let ours = e.file_name().to_str().and_then(|n| n.strip_prefix("dark-")).is_some_and(|h| h.len() == 6 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        if ours && old(&e.path()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    match fs::remove_dir_all(root.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 /// Folders whose search VM was started by a run of this kestrel.
 static SEARCH_VM: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 

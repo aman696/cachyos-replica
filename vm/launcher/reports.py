@@ -58,7 +58,7 @@ def net_summary(path):
             f'{sum(r.get("event") == "refused" for r in recs)} refused; log {path}')
 
 def transcript(b):
-    """Readable conversation from a Pi session file (host side, no VM or Pi needed)."""
+    """Readable conversation from a session file (host side, no VM needed)."""
     lines = []
     for raw in b.decode('utf-8').splitlines():
         if not raw.strip(): continue

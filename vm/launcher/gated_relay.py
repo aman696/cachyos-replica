@@ -11,7 +11,7 @@ def make_gated_relay():
     class GatedRelay(R.HostRelay):
         """Every forwarded request first re-checks the engine on the backend port: a Strata server with --offline and no MCP,
         or this repo's scripted mock server. Anything else gets 503 and nothing is forwarded."""
-        def __init__(self, sock, port, log, logf, tool_profile='pi'):
+        def __init__(self, sock, port, log, logf, tool_profile='coding'):
             super().__init__(sock, port, log, tool_profile=tool_profile); self.logf = logf
         def gate(self):
             pid = G.listener_pid(self.backend_port)

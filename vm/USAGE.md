@@ -36,12 +36,12 @@ cachy stop c-dev
 ```toml
 name = "c-dev"                  # a-z, 0-9, '-'; up to 24 characters
 base = "base-20261216"          # a trusted base image (see trust/base-images.json)
-disks = []                      # extra trusted read-only images, e.g. ["pi-0.73.1"] → /opt/pi-0.73.1
+disks = []                      # extra trusted read-only images, e.g. ["bge-m3-int8"] → /opt/bge-m3-int8
 cpus = 2                        # 1 .. host cores - 1
 memory = "1536M"                # 256M .. half of host RAM
 storage = "4G"                  # persistent /workspace, hard limit (64M .. 64G)
 os_overlay = "1024M"            # room for OS changes; discarded at every stop
-model = false                   # true = Qwen via the relay (needs a pi-* disk)
+model = false                   # true = Qwen via the relay, on 127.0.0.1:8095 in the guest
 setup = ["git config --global init.defaultBranch main"]   # runs at every start (the OS is fresh each time)
 
 [import]                        # copied once at the next start; never shared live
@@ -93,7 +93,7 @@ Sessions are stored in `/mnt/shared/AI/vm/cachy-sessions` (an uncompressed NTFS 
 - **Refused:** symlinks, device files, and anything that looks like credentials or system state:
   - `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.netrc`
   - `.env`, `*.key`, `*.pem`, `id_*`
-  - Pi `auth.json`, `~/.claude`, `~/.codex`
+  - `~/.claude`, `~/.codex`
   - browser profiles, keyrings
   - `/proc`, `/sys`, `/etc/shadow`
 - **Limits:** 64 MiB per file, 128 MiB per start, 2000 files.
@@ -105,10 +105,6 @@ Sessions are stored in `/mnt/shared/AI/vm/cachy-sessions` (an uncompressed NTFS 
 
 ```fish
 kestrel engine                                  # start Strata
-cachy create ~/cachyos-replica/vm/examples/pi-agent.toml
-cachy start pi-agent --attach
-# inside:  pi-agent            (new conversation)
-#          pi-agent -c         (continue the last conversation, even after stop/start or a workspace rollback)
 ```
 
 Before forwarding each request, the relay re-checks the engine on port 8095. It must be a Strata server with `--offline`, no MCP configuration, variables or processes, and listening only on loopback. Otherwise the guest gets HTTP 503.
@@ -127,7 +123,7 @@ It caps `max_tokens` at 32768.
 ## Costs (measured 2026-12-16)
 
 - **Boot:** about 2 s, half of which is the full sha256 check of the base image.
-- **Idle:** QEMU 1.3–2.0% of one CPU, PSS ≈ 222 MiB (1 GiB guest), ≈ 546 MiB with Pi.
+- **Idle:** QEMU 1.3–2.0% of one CPU, PSS ≈ 222 MiB (1 GiB guest).
 - **Supervisor:** about 32 MiB RAM.
 - **Storage:** a new 1 GiB workspace takes about 17 MiB on disk; a checkpoint about 1–2 MiB; history about 8 KiB per conversation.
 

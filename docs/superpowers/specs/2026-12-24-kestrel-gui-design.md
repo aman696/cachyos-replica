@@ -54,7 +54,7 @@ All JSON. Errors: status 4xx with `{"error":"text for the user"}`. All times are
  "profile":"auto",              // auto|plain|short|deep
  "think":"auto",                // auto|off|low|normal|high
  "tools":"full",                // full|readonly|web|none
- "computer_use":true,"low_ram":false,"cwd":"/path",
+ "computer_use":true,"low_ram":false,"cwd":"/path","user":"Sam",
  "busy":false,"busy_secs":0.0,"switching":null,       // or the name of the model that starts
  "stopping":false,              // kestrel is on its way out
  "context":{"used":12345,"limit":131072},"speed":98.1,   // null before the first answer
@@ -131,7 +131,7 @@ Kept in a private temp folder (0700) that goes away at the end. Images are used 
 - `write` and `edit` of a previewable file, `open_result`, and previewable files made in this session whose path stands in the final answer become artifacts. In `kestrel gui`, `open_result` shows the file or server in the panel instead of calling `xdg-open`. Without the GUI nothing changes.
 - A changed text file (up to 1 MB) keeps up to 20 versions.
 - The preview serves the artifact's folder for relative links: files made in this session, and other files only with a style, script, font, picture, audio or video ending; no hidden files, nothing outside the folder (symlinks resolved), and never from the home folder or one above it except files made in this session.
-- HTML and SVG open the panel by themselves when finished; other kinds get a card in the chat, unless Qwen called `open_result`.
+- HTML and SVG open the panel by themselves when finished; other kinds get a line with their name in the chat, unless Qwen called `open_result`.
 - The list belongs to the chat: `/clear`, `/resume` and leaving laptop mode empty it. In the VM modes `snippet` is refused, and nothing but the pages below is shown: text of the dark web must never run in the user's browser.
 
 ## Pages that the VM read (added on the owner's wish)
@@ -144,7 +144,7 @@ The owner wants to see the web and dark web pages of a VM research in the side p
 - The preview serves them as reader pages built by kestrel: everything escaped, paragraphs and headings by simple rules, quotes that the notes used marked with `<mark>`, the address as plain text on top. Content-Security-Policy: `sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'` (no scripts at all). The frame has `sandbox=""`.
 - `open_outside` is refused for them. `source` gives the plain text.
 - Addresses are never links in answers of the VM modes: a click would open them in the normal browser, from the user's real IP. `html::render_no_links` shows each as `<span class="address">…</span>`; the page makes such a span a button that shows the page in the panel if there is a `webpage` with that `path`, otherwise a click copies the address. `html::render` also never links to a `.onion` host.
-- The panel does not open by itself for them; the chat shows one compact card "N pages read", which opens a list.
+- The panel does not open by itself for them; the chat shows one line "N pages read", which opens a list.
 
 ## Tor window (added and approved by the owner)
 

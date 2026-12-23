@@ -49,11 +49,6 @@ pub fn answer_inline(
     }
 }
 
-/// Research for code is always approved by the user before this, as `cachy-research build` requires.
-fn build_hint(name: &str) -> String {
-    format!("\n\nFor an offline VM with these notes: `cachy-research build {}`", name)
-}
-
 pub(super) fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(RouteDecision, String), String> {
     // Streaming chat: forwards thinking/tokens/usage to the UI as they arrive.
     let mut chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
@@ -97,20 +92,30 @@ pub(super) fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicB
     let name = harness::slug(if net == "tor" { "dark" } else { "web" });
     let net_label = if net == "tor" { "Tor" } else { "WARP" };
     stage(tx, "scout", format!("Starting research job {} ({})", name, net_label), StageState::Running);
-    let (job, last_err) = scout(cfg, &dec, net, name, net_label, cancel, tx)?;
+    let res = researched(cfg, prompt, &dec, net, &name, net_label, history, &mut chat, cancel, tx);
+    // However it ended: nothing of it stays on the disk.
+    if let Err(e) = harness::delete_job(&name) {
+        let _ = tx.send(TurnEvent::Activity(format!("The files of the research {} could not be deleted: {}", name, e)));
+    }
+    res.map(|answer| (dec, answer))
+}
+
+/// The research itself and the answer from it.
+#[allow(clippy::too_many_arguments)]
+fn researched(cfg: &Config, prompt: &str, dec: &RouteDecision, net: &str, name: &str, net_label: &'static str, history: &[Turn], chat: &mut harness::Chat, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<String, String> {
+    let (job, last_err) = scout(cfg, dec, net, name.to_string(), net_label, cancel, tx)?;
     let gate_ok = job.gate.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
     if !gate_ok {
         let msg = gate_problem(&job, last_err, tx);
         let _ = tx.send(TurnEvent::Token(msg.clone()));
-        return Ok((dec, msg));
+        return Ok(msg);
     }
     let notes_n = report_gate(&job, tx);
-    if let Err(msg) = approve(cfg, &dec, &job, tx) {
+    if let Err(msg) = approve(cfg, dec, &job, tx) {
         let _ = tx.send(TurnEvent::Token(msg.clone()));
-        return Ok((dec, msg));
+        return Ok(msg);
     }
-    let answer = write_answer(prompt, &dec, &job, notes_n, history, &mut chat, tx)?;
-    Ok((dec, answer))
+    write_answer(prompt, dec, &job, notes_n, history, chat, tx)
 }
 
 /// A research job in the scout VM that has ended.
@@ -189,15 +194,11 @@ fn gate_problem(job: &Job, last_err: Option<String>, tx: &Sender<TurnEvent>) -> 
         stage(tx, "scout", "Scout finished", StageState::Done);
         stage(tx, "gate", "Gate reported PROBLEMS", StageState::Failed);
         let _ = tx.send(TurnEvent::Log(harness::format_gate_summary(&job.name, &job.dir, &job.gate)));
-        return format!(
-            "Gate reported PROBLEMS — not approved automatically.\nReview {} (or inspect manually; use `cachy-research approve {} --force` only if you accept the risk).",
-            gate_md.display(),
-            job.name
-        );
+        return "The check of the results found problems, so they are not used. They are deleted. Ask again, perhaps in other words.".into();
     }
     let reason = last_err.unwrap_or_else(|| "cachy-research failed before writing gate.json".into());
     stage(tx, "scout", "Research failed", StageState::Failed);
-    format!("Research failed before the gate ran: {}\nJob dir: {}", reason, job.dir.display())
+    format!("The research failed: {}", reason)
 }
 
 /// The gate passed. Returns the number of notes it kept.
@@ -218,15 +219,13 @@ fn report_gate(job: &Job, tx: &Sender<TurnEvent>) -> u64 {
 
 /// Ask the user where it is needed. Err: what to tell them if the notes are not used.
 fn approve(cfg: &Config, dec: &RouteDecision, job: &Job, tx: &Sender<TurnEvent>) -> Result<(), String> {
-    let gate_md = job.dir.join("gate.md");
     let summary = harness::format_gate_summary(&job.name, &job.dir, &job.gate);
     let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark");
     if !seamless_ok {
         let (ctx, crx) = mpsc::channel();
         let _ = tx.send(TurnEvent::Confirm(summary, ctx));
         if !crx.recv().unwrap_or(false) {
-            let msg = format!("Stopped before approval. Review {} and run `cachy-research approve {}` when ready.", gate_md.display(), job.name);
-            return Err(msg);
+            return Err("Stopped before approval. The results are deleted.".into());
         }
         if !harness::run_research_subcmd(&cfg.repo_root, "approve", &job.name) {
             let msg = format!("Approval failed for {}.", job.name);
@@ -261,11 +260,6 @@ fn write_answer(prompt: &str, dec: &RouteDecision, job: &Job, notes_n: u64, hist
         answer.push_str(&sources);
     }
     stage(tx, "answer", "Answered", StageState::Done);
-    if dec.route == "code" {
-        let hint = build_hint(&job.name);
-        let _ = tx.send(TurnEvent::Token(hint.clone()));
-        answer.push_str(&hint);
-    }
     Ok(answer)
 }
 
@@ -437,8 +431,8 @@ mod tests {
     }
 
     #[test]
-    fn research_for_code_ends_with_a_hint_and_starts_no_builder() {
-        let Some(d) = isolated("research", "research_for_code_ends_with_a_hint_and_starts_no_builder") else { return };
+    fn research_for_code_is_approved_by_the_user() {
+        let Some(d) = isolated("research", "research_for_code_is_approved_by_the_user") else { return };
         script(
             &d.join("bin/cachy-research"),
             "#!/usr/bin/bash\ncd \"$KESTREL_TEST_DIR\"; echo \"$1 $2\" >> log\n[ $1 = run ] || exit 0\nmkdir -p jobs/$2/clean\necho '{\"ok\":true,\"notes\":1}' > jobs/$2/gate.json\n\
@@ -454,10 +448,10 @@ mod tests {
         assert!(asked.len() == 1 && !log.contains("approve"), "approved by the user only: {}", log);
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.starts_with("Stopped before approval")), "{:?}", evs);
         let ((evs, _), log) = run(true);
-        let name = log.lines().rev().find_map(|l| l.strip_prefix("approve ")).expect("approved").to_string();
+        assert!(log.lines().any(|l| l.starts_with("approve ")), "{}", log);
         assert!(!log.contains("build"), "{}", log);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "builder", .. })));
-        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.ends_with(&format!("`cachy-research build {}`", name))), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.starts_with("Use it so.")), "{:?}", evs);
     }
 
     #[test]
@@ -474,6 +468,14 @@ mod tests {
             script(&d.join("bin/cachy-research"), &format!("#!/usr/bin/bash\ncd \"$KESTREL_TEST_DIR\"\n[ $1 = run ] || exit 0\nmkdir -p jobs/$2/clean\n{}", files));
         };
         let route = r#"{"route":"web","profile":"short","query":"q","needs_research":"web","reason":""}"#;
+        // a kestrel that was killed left the first; the others are of somebody else or of a run that still goes on
+        let jobs = d.join("jobs");
+        let others = ["dark-0a1b2d", "dark-mine", "web-0a1b2c", "dark-0a1b2c3"];
+        for n in ["dark-0a1b2c"].iter().chain(&others) {
+            fs::create_dir_all(jobs.join(n)).unwrap();
+            let days = if *n == "dark-0a1b2d" { 0 } else { 2 };
+            fs::File::open(jobs.join(n)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+        }
         for (ok, yes, want) in [(true, true, true), (true, false, false), (false, true, false)] {
             gate(ok);
             let port = mock_server(vec![done(route, 0), done("It is 17.", 0)]);
@@ -481,6 +483,9 @@ mod tests {
             let (evs, _) = talk(&cfg, "which pin?", &[], Some(yes));
             let at = evs.iter().position(|e| matches!(e, TurnEvent::Pages(_)));
             assert_eq!(at.is_some(), want, "gate {} yes {}: {:?}", ok, yes, evs);
+            let mut left: Vec<String> = fs::read_dir(&jobs).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            left.sort();
+            assert_eq!(left, ["dark-0a1b2c3", "dark-0a1b2d", "dark-mine", "web-0a1b2c"], "nothing of the run stays");
             if let Some(TurnEvent::Pages(p)) = at.map(|i| &evs[i]) {
                 assert_eq!(p[..], [("https://a.com/".to_string(), "So the pin is 17.".to_string(), vec!["the pin is 17".to_string()], "The pin".to_string()), ("https://b.com/".into(), "Other.".into(), vec![], String::new())]);
                 assert!(at < evs.iter().position(|e| matches!(e, TurnEvent::Token(_))));

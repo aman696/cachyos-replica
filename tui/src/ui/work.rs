@@ -189,7 +189,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             let ends = matches!(ev, TurnEvent::Finished { .. } | TurnEvent::Idle | TurnEvent::Error(_));
             match &mut ev {
                 TurnEvent::Finished { answer, .. } => r.answer = Some(answer.clone()),
-                TurnEvent::Pages(p) => r.pages.append(p),
+                TurnEvent::Pages(p) => r.pages.extend(p.iter().cloned()),
                 _ => {}
             }
             app.apply(ev);

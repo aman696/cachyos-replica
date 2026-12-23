@@ -132,8 +132,7 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **Scheduled tasks (`tui/src/schedule/`, `scripts/kestrel-schedule`):** prompts in `schedules.toml`, run by a systemd timer (template, off by
   default) or by kestrel itself while it is open and idle. Rust and Python share the state, the lock and the rules for what is due: change both
   together. Runs are read-only (`--tools none|web|readonly`), checked when the tools are offered and again when one is called. [usage/schedules.md](usage/schedules.md).
-- **Deep search:** scout VM without execution power → `search/gate.py` on the host → Aman approves → builder VM
-  without network, with only the approved notes.
+- **Deep search:** scout VM without execution power → `search/gate.py` on the host → Aman approves.
 - No verified WARP means no internet. Tested 2026-12-19: WARP drops, port 40000 closes, curl exits 7.
 - Decisions: [docs/decisions](decisions/README.md). More detail: [docs/architecture](architecture/README.md).
 
@@ -170,7 +169,7 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 | 12-18 | Internet through WARP only; no allowlist mode | hides his home IP, stays simple |
 | 12-19 | `tor` mode for onion research; never WARP and Tor in one session | anonymity |
 | 12-19 | Normal web search through SearXNG **on WARP**, Tor only for onions | speed; Aman confirmed it is not a leak |
-| 12-19 | Scout has no execution power; host gate; builder has no network | the researching model never runs code, the coding model in the VM never gets the internet |
+| 12-19 | Scout has no execution power; host gate; builder had no network (removed with Pi, 12-24) | the researching model never runs code |
 | 12-19 | Job files on `/mnt/shared` readable from Windows; git history linked to his account | Aman accepted both |
 | 12-19 | Search engine in its own repo, **deepscout** | a project in itself |
 | 12-19 | Block-list ships **empty** | Aman writes it himself; agents must not fill it in |

@@ -1,6 +1,6 @@
 """End-to-end test of the cachy CLI with real VMs. Usage: python3 -I -B -u test_e2e.py OUTDIR
 Uses a separate CACHY_HOME on /mnt/shared (product default location), a mock model on 127.0.0.1:8095 (only when the port is free)."""
-import hashlib, json, os, pty, re, select, struct, subprocess as sp, sys, termios, fcntl, time
+import fcntl, hashlib, json, os, pty, re, select, shlex, struct, subprocess as sp, sys, termios, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 OUT = Path(sys.argv[1]).resolve(); OUT.mkdir(parents=True)
@@ -48,7 +48,7 @@ to = "/workspace/import"
 GREETING = "hello from the manifest"
 ''')
 man2 = OUT / 't2.toml'
-man2.write_text('name = "t2"\nbase = "base-20261216-node"\ndisks = ["pi-0.73.1"]\nmodel = true\ncpus = 2\nmemory = "1536M"\nstorage = "512M"\n')
+man2.write_text('name = "t2"\nbase = "base-20261216-node"\nmodel = true\ncpus = 2\nmemory = "1536M"\nstorage = "512M"\n')
 mock = None
 try:
     # ---------------- create / list / start
@@ -135,7 +135,7 @@ try:
     r = ex('t1', 'cat proj/a.txt; ls proj', check=False)
     check('after rollback: a.txt is v1 and b.txt is gone', r.stdout.split() == ['v1', 'a.txt'], r.stdout.split())
     r = cachy('rollback', 't1', '0002', check=False); check('rollback refused while running', r.returncode != 0 and 'stop the session first' in r.stderr)
-    # ---------------- conversation history independent of the OS (Pi + relay + mock)
+    # ---------------- conversation history independent of the OS (relay + mock)
     if port_free(8095):
         # gate refuses when no verified engine is listening
         cachy('create', str(man2)); cachy('start', 't2')
@@ -148,26 +148,29 @@ try:
         check('relay refuses (503) an unverified server impersonating the engine', r.stdout.strip() == '503', r.stdout)
         mock = sp.Popen([sys.executable, '-I', '-B', str(here / 'mockserver.py'), '8095'], stdout=open(OUT / 'mock.log', 'w'), stderr=sp.STDOUT)
         time.sleep(0.7)
-        t1p = 'TASK-1: Write hello.c that prints the sum of squares of 1..10, compile and run it, then change it to 1..20, compile and run it again, check that this VM has no network, and report the final number.'
-        r = ex('t2', f'pi-agent -p {json.dumps(t1p)}', check=False)
-        check('Pi task through the gated relay (mock model): edit, compile, run', 'RESULT 2870' in r.stdout, r.stdout[-300:])
+        r = ex('t2', 'curl -s -o /dev/null -w "%{http_code}" -m 10 http://127.0.0.1:8095/v1/models', check=False)
+        check('the gated relay reaches the verified (mock) engine', r.stdout.strip() == '200', r.stdout)
+        line = lambda role, text: json.dumps({'message': {'role': role, 'content': [{'type': 'text', 'text': text}]}})
+        talk = [line('user', 'TASK-1')] + [line('assistant', f'step {i}') for i in range(9)] + [line('assistant', 'RESULT 2870')]
+        put = lambda lines: ex('t2', f"printf '%s\\n' {' '.join(shlex.quote(x) for x in lines)} >> /var/lib/cachy/history/talk.jsonl")
+        put(talk)
         r = ex('t2', 'find /workspace -name "*.jsonl" | wc -l; ls /var/lib/cachy/history | wc -l')
         check('conversation lives outside the workspace (and outside the OS image)', r.stdout.split() == ['0', '1'], r.stdout.split())
-        ex('t2', 'rm -f hello')                      # keep hello.c; the binary is rebuilt in TASK-2
         cachy('checkpoint', 't2', '-m', 'after task 1')
         cachy('stop', 't2')
         hist = cachy('history', 't2').stdout
         check('stop saved the conversation on the host', re.search(r'\.jsonl: (\d+) entries', hist) and int(re.search(r'\.jsonl: (\d+) entries', hist).group(1)) >= 10, hist.strip())
         n_before = sorted(p.read_bytes() for p in (HOMEDIR / 't2' / 'history').glob('*.jsonl'))
-        cachy('start', 't2'); ex('t2', 'rm -f hello.c hello'); cachy('stop', 't2')
+        cachy('start', 't2'); ex('t2', 'touch /workspace/later'); cachy('stop', 't2')
         cachy('rollback', 't2', '0001')                # workspace back to "after task 1"; history untouched
         check('workspace rollback leaves the conversation history untouched',
               sorted(p.read_bytes() for p in (HOMEDIR / 't2' / 'history').glob('*.jsonl')) == n_before)
         cachy('start', 't2')
-        r = ex('t2', 'pi-agent -c -p "TASK-2: We are continuing the earlier session in a fresh VM. Rebuild hello.c, run it, and confirm the result you reported before."', check=False)
-        check('fresh OS: pi-agent -c continues the saved conversation (RECOVERED 2870)', 'RECOVERED 2870' in r.stdout, r.stdout[-300:])
+        r = ex('t2', 'cat /var/lib/cachy/history/talk.jsonl; ls /workspace', check=False)
+        check('fresh OS: the saved conversation is there again', 'RESULT 2870' in r.stdout and 'later' not in r.stdout, r.stdout[-300:])
+        put([line('user', 'TASK-2'), line('assistant', 'RECOVERED 2870')])
         mock.terminate(); mock.wait(); mock = None
-        check('mock model saw no protocol errors', 'MOCK_ERRORS' not in (OUT / 'mock.log').read_text())
+        check('mock engine saw no protocol errors', 'MOCK_ERRORS' not in (OUT / 'mock.log').read_text())
         tr = cachy('history', 't2', '--transcript').stdout; (OUT / 'transcript-t2.md').write_text(tr)
         check('host-side transcript readable without the VM', 'TASK-1' in tr and 'TASK-2' in tr and 'RECOVERED 2870' in tr)
     else:
