@@ -61,7 +61,9 @@ impl Desk {
         Desk { app, wire: Wire::new(), artifacts, preview: String::new(), stopping: false, opens: Vec::new(), last_open: None, chat_no, asked: None }
     }
 
-    fn first(&self) -> String {
+    fn first(&mut self) -> String {
+        // an open question appears on this page only now, too
+        self.app.question_shown();
         self.wire.full(&View { app: &self.app, artifacts: &self.artifacts, stopping: self.stopping, preview: &self.preview })
     }
 
@@ -83,6 +85,9 @@ impl Desk {
             self.artifacts.clear();
             self.opens.clear();
             self.last_open = None;
+        }
+        if !self.app.cfg.chat {
+            self.artifacts.keep_only_pages();
         }
         let news = self.artifacts.news();
         // pages of the VM are only listed

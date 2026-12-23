@@ -99,7 +99,7 @@ fn page_files_need_no_key_and_have_all_headers() {
         assert!(a.contains(&format!("img-src 'self' blob: data: http://127.0.0.1:{};", s.preview)), "{a}");
         for h in [
             "Content-Security-Policy: default-src 'none'; script-src 'self';", "frame-ancestors 'none'", "X-Content-Type-Options: nosniff\r\n",
-            "Referrer-Policy: no-referrer\r\n", "Cross-Origin-Resource-Policy: same-origin\r\n", "Cache-Control: no-store\r\n", "Connection: close\r\n",
+            "Referrer-Policy: no-referrer\r\n", "Cross-Origin-Resource-Policy: same-origin\r\n", "Cache-Control: no-store\r\n", "Connection: close\r\n", "X-DNS-Prefetch-Control: off\r\n",
         ] {
             assert!(a.contains(h), "{h} in {a}");
         }
@@ -338,13 +338,33 @@ fn garbage_is_a_bad_request_at_once() {
 #[test]
 fn too_many_connections() {
     let s = server(Limits { connections: 8, ..LIMITS });
+    // With the key, and the body does not come.
+    let head = format!("POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n{}\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n", s.app, key(&s), origin(&s));
     let idle: Vec<_> = (0..8).map(|_| connect(s.app)).collect();
-    // The ninth in the order of accepting. It must not have sent anything, or closing would reset it.
+    idle.iter().for_each(|mut c| c.write_all(head.as_bytes()).unwrap());
+    // They count as soon as the key is read; a connection opened before that would only take the place of one of them.
+    std::thread::sleep(Duration::from_millis(300));
+    // It must not have sent anything, or closing would reset it.
     assert_eq!(status(&rest(&connect(s.app))), 503);
     // The preview has its own places.
     assert_eq!(status(&raw(s.preview, format!("GET /id/1/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", s.preview).as_bytes())), 200);
     drop(idle);
     wait_until(|| status(&ask(&s, "GET /", &[], "")) == 200);
+}
+
+/// Any website can open connections to 127.0.0.1 and say nothing.
+#[test]
+fn silent_connections_do_not_lock_the_user_out() {
+    let s = server(Limits { connections: 8, ..LIMITS });
+    for port in [s.app, s.preview] {
+        let silent: Vec<_> = (0..40).map(|_| connect(port)).collect();
+        for _ in 0..20 {
+            assert_eq!(status(&post(&s, "/api/do", "application/json", "{}")), 200);
+            assert_eq!(status(&raw(s.preview, format!("GET /id/1/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", s.preview).as_bytes())), 200);
+        }
+        // the oldest went first
+        assert_eq!(rest(&silent[0]), "");
+    }
 }
 
 #[test]
@@ -367,7 +387,7 @@ fn preview_answers() {
     assert!(a.contains("Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n"), "{a}");
     assert_eq!(a.matches("Content-Security-Policy").count(), 1);
     for a in [a.as_str(), &get("GET /none", ""), &get("GET /a//b", ""), &raw(s.preview, b"garbage\r\n\r\n")] {
-        for h in ["X-Content-Type-Options: nosniff\r\n", "Referrer-Policy: no-referrer\r\n", "Cache-Control: no-store\r\n", "Access-Control-Allow-Origin: null\r\n"] {
+        for h in ["X-Content-Type-Options: nosniff\r\n", "Referrer-Policy: no-referrer\r\n", "Cache-Control: no-store\r\n", "Access-Control-Allow-Origin: null\r\n", "X-DNS-Prefetch-Control: off\r\n"] {
             assert!(a.contains(h), "{h} in {a}");
         }
     }

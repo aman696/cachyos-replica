@@ -278,7 +278,7 @@ fn only_files_of_the_folder_are_served() {
 fn headers_and_types() {
     let (d, a, _) = setup("types");
     let csp = |r: &Response| r.headers.iter().find(|h| h.0 == "Content-Security-Policy").unwrap().1.clone();
-    let rest = "default-src http://127.0.0.1:4321 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'";
+    let rest = "default-src http://127.0.0.1:4321 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'; webrtc 'block'";
     let boxed = format!("sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads; {}", rest);
     for (f, text, kind) in [
         ("a.html", "x", "text/html; charset=utf-8"), ("a.svg", "<svg/>", "image/svg+xml; charset=utf-8"), ("a.csv", "a,b", "text/plain; charset=utf-8"),
@@ -395,6 +395,15 @@ fn open_outside_and_clear() {
     assert!(news.changed && news.open.is_none() && names(&a).is_empty() && a.of_step("▶ open s").is_none() && a.open_outside(&id).is_err());
     assert_eq!(get(&a, format!("/{}/1/", id)).status, 404);
     assert!(get(&a, "/".into()).headers[0].1.contains(":4321 "), "the port stays");
+}
+
+#[test]
+fn nothing_is_written_after_the_end() {
+    let (_, a, asked) = setup("closed");
+    let id = a.snippet("html", "<b>private</b>").unwrap();
+    a.close();
+    assert!(a.open_outside(&id).is_err());
+    assert!(lock(&asked).is_empty() && lock(&a.0.temp).is_none());
 }
 
 #[test]

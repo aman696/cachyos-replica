@@ -188,6 +188,10 @@ fn a_question_is_answered_by_number_and_not_too_early() {
         assert_eq!((answer(c, 0, true), answer(c, 1, true), answer(c, 1, true)), (409, 200, 409));
         assert_eq!(first.try_recv(), Ok(true));
         let second = ask(c, 2);
+        // the pause also counts for a page that comes later
+        thread::sleep(Duration::from_millis(750));
+        lock(c.desk).first();
+        assert_eq!((answer(c, 2, true), second.try_recv().is_err()), (409, true));
         assert_eq!((answer(c, 1, false), second.try_recv().is_err()), (409, true));
         assert_eq!((answer(c, 2, false), second.try_recv()), (200, Ok(false)));
         // stopping says no
@@ -208,7 +212,8 @@ fn another_chat_drops_the_artifacts() {
     thread::scope(|sc| {
         let mut w = Work::new(sc, &engine, CatchUp::new(None));
         for (line, new) in [("/think low", false), ("/mode auto", true), ("/mode dark", false), ("/mode chat", true), ("/mode chat", false), ("/clear", true), ("/resume 1", true)] {
-            desk.artifacts.snippet("html", "<b>x</b>").unwrap();
+            // of a kind that every mode may show
+            desk.artifacts.pages(vec![("http://a.org/".into(), "text".into(), vec![])]);
             desk.look_at_artifacts();
             assert!(desk.handle(Ask::Send(line.into()), &mut w).0.is_ok());
             desk.look_at_artifacts();
@@ -489,4 +494,23 @@ fn a_chat_over_tcp() {
     // the thread that accepts closes its socket a moment after the end
     let ended = (0..200).any(|_| TcpStream::connect(("127.0.0.1", app)).is_err() || { thread::sleep(Duration::from_millis(10)); false });
     assert!(ended, "the servers have ended");
+}
+
+#[test]
+fn a_late_open_of_the_laptop_does_not_show_in_a_vm_mode() {
+    use crate::opener::Panel;
+    let mut desk = Desk::new(App::for_tests(laptop("late-open")).for_page(), Artifacts::default());
+    let engine = Mutex::new(Fake::new("qwen"));
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, &engine, CatchUp::new(None));
+        assert!(desk.handle(Ask::Send("/mode auto".into()), &mut w).0.is_ok());
+        desk.look_at_artifacts();
+        // the thread of /open runs beside the loop, and a server needs some seconds
+        desk.artifacts.show_server("http://127.0.0.1:8000/", "x");
+        desk.artifacts.pages(vec![("http://a.onion/".into(), "text".into(), vec![])]);
+        assert!(desk.look_at_artifacts());
+        let list = desk.artifacts.list();
+        let kinds: Vec<_> = list.as_arr().unwrap().iter().filter_map(|a| a.get_str("kind")).collect();
+        assert_eq!(kinds, ["webpage"]);
+    });
 }
