@@ -6,7 +6,7 @@
 mod chats;
 mod dossiers;
 mod recall;
-mod secrets;
+pub(crate) mod secrets;
 mod store;
 
 use crate::engine::ToolCall;

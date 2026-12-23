@@ -1,12 +1,15 @@
 //! Finds passwords, keys and tokens in text, so that they are never written to disk.
 
 /// `s` without the lines that look like passwords or keys, and how many there were.
-pub(super) fn redact(s: &str) -> (String, usize) {
+pub(crate) fn redact(s: &str) -> (String, usize) {
     let mut n = 0;
+    let mut in_key = false; // between the first and the last line of a private key
     let lines: Vec<&str> = s
         .lines()
         .map(|l| {
-            if secret_like(l) {
+            let edge = l.to_lowercase().contains("private key-----");
+            in_key = if edge { l.contains("BEGIN") && !l.contains("END") } else { in_key && key_body(l) };
+            if secret_like(l) || (in_key && !l.trim().is_empty()) {
                 n += 1;
                 "[removed: looked like a password or key]"
             } else {
@@ -15,6 +18,12 @@ pub(super) fn redact(s: &str) -> (String, usize) {
         })
         .collect();
     (lines.join("\n"), n)
+}
+
+/// Can this line stand inside a private key? Also as part of a diff or a quote.
+fn key_body(l: &str) -> bool {
+    let t = l.trim_start_matches(['+', '-', '>', ' ', '\t']).trim_end();
+    t.starts_with("Proc-Type:") || t.starts_with("DEK-Info:") || t.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))
 }
 
 /// Passwords, keys and tokens, by their usual shape. Rather too strict than too loose.
@@ -44,6 +53,14 @@ pub(super) fn secret_like(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::testutil::*;
+
+    #[test]
+    fn a_private_key_goes_with_its_body() {
+        let (t, n) = super::redact("a\n+-----BEGIN RSA PRIVATE KEY-----\n+Proc-Type: 4,ENCRYPTED\n+\n+abcd/efgh\n+xy==\n+-----END RSA PRIVATE KEY-----\nb");
+        assert!(n == 6 && t.starts_with("a\n[") && t.ends_with("]\nb") && !t.contains("abcd") && !t.contains("xy"), "{} {}", n, t);
+        let (t, n) = super::redact("It starts with -----BEGIN PRIVATE KEY-----\nThat is a normal line.\nword");
+        assert!(n == 1 && t.ends_with("\nThat is a normal line.\nword"), "{}", t);
+    }
 
     #[test]
     fn secrets_are_not_kept() {

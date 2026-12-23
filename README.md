@@ -44,6 +44,8 @@ Inside kestrel:
 | `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question |
 | `/compact` | Summarises the older part of the chat. Also happens by itself at about 90,000 tokens |
 | `/open` | Shows the last result again (L) |
+| `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
+| `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
 | `/resume` | Lists saved chats; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
@@ -51,9 +53,9 @@ Inside kestrel:
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
-(L) = laptop mode only. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line.
+(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line.
 
-Qwen starts by itself and stops when you leave. Notes, chats and dossiers are plain files in `~/.local/share/kestrel`.
+Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`.
 
 ## Install
 

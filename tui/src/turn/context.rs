@@ -2,7 +2,9 @@
 
 use super::gui::running_defs;
 use super::prompt::{chat_msgs, chat_tool_defs};
-use super::{deep, stage, Config, StageState, TurnEvent, NO_MODEL};
+use super::{deep, stage, Config, StageState, ToolScope, TurnEvent, NO_MODEL};
+use crate::clipboard::Clipboard;
+use crate::handoff;
 use crate::harness::Turn;
 use crate::think::Think;
 use crate::{compact, engine, json};
@@ -78,10 +80,7 @@ pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[j
     stage(tx, "compact", "Compacting the chat", StageState::Running);
     let ask = fitting(cfg, &msgs[..p.cut], 1 + 2 * p.turns, tx);
     let body = summary_request(cfg, think, &ask, mcp, ask.len());
-    let res = engine::chat_stream_full(cfg.port, &body, cancel, &mut |_| {}).and_then(|(text, calls)| match text.trim() {
-        t if calls.is_empty() && t.len() >= 40 => Ok(t.to_string()),
-        _ => Err("Qwen wrote no summary".into()),
-    });
+    let res = written(cfg, &body, cancel);
     match &res {
         Ok(s) => {
             let _ = tx.send(TurnEvent::Compacted { turns: p.turns, summary: s.clone() });
@@ -90,6 +89,14 @@ pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[j
         Err(e) => stage(tx, "compact", format!("Compacting failed ({}); oldest parts are left out instead", e), StageState::Failed),
     }
     res
+}
+
+/// Qwen's reply to a request for a summary.
+fn written(cfg: &Config, body: &str, cancel: &AtomicBool) -> Result<String, String> {
+    engine::chat_stream_full(cfg.port, body, cancel, &mut |_| {}).and_then(|(text, calls)| match text.trim() {
+        t if calls.is_empty() && t.len() >= 40 => Ok(t.to_string()),
+        _ => Err("Qwen wrote no summary".into()),
+    })
 }
 
 /// What the model can read of the part to summarise: a chat can come from a model with a larger context. Such a chat is
@@ -114,8 +121,12 @@ const SUMMARY_MAX: u64 = 6000;
 const SUMMARY_THINK: u64 = 1500;
 
 pub(super) fn summary_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], cut: usize) -> String {
-    let mut ask = msgs[..cut].to_vec();
-    ask.push(engine::msg("user", compact::ASK));
+    ask_request(cfg, think, &msgs[..cut], mcp, compact::ASK)
+}
+
+fn ask_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], ask_for: &str) -> String {
+    let mut ask = msgs.to_vec();
+    ask.push(engine::msg("user", ask_for));
     let defs = if cfg.chat { chat_tool_defs(cfg, mcp) } else { None };
     // laptop mode: the same tools and level as in the chat, or the engine would read everything again
     let effort = if cfg.chat { think.effort() } else { "" };
@@ -148,6 +159,42 @@ pub fn compact_now(cfg: &Config, history: &[Turn], cancel: &AtomicBool, tx: &Sen
         _ => TurnEvent::Idle,
     };
     let _ = tx.send(end);
+}
+
+/// `/handoff` in a long chat: Qwen writes the context first. If it cannot, the newest turns go in instead. The chat stays
+/// as it is.
+pub fn handoff_now(cfg: &Config, history: &[Turn], draft: &handoff::Draft, clip: &Clipboard, cancel: &AtomicBool, tx: &Sender<TurnEvent>) {
+    // checked by the command, too: nothing from the VM may get out this way
+    if !cfg.chat || cfg.tools != ToolScope::Full {
+        let _ = tx.send(TurnEvent::Error("/handoff works in laptop mode with all tools only".into()));
+        return;
+    }
+    stage(tx, "handoff", "Writing the handoff", StageState::Running);
+    let think = cfg.think.resolve("continue", history, deep(cfg), cfg.abliterated);
+    let res = if cfg.no_model {
+        Err(NO_MODEL.into())
+    } else {
+        let msgs = fitting(cfg, &chat_msgs(cfg, history), 1 + 2 * history.len(), tx);
+        written(cfg, &ask_request(cfg, think, &msgs, &running_defs(cfg), handoff::HANDOFF_ASK), cancel)
+    };
+    if cancel.load(Ordering::SeqCst) {
+        let _ = tx.send(TurnEvent::Error("stopped".into()));
+        return;
+    }
+    match &res {
+        Ok(_) => stage(tx, "handoff", "Handoff written", StageState::Done),
+        Err(e) => stage(tx, "handoff", format!("No summary ({}); the newest turns are used instead", e), StageState::Failed),
+    }
+    let context = res.unwrap_or_else(|_| handoff::turns(history));
+    match handoff::finish(&context, draft, cfg.mem(), clip) {
+        Ok(s) => {
+            let _ = tx.send(TurnEvent::Note(s));
+            let _ = tx.send(TurnEvent::Idle);
+        }
+        Err(e) => {
+            let _ = tx.send(TurnEvent::Error(e));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,5 +329,48 @@ mod tests {
         let evs: Vec<TurnEvent> = rx.into_iter().collect();
         assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { turns: 3, .. })), "{:?}", evs);
         assert!(matches!(evs.last(), Some(TurnEvent::Idle)), "{:?}", evs);
+    }
+
+    fn hand_over(cfg: &Config, h: &[Turn], clip: &Clipboard, cancel: bool) -> Vec<TurnEvent> {
+        let (tx, rx) = mpsc::channel();
+        let d = handoff::Draft::new("why?", "+new line".into(), h).unwrap();
+        handoff_now(cfg, h, &d, clip, &AtomicBool::new(cancel), &tx);
+        drop(tx);
+        rx.into_iter().collect()
+    }
+
+    #[test]
+    fn a_long_chat_is_handed_over_as_a_summary() {
+        let f = crate::clipboard::testutil::FakeClip::working("longchat");
+        let (port, asked) = mock_server_log(vec![done(&format!("{}\nwifi password: hunter2", SUMMARY), 0)]);
+        let evs = hand_over(&mem_cfg("handoff", port), &long_history(10), &f.clipboard(), false);
+        assert!(matches!(&evs[evs.len() - 2..], [TurnEvent::Note(n), TurnEvent::Idle] if n.contains(" 1 line removed") && n.contains("Copied")), "{:?}", evs);
+        let t = f.got();
+        assert!(t.contains(SUMMARY) && t.contains("+new line") && t.ends_with("why?") && !t.contains("aaaa") && !t.contains("hunter2"), "{}", t);
+        let b = json::parse(&asked.lock().unwrap()[0]).unwrap();
+        let msgs = b.get("messages").and_then(|m| m.as_arr()).unwrap();
+        assert_eq!((msgs.len(), msgs[21].get_str("content")), (22, Some(handoff::HANDOFF_ASK)));
+        assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })), "the chat stays as it is");
+    }
+
+    #[test]
+    fn a_handoff_without_a_summary_has_the_newest_turns() {
+        let f = crate::clipboard::testutil::FakeClip::working("nosummary");
+        let failed = |evs: &[TurnEvent]| evs.iter().any(|e| matches!(e, TurnEvent::Stage { state: StageState::Failed, .. })) && matches!(evs.last(), Some(TurnEvent::Idle));
+        assert!(failed(&hand_over(&mem_cfg("handoff2", mock_server(vec![tool("bash", "{}", 0)])), &long_history(10), &f.clipboard(), false)));
+        assert!(f.got().contains("q9") && f.got().contains("older turns left out]") && f.got().chars().count() < 18_000);
+        assert!(failed(&hand_over(&Config { no_model: true, ..mem_cfg("handoff3", 1) }, &long_history(10), &f.clipboard(), false)));
+    }
+
+    #[test]
+    fn a_stopped_or_forbidden_handoff_leaves_nothing() {
+        let f = crate::clipboard::testutil::FakeClip::working("stopped");
+        let error = |evs: Vec<TurnEvent>| matches!(evs.last(), Some(TurnEvent::Error(_)));
+        let cfg = mem_cfg("handoff4", mock_server(vec![done(SUMMARY, 0)]));
+        assert!(error(hand_over(&cfg, &long_history(10), &f.clipboard(), true)));
+        for c in [Config { chat: false, ..cfg.clone() }, Config { tools: ToolScope::Web, ..cfg.clone() }, Config { tools: ToolScope::Readonly, ..cfg.clone() }] {
+            assert!(error(hand_over(&c, &long_history(10), &f.clipboard(), false)));
+        }
+        assert!(f.got().is_empty() && !cfg.memory.unwrap().folder().join("handoffs").exists());
     }
 }

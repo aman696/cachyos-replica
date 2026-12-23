@@ -32,6 +32,15 @@ impl Memory {
         fs::rename(&tmp, file).map_err(|e| e.to_string())
     }
 
+    /// Save the text of `/handoff` under the present time (UTC).
+    pub fn save_handoff(&self, text: &str) -> Result<PathBuf, String> {
+        let dir = self.root.join("handoffs");
+        let time = iso_utc(SystemTime::now()).replace(':', "-");
+        let file = (1..).map(|i| dir.join(if i == 1 { format!("{}.md", time) } else { format!("{}-{}.md", time, i) })).find(|p| !p.exists()).unwrap_or_default();
+        self.replace("handoffs", &file, text).map_err(|e| format!("{}: {}", file.display(), e))?;
+        Ok(file)
+    }
+
     /// The Markdown files right in one folder, newest first.
     pub(super) fn md_files(&self, dir: &str) -> Vec<Note> {
         let mut v: Vec<(SystemTime, Note)> = read_dir(&self.root.join(dir))

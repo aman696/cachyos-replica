@@ -66,6 +66,9 @@ impl App {
             if cmd.eq_ignore_ascii_case("schedule") {
                 return self.schedule(arg.trim());
             }
+            if cmd.eq_ignore_ascii_case("handoff") {
+                return self.handoff(arg.trim());
+            }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
         }

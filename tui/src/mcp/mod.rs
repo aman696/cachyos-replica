@@ -187,8 +187,12 @@ fn indicator(wish: Option<&str>) -> Vec<(String, String)> {
 
 /// Only absolute folders of PATH count: never a program from the working directory.
 fn on_path(prog: &str) -> Option<PathBuf> {
+    on_path_in(&std::env::var_os("PATH")?, prog)
+}
+
+pub(crate) fn on_path_in(path: &std::ffi::OsStr, prog: &str) -> Option<PathBuf> {
     let runs = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).map(|d| d.join(prog)).find(|p| runs(p))
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(prog)).find(|p| runs(p))
 }
 
 #[cfg(test)]

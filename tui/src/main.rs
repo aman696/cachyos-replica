@@ -10,7 +10,9 @@
 //! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
 
 mod cli;
+mod clipboard;
 mod engine;
+mod handoff;
 mod harness;
 mod json;
 mod markdown;
