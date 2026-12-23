@@ -489,7 +489,7 @@ mod tests {
             d.note(&call(tool, args), "x");
             assert!(d.web, "{}", tool);
         }
-        let llama = Config { engine: crate::engine::find_model("mirothinker").unwrap(), ..cfg() };
+        let llama = Config { engine: crate::engine::Model { start: crate::engine::Start::LlamaServer { script: "x.sh".into(), file: None }, ..Default::default() }, ..cfg() };
         assert!(!may_check(&llama, &[]));
     }
 
