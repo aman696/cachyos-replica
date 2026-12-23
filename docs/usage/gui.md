@@ -9,13 +9,21 @@ kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```
 
-It starts Qwen like the screen does. End it with `/quit`, the button in the page or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+
+## The page
+
+- You write on the line. **Click the bird, press Ctrl+K or type `/` on the empty line** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
+- Below the line: where Qwen works (a click changes it), **Chats** (by date, with a search) and `+` for files.
+- A light or cool blue page with a plain line is laptop mode. A warm dark page with a barred line is a VM mode.
+- The bird hovers while Qwen works, leans forward when it needs your OK, and has ruffled feathers after an error. A yellow dot means that a task has a new result.
+- Copy, Preview and Undo appear when the mouse is over an answer, a code block or a change, or with Tab.
 
 ## The side panel
 
-- Laptop mode: pages, SVG, pictures, PDFs, Markdown, CSV, audio and video that Qwen writes, and what it opens with `open_result`. Finished HTML and SVG open by themselves (in a narrow window not while you type), the rest gets a card in the chat.
+- Laptop mode: pages, SVG, pictures, PDFs, Markdown, CSV, audio and video that Qwen writes, and what it opens with `open_result`. Finished HTML and SVG open by themselves (in a narrow window not while you type), the rest gets a line with its name in the chat; click it.
 - A text file that changes keeps up to 20 versions (files up to 1 MB).
-- `/open` opens the panel again with what was shown last.
+- `/open` (menu: More, Open the last result again) opens the panel with what was shown last. A click on the name in the panel lists everything else; versions, copy, reload, Open in browser and full width are under the three dots.
 - After a research in the VM: the text of the pages that the answer is based on, with the quotes that were used. Only text, never pictures, scripts or links, and nothing is loaded from the internet. It appears only if the result passed its check and, where kestrel asks, you said yes.
 - `/clear`, `/resume` and a change between laptop mode and a VM mode empty the panel. Your files stay.
 

@@ -35,7 +35,7 @@ function setTheme(t) {
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
 }
 setTheme(kept('theme') || 'auto');
-for (const m of document.querySelectorAll('.mark')) m.append($('bird').content.cloneNode(true));
+for (const m of [$('bird'), $('gate').querySelector('.kestrel')]) m.append($('kestrel').content.cloneNode(true));
 
 // ---------------------------------------------------------------- server
 
@@ -57,7 +57,7 @@ async function api(path, opt = {}) {
 const get = (what, args = {}) => api('get?' + new URLSearchParams({ what, ...args }));
 const post = o => api('do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 
-/** One action; a refusal or a remark is said above the input. */
+/** One action; a refusal or a remark is said below the line. */
 async function act(o) {
   try { const r = await post(o); if (r.text) say(r.text); return r; } catch (e) { say(e.message, true); return null; }
 }
@@ -66,9 +66,8 @@ const run = text => act({ do: 'send', text });
 let sayTimer = 0;
 function say(text, bad = false) {
   clearTimeout(sayTimer);
-  $('say').textContent = text;
-  $('say').classList.toggle('bad', bad);
-  if (text && !bad) sayTimer = setTimeout(() => say(''), 4000);
+  for (const e of [$('say'), $('menu-say')]) { e.textContent = text; e.classList.toggle('bad', bad); }
+  if (text && !bad) sayTimer = setTimeout(() => say(''), 5000);
 }
 
 async function copy(text, what, btn) {
@@ -83,8 +82,8 @@ function gate(title, text, cmd, retry) {
   $('gate').hidden = !title;
   $('app').inert = !!title;
   if (!title) return;
-  closeMenu();
-  for (const d of [$('ask'), $('box')]) if (d.open) d.close('gate');
+  closePopup();
+  for (const d of [$('ask'), $('box'), $('menu')]) if (d.open) d.close('gate');
   $('gate-title').textContent = title;
   $('gate-text').textContent = text;
   $('gate-cmd').textContent = cmd || '';
@@ -112,7 +111,7 @@ async function login() {
   listen();
 }
 
-let listening = null;
+let listening = null, offline = false;
 async function listen() {
   listening?.abort();
   const mine = listening = new AbortController();
@@ -129,8 +128,8 @@ async function listen() {
     if (ended || listening !== mine) return;
     if (S.stopping) return stopped(false);
     if (++tries > 6) return stopped(true);
-    $('offline').hidden = false;
-    $('offline').textContent = 'The connection to kestrel is gone. Trying again…';
+    offline = true;
+    say('The connection to kestrel is gone. Trying again…', true);
     await new Promise(ok => setTimeout(ok, Math.min(8000, 250 * 2 ** tries)));
   }
 }
@@ -171,7 +170,11 @@ function onMessage(m) {
   if (m.t === 'blocks') { readScroll(); setBlocks(m.from, m.blocks); return render({}); }
   if (m.t !== 'state') return;
   const { t, blocks, ...changed } = m;
-  if (blocks) { gate(null); if ($('app').hidden) { $('app').hidden = false; fit(); input.focus(); } $('offline').hidden = true; }
+  if (blocks) {
+    gate(null);
+    if ($('app').hidden) { $('app').hidden = false; input.focus(); }
+    if (offline) { offline = false; say(''); }
+  }
   Object.assign(S, changed);
   if ('busy_secs' in changed || changed.busy) busyFrom = Date.now() - (S.busy_secs || 0) * 1000;
   if (blocks) setBlocks(0, blocks);
@@ -184,25 +187,21 @@ const usable = () => !S.busy && !S.stopping;
 let busyFrom = 0, busyTimer = 0;
 
 function render(changed, first) {
-  if (first || 'mode' in changed || 'tools' in changed) { document.body.classList.toggle('vm', vm()); document.body.classList.toggle('limited', !allTools()); showTab(tab); }
+  document.documentElement.classList.toggle('dusk', vm());
+  document.body.classList.toggle('limited', !allTools());
   layout();
-  renderTop();
-  renderWorking();
+  renderPerch();
   if (first || 'confirm' in changed) renderConfirm();
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
+  if (first || changed.busy === false || 'mode' in changed) lookForResults();
   if (!first && changed.busy === false) {
-    refreshSide();
     const b = slots.at(-1)?.b;
     $('live').textContent = b?.k === 'answer' ? 'The answer is ready.' : b?.k === 'error' ? b.text : 'Finished.';
-  } else if (first) refreshSide();
-  if (S.stopping) { $('offline').hidden = false; $('offline').textContent = 'kestrel is closing…'; }
-  title();
+  }
+  if (S.stopping) say('kestrel is closing…', true);
+  document.title = S.confirm ? 'Your OK is needed: kestrel' : S.switching ? 'Starting a model: kestrel' : S.busy ? 'Working: kestrel' : 'kestrel';
   if (document.hidden && ('busy' in changed || 'confirm' in changed || first)) sleepSoon();
   toBottom();
-}
-
-function title() {
-  document.title = S.confirm ? 'Your OK is needed: kestrel' : S.switching ? 'Starting a model: kestrel' : S.busy ? 'Working: kestrel' : 'kestrel';
 }
 
 // ---------------------------------------------------------------- chat
@@ -231,7 +230,7 @@ function setBlocks(from, list) {
 
 const WORK = new Set(['stage', 'step', 'log', 'thinking']);
 const groups = new Map();         // first slot id -> fold of steps
-const cards = new Map();          // id of the user slot -> row of cards
+const cards = new Map();          // id of the user slot -> what was made in that turn
 const cardAt = new Map();         // artifact id -> id of the user slot, for those without a step
 
 /** What stands in the chat, in order. Elements that stay are not moved, so the reader's place and selection stay, too. */
@@ -258,8 +257,7 @@ function layout() {
       const part = slots.slice(i, end);
       for (const p of part) if (p.b.artifact) made.push(p.b.artifact);
       if (part.length > 1) {
-        const next = slots.slice(end).find(x => x.b.k === 'answer' || x.b.k === 'user');
-        want.push(workGroup(part, end === slots.length && S.busy, next?.b.k === 'answer'));
+        want.push(workGroup(part));
         live.add(s.id);
         i = end;
         continue;
@@ -267,6 +265,7 @@ function layout() {
     }
     want.push(s.el || view(s));
     if (s.b.k === 'answer') s.el.classList.toggle('live', !!S.busy && end === slots.length);
+    if (s.b.k === 'diff' && !s.el.fold.touched) { const now = !!S.busy && s.id > lastTurn; if (s.el.fold.open !== now) s.el.fold.set(now); }
     i = end;
   }
   endTurn();
@@ -278,7 +277,7 @@ function layout() {
   for (const e of want) if (e === at) at = at.nextSibling; else log.insertBefore(e, at);
   const undoable = slots.findLast(s => s.b.k === 'diff');
   for (const s of slots) if (s.b.k === 'diff') s.el.querySelector('.undo').hidden = !(s === undoable && S.undo > 0 && allTools());
-  hello();
+  showStart();
 }
 
 /** A fold whose content exists only while it is open. */
@@ -291,7 +290,7 @@ function fold(cls, fill) {
   return d;
 }
 
-function workGroup(part, running, answered) {
+function workGroup(part) {
   const id = part[0].id;
   let g = groups.get(id);
   if (!g) {
@@ -305,25 +304,15 @@ function workGroup(part, running, answered) {
   g.slots = part;
   const n = k => part.filter(s => s.b.k === k).length;
   const failed = part.filter(s => s.b.ok === false || s.b.state === 'failed').length;
-  const secs = part.reduce((t, s) => t + (s.b.secs || 0), 0);
-  const text = [n('stage') && plural(n('stage'), 'stage'), n('step') && plural(n('step'), 'step'), failed && `${failed} failed`, secs >= 1 && `${Math.round(secs)} s of thinking`].filter(Boolean).join(', ') || 'Progress';
-  g.firstChild.replaceChildren(running ? 'Working: ' + text : text);
-  g.classList.toggle('running', running);
-  const open = g.touched ? g.open : !answered || holdsSelection(g);
-  if (open !== g.open || open) g.set(open);
-  if (!open) for (const s of part) s.el = null;
+  g.firstChild.textContent = [n('stage') && plural(n('stage'), 'stage'), n('step') && plural(n('step'), 'step'), failed && `${failed} failed`].filter(Boolean).join(', ') || 'Progress';
+  if (g.open) g.set(true); else for (const s of part) s.el = null;
   return g;
-}
-
-function holdsSelection(e) {
-  const s = getSelection();
-  return !!s && !s.isCollapsed && e.contains(s.anchorNode);
 }
 
 function view(s) {
   const b = s.b;
   switch (b.k) {
-    case 'user': s.el = h('div.user', {}, b.text); break;
+    case 'user': s.el = h('h2.user', {}, b.text); break;
     case 'stage': case 'step': case 'log': s.el = h('div'); update(s); break;
     case 'thinking': {
       const f = fold('think', body => { if (body.firstChild) grow(body.firstChild, s.b.text); else body.append(document.createTextNode(s.b.text)); });
@@ -333,7 +322,13 @@ function view(s) {
       break;
     }
     case 'answer': s.el = h('article.answer', {}, h('div.md')); update(s); break;
-    case 'diff': s.el = h('section.diff'); update(s); break;
+    case 'diff': {
+      const f = fold('change', body => diffView(body, s.b.text));
+      s.el = h('div.diff', {}, f, h('button.act.undo', { onclick: () => run('/undo') }, 'Undo'));
+      s.el.fold = f;
+      update(s);
+      break;
+    }
     case 'error': s.el = h('div.error', {}, b.text); break;
     default: s.el = h('div.note', {}, b.text); if (/\S {2,}\S/.test(b.text)) s.el.classList.add('columns');
   }
@@ -359,16 +354,19 @@ function update(s, old) {
     if (el.open) el.set(true);
   } else if (b.k === 'answer') {
     if (b.html !== old?.html || !!b.md !== !!old?.md) morph(el.firstChild, fromServer(b.html, b.md != null));
-    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.btn', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy answer')));
-  } else if (b.k === 'diff') diffView(el, b.text);
-  else el.textContent = b.text;
+    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy')));
+  } else if (b.k === 'diff') {
+    const { names, plus, minus } = diffSum(b.text);
+    el.fold.firstChild.replaceChildren(names.join(', ') || 'Changes', h('span.add', { 'aria-label': plural(plus, 'line') + ' added' }, '+' + plus), h('span.del', { 'aria-label': plural(minus, 'line') + ' removed' }, '−' + minus));
+    if (el.fold.open) el.fold.set(true);
+  } else el.textContent = b.text;
 }
 
 function grow(node, text) {
   if (text.startsWith(node.data)) { if (text.length > node.data.length) node.appendData(text.slice(node.data.length)); } else node.data = text;
 }
 
-/** HTML of html.rs, with a bar on code blocks, a frame for wide tables, and addresses that can be used by keyboard. */
+/** HTML of html.rs, with its buttons on code blocks, a frame for wide tables, and addresses that can be used by keyboard. */
 function fromServer(html, done) {
   const t = document.createElement('template');
   t.innerHTML = html;
@@ -378,7 +376,7 @@ function fromServer(html, done) {
     const box = h('div.code'), code = pre.querySelector('code') || pre;
     pre.replaceWith(box);
     const canShow = ['html', 'svg', 'markdown', 'md', 'htm'].includes(lang);
-    box.append(h('div.bar', {}, h('span', {}, lang || 'text'), done && canShow && h('button.btn.preview', { 'data-act': 'preview', 'data-lang': lang }, 'Preview'), h('button.btn', { 'data-act': 'code' }, 'Copy')), pre);
+    box.append(pre, h('div.tools', {}, done && canShow && h('button.act.preview', { 'data-act': 'preview', 'data-lang': lang }, 'Preview'), h('button.act', { 'data-act': 'code' }, 'Copy')));
     pre.tabIndex = 0;
     if (done) paint(code, lang);
   }
@@ -433,48 +431,47 @@ function paint(el, lang) {
   el.replaceChildren(...out.filter(x => x !== ''));
 }
 
+function diffSum(text) {
+  const lines = text.split('\n');
+  return { names: lines.filter(l => l.startsWith('+++ ')).map(l => l.slice(4).replace(/^b\//, '').split('\t')[0]),
+    plus: lines.filter(l => l[0] === '+' && !l.startsWith('+++ ')).length, minus: lines.filter(l => l[0] === '-' && !l.startsWith('--- ')).length };
+}
 function diffView(el, text) {
-  const lines = text.replace(/\n$/, '').split('\n');
-  const names = lines.filter(l => l.startsWith('+++ ')).map(l => l.slice(4).replace(/^b\//, '').split('\t')[0]);
-  const plus = lines.filter(l => l[0] === '+' && !l.startsWith('+++ ')).length;
-  const minus = lines.filter(l => l[0] === '-' && !l.startsWith('--- ')).length;
+  const one = diffSum(text).names.length === 1;       // then its name stands in the line above
   const cls = l => /^(---|\+\+\+) /.test(l) ? 'name' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : l[0] === '@' ? 'at' : 'ctx';
-  el.replaceChildren(
-    h('div.bar', {}, h('span', {}, names.length ? names.join(', ') : 'Changes'), h('span.add', { 'aria-label': plural(plus, 'line') + ' added' }, '+' + plus), h('span.del', { 'aria-label': plural(minus, 'line') + ' removed' }, '−' + minus),
-      h('span.gap'), h('button.btn.undo', { onclick: () => run('/undo') }, 'Undo last change')),
-    h('pre', { tabIndex: 0 }, ...lines.filter(l => names.length !== 1 || !/^(---|\+\+\+) /.test(l)).map(l => h('div.' + cls(l), {}, l || ' '))));
+  el.replaceChildren(h('pre', { tabIndex: 0 }, ...text.replace(/\n$/, '').split('\n').filter(l => !one || cls(l) !== 'name').map(l => h('div.' + cls(l), {}, l || ' '))));
 }
 
 const KIND = { html: 'Web page', svg: 'Drawing', image: 'Picture', pdf: 'PDF', markdown: 'Document', code: 'Code', text: 'Text', csv: 'Table', audio: 'Sound', video: 'Video', server: 'Running site', webpage: 'Page' };
-const size = n => n < 1000 ? plural(n, 'byte') : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`;
 
+/** What Qwen made in a turn: one line each, which opens the panel. */
 function cardRow(turn, list, pages) {
   let row = cards.get(turn);
-  if (!row) cards.set(turn, row = h('div.cards'));
-  const now = JSON.stringify([list, pages.length, S.mode]);
+  if (!row) cards.set(turn, row = h('div.made'));
+  const now = JSON.stringify([list, pages.length]);
   if (row.now === now) return row;
   row.now = now;
-  row.replaceChildren(...list.map(a => h('button.card', { onclick: () => openArtifact(a.id, true) },
-    h('b', {}, a.name), h('span', {}, `${KIND[a.kind] || a.kind}${a.versions > 1 ? `, version ${a.versions}` : ''}${a.size ? `, ${size(a.size)}` : ''}`), h('i', {}, 'Open'))));
-  if (pages.length) row.append(h('button.card', { onclick: () => openPages() }, h('b', {}, plural(pages.length, 'page') + ' read'), h('span', {}, 'As text, the way the VM saw them'), h('i', {}, 'Show list')));
+  row.replaceChildren(...list.map(a => h('button', { onclick: () => openArtifact(a.id, true) }, h('b', {}, a.name), h('span', {}, `${KIND[a.kind] || a.kind}${a.versions > 1 ? `, version ${a.versions}` : ''}`))));
+  if (pages.length) row.append(h('button', { onclick: () => openPages() }, h('b', {}, plural(pages.length, 'page') + ' read')));
   return row;
 }
 
-const HELLO = {
-  chat: ['What should Qwen do?', 'It can read and change files, run commands and search the web on this laptop.', ['What takes the most space in my home folder?', 'Make a web page that shows how an RC low-pass filter works', 'Search the web: which news is there about KiCad?']],
-  vm: ['What should Qwen find out?', 'It searches from a throwaway virtual machine. It cannot see this laptop, and nothing is saved to memory.', ['Which newspapers run a SecureDrop page?', 'How do onion services work?']],
-};
-function hello() {
-  const show = !slots.some(s => s.b.k === 'user' || s.b.k === 'answer');
-  const kind = show ? vm() ? 'vm' : 'chat' : '';
-  const el = $('hello');
-  if (el.dataset.kind === kind) return;
-  el.dataset.kind = kind;
-  if (!show) return el.replaceChildren();
-  const [head, text, ideas] = HELLO[kind];
-  const mark = h('span.mark.big', { 'aria-hidden': 'true' });
-  mark.append($('bird').content.cloneNode(true));
-  el.replaceChildren(mark, h('h1', {}, head), h('p', {}, text), h('ul', {}, ...ideas.map(t => h('li', {}, h('button', { onclick: () => setInput(t) }, t)))));
+/** Before the first question: a greeting, and the line in the middle. Then the line glides down, once. */
+let said = 0;
+function showStart() {
+  const start = !S.busy && slots.every(s => s.b.k === 'note' && !s.b.text.includes('\n'));
+  const app = $('app'), was = app.classList.contains('start');
+  if (start) {
+    const t = new Date().getHours(), late = t < 5 || t > 22;
+    $('greeting').textContent = (late ? 'Still up' : t < 12 ? 'Morning' : t < 18 ? 'Afternoon' : 'Evening') + (S.user ? ', ' + S.user : '') + (late ? '?' : '.');
+    const note = slots.at(-1);
+    if (note && note.id !== said) { said = note.id; say(note.b.text); }
+  }
+  if (start === was) return;
+  const from = $('perch').getBoundingClientRect().top;
+  app.classList.toggle('start', start);
+  const way = from - $('perch').getBoundingClientRect().top;
+  if (!start && way && !still.matches) $('perch').animate([{ transform: `translateY(${way}px)` }, { transform: 'none' }], { duration: 620, easing: 'cubic-bezier(.3, 0, .15, 1)' });
 }
 
 log.addEventListener('click', e => useInChat(e, e.target));
@@ -494,7 +491,7 @@ function useAddress(address, el) {
   const items = [a && { name: 'Show the text', note: 'As the VM read it', run: () => openArtifact(a.id, true) },
     torReady() && { name: 'Open in Tor', note: 'In a Tor Browser of its own, inside a throwaway VM', run: () => openInTor(address) },
     { name: 'Copy address', run: () => copy(address, 'the address') }].filter(Boolean);
-  if (items.length > 1 && !$('box').open) openMenu(el, items); else items.at(-1).run();
+  if (items.length > 1 && !$('box').open) openPopup(el, items); else items.at(-1).run();
 }
 const torReady = () => vm() && S.tor_ready === true;
 let wantTor = false;              // opened by the user here, but not in the state yet
@@ -543,143 +540,274 @@ function toBottom() {
 $('jump').onclick = () => { follow = true; toBottom(); $('input').focus(); };
 new ResizeObserver(() => { fit(); toBottom(); }).observe(scroller);
 
-// ---------------------------------------------------------------- top bar and status
+// ---------------------------------------------------------------- the line, the bird and the row below
 
 const MODES = {
-  chat: ['Laptop', 'full access to this laptop', 'Files, commands, the web and deep research. Never the dark web.'],
-  auto: ['VM', 'no access to this laptop', 'Picks web or dark web for each question, in a throwaway VM.'],
-  direct: ['VM, no search', 'no access to this laptop', 'Answers from what the model knows. Searches nothing.'],
-  web: ['VM, web', 'no access to this laptop', 'Researches the normal web from a throwaway VM.'],
-  dark: ['Dark web VM', 'no access to this laptop', 'Researches the dark web through Tor, in a throwaway VM.'],
+  chat: ['Laptop', 'Full access to this laptop: files, commands, the web, deep research. Never the dark web.'],
+  auto: ['VM', 'Picks web or dark web for each question. No access to this laptop.'],
+  direct: ['VM, no search', 'Answers from what the model knows. No access to this laptop.'],
+  web: ['VM, web', 'Researches the normal web. No access to this laptop.'],
+  dark: ['Dark web VM', 'Researches the dark web through Tor. No access to this laptop.'],
 };
 const THINK = { auto: 'Picks by question', off: 'Answers at once', low: 'A short look first', normal: 'For most work', high: 'For hard questions, takes longer' };
 const DEPTH = { auto: 'Picks by question', plain: 'One quick search', short: 'A few sources', deep: 'Many sources and a second look, takes minutes' };
+const LIMITS = { readonly: 'only reads files', web: 'web only, no files', none: 'no tools' };
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
+const modeName = m => (MODES[m] || [m])[0];
+const still = matchMedia('(prefers-reduced-motion: reduce)');
 
-function renderTop() {
-  const m = MODES[S.mode] || [S.mode, '', ''];
-  $('mode-name').textContent = m[0];
-  $('mode-note').textContent = vm() ? m[1] : S.tools === 'full' ? m[1] : 'with limited tools';
-  $('mode-icon').setAttribute('href', vm() ? '#i-vm' : '#i-laptop');
-  $('model-name').textContent = S.switching ? `starting ${S.switching}…` : S.no_model ? 'none' : S.model;
-  $('think-name').textContent = cap(S.think);
-  $('depth-name').textContent = cap(S.profile);
-  $('model-btn').title = 'Model: ' + (S.no_model ? 'none' : S.model);
-  $('think-btn').title = 'Thinking: ' + S.think;
-  $('depth-btn').title = 'Research depth: ' + S.profile;
-  const n = S.artifacts.length;
-  $('made-n').textContent = n || '';
-  $('panel-btn').setAttribute('aria-label', vm() ? `Pages read: ${n}` : `What Qwen made: ${plural(n, 'file')}`);
-  $('panel-btn').title = (vm() ? 'Pages read' : 'What Qwen made') + ' (Alt+P)';
-  $('input').placeholder = vm() ? 'Ask, and Qwen searches from the VM' : S.tools === 'full' ? 'Ask, or say what to do on this laptop' : 'Ask anything';
-  $('attach').hidden = !allTools();
-  const c = S.context;
-  $('st-ctx').hidden = !c?.limit;
-  if (c?.limit) {
-    const k = v => v < 1000 ? v : Math.round(v / 1000) + 'k';
-    $('ctx').value = c.used / c.limit;
-    $('ctx-text').textContent = `Context ${k(c.used)} of ${k(c.limit)}`;
-    $('st-ctx').title = 'How much of this chat the model still has in view. "Compact" in the menu makes room.';
-  }
-  $('st-speed').textContent = S.speed ? `${Math.round(S.speed)} tokens/s` : '';
-  $('st-desk').textContent = S.computer_use ? 'Computer use on' : '';
-  $('st-tools').textContent = { readonly: 'Only reads files', web: 'Web only, no files', none: 'No tools' }[S.tools] || '';
-  $('st-warn').textContent = S.switching ? '' : S.no_model ? 'No model is running. Choose one at the top.' : S.engine_ok === false ? 'The model does not answer.' : '';
+/** What Qwen does now, in a few words. */
+function doing() {
+  if (S.switching) return `starting ${S.switching}`;
+  if (S.confirm) return 'waiting for your OK';
+  const b = slots.at(-1)?.b;
+  return b?.k === 'answer' ? 'writing' : b?.k === 'thinking' ? 'thinking' : b?.k === 'stage' ? b.label : b?.k === 'step' || b?.k === 'log' ? b.text : 'working';
 }
 
-function renderWorking() {
-  const on = !!S.busy;
-  $('working').hidden = !on;
-  $('stop').hidden = !on || !!S.switching;
-  $('send').hidden = on && !S.switching;
-  $('send').disabled = on;
-  $('working-stop').hidden = !S.switching;
-  $('working-stop').textContent = 'Cancel';
+let hintDoes = null;
+function renderPerch() {
+  $('mode').replaceChildren(h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
+  $('chats').hidden = $('attach').hidden = !allTools();
+  const full = S.context?.limit ? Math.round(100 * S.context.used / S.context.limit) : 0;
+  const [text, does] = S.switching ? [] : S.no_model ? ['No model is running. Choose one', () => openMenu(MODELS)] : S.engine_ok === false ? ['The model does not answer', status]
+    : full > 70 ? [`Context ${full} % full, sum up`, () => run('/compact')] : [];
+  hintDoes = does;
+  $('hint').hidden = !text;
+  $('hint').textContent = text || '';
+
+  const on = !!S.busy, bird = $('bird'), error = !on && slots.at(-1)?.b.k === 'error';
+  bird.classList.toggle('flies', on && !S.confirm);
+  bird.classList.toggle('leans', !!S.confirm);
+  bird.classList.toggle('ruffled', error);
+  document.body.classList.toggle('busy', on);
+  input.placeholder = on ? '' : 'Ask, or / for everything';
+  $('stop').hidden = !on;
+  $('stop').textContent = S.switching ? 'Cancel' : 'Stop';
+  fit();
   clearInterval(busyTimer);
+  $('doing').textContent = '';
   if (!on) return;
   const tick = () => {
     const s = Math.max(0, Math.floor((Date.now() - busyFrom) / 1000));
-    const time = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
-    $('working-text').textContent = S.switching ? `Starting ${S.switching}, ${time}. The chat stays.` : S.confirm ? 'Waiting for your OK' : `Working, ${time}`;
+    $('doing').textContent = `${doing()}, ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}`;
   };
   tick();
   busyTimer = setInterval(tick, 1000);
 }
-$('stop').onclick = $('working-stop').onclick = () => act({ do: 'stop' });
+$('stop').onclick = () => act({ do: 'stop' });
+$('hint').onclick = () => hintDoes?.();
+$('bird').onclick = () => openMenu();
+$('mode').onclick = () => openMenu(WHERE);
+$('chats').onclick = () => openMenu(CHATS);
 
-// ---------------------------------------------------------------- menus
-
-let menuBtn = null;
-/** items: {name, note, on, run, off, head, bad} */
-function openMenu(btn, items) {
-  const again = menuBtn === btn;
-  closeMenu();
-  if (again) return;
-  menuBtn = btn;
-  btn.setAttribute('aria-expanded', 'true');
-  fillMenu(items);
+/** Now and then the bird blinks, or looks behind itself. Nobody looks: no timer. */
+let lively = 0;
+function liveliness() {
+  clearTimeout(lively);
+  if (document.hidden || still.matches) return;
+  lively = setTimeout(() => {
+    const what = Math.random() < 0.7 ? 'blinks' : 'looks';
+    if (!S.busy) $('bird').classList.add(what);
+    setTimeout(() => $('bird').classList.remove(what), what === 'blinks' ? 160 : 1600);
+    liveliness();
+  }, 9000 + Math.random() * 16000);
 }
-function fillMenu(all) {
-  const items = all.filter(Boolean);
-  const m = $('menu');
-  const radio = items.some(i => 'on' in i);
-  m.replaceChildren(...items.map(i => i.head ? h('div.head', {}, i.head) : h('button' + (i.on ? '.on' : '') + (i.bad ? '.bad' : ''), {
-    role: radio ? 'menuitemradio' : 'menuitem', 'aria-checked': radio ? String(!!i.on) : null, 'aria-disabled': i.off ? 'true' : null, tabIndex: -1,
-    onclick: () => { if (i.off) return; const b = menuBtn; closeMenu(); b?.focus(); i.run(); },
-  }, h('b', {}, i.name), i.note && h('span', {}, i.note))));
+document.addEventListener('visibilitychange', liveliness);
+
+/** New results of tasks: a dot on the bird. */
+let results = 0;
+async function lookForResults() {
+  results = 0;
+  if (S.mode && allTools()) try { results = (await get('schedule')).inbox.length; } catch { /* then no dot */ }
+  $('bird').classList.toggle('news', results > 0);
+  $('bird').setAttribute('aria-label', results ? `Menu, ${plural(results, 'new task result')}` : 'Menu');
+}
+
+// ---------------------------------------------------------------- the menu: one sheet, one field, one list
+
+// A page is { find, rows(words), more(words) }. A row is { name, note, value, on, off, bad, gap, keep, run | page }, { head } or { text }.
+// `more` comes later, from the server. `keep`: the menu stays open.
+let stack = [], rows = [], at = 0, fillNo = 0;
+let filled = false, go = false;   // Enter before the list is there waits for it
+const menu = $('menu'), find = $('find');
+
+function openMenu(page = MAIN) {
+  if (S.confirm) return;
+  closePopup();
+  closePicker();
+  stack = [page];
+  if (!menu.open) menu.showModal();
+  showMenuPage();
+}
+function showMenuPage() {
+  find.value = '';
+  clearTimeout(findTimer);
+  go = false;
+  find.placeholder = stack.at(-1).find;
+  $('back').hidden = stack.length < 2;
+  if (!offline) say('');
+  fillMenu();
+}
+function menuBack() { stack.pop(); if (stack.length) showMenuPage(); else menu.close(); }
+
+async function fillMenu(stay = -1) {
+  const no = ++fillNo, page = stack.at(-1), q = find.value.trim().replace(/^\//, '').toLowerCase();
+  let list;
+  filled = false;
+  try {
+    list = await page.rows(q);
+    if (no === fillNo) drawMenu(list, stay);
+    const more = q && page.more && await page.more(q);
+    if (more?.length && no === fillNo) drawMenu([...list, ...more], at);
+  } catch (e) { if (no === fillNo) drawMenu([...(list || []), { text: e.message }], stay); }
+}
+const hits = (list, q) => q ? list.filter(r => r.name && q.split(/\s+/).every(w => `${r.name} ${r.value || ''} ${r.note || ''} ${r.keys || ''}`.toLowerCase().includes(w))) : list;
+
+function drawMenu(list, stay = -1) {
+  rows = list.filter(r => r && r.name);
+  let n = 0;
+  $('rows').replaceChildren(...list.filter(Boolean).map(r => r.head ? h('h3', {}, r.head) : r.text ? h('p', {}, r.text)
+    : h('div.row' + (r.gap ? '.gap-above' : '') + (r.bad ? '.bad' : ''), { id: 'row-' + n++, role: 'option', 'aria-disabled': r.off ? 'true' : null, 'aria-current': r.on ? 'true' : null, onclick: () => useRow(r) },
+      h('b', {}, r.name), r.value && h('i', {}, r.value), r.note && h('span', {}, r.note))));
+  if (!list.filter(Boolean).length) $('rows').replaceChildren(h('p', {}, 'Nothing has this name.'));
+  at = Math.min(stay >= 0 ? stay : Math.max(0, rows.findIndex(r => r.on)), rows.length - 1);
+  markRow();
+  if (stay < 0 && at <= 0) $('rows').scrollTop = 0;
+  filled = true;
+  if (go) { go = false; useRow(rows[at]); }
+}
+function markRow() {
+  [...$('rows').querySelectorAll('.row')].forEach((e, i) => { e.setAttribute('aria-selected', String(i === at)); if (i === at) e.scrollIntoView({ block: 'nearest' }); });
+  if (at >= 0) find.setAttribute('aria-activedescendant', 'row-' + at); else find.removeAttribute('aria-activedescendant');
+}
+function useRow(r) {
+  if (!r || r.off) return;
+  if (r.page) { stack.push(r.page); return showMenuPage(); }
+  if (!r.keep) { menu.close(); input.focus(); }
+  r.run();
+}
+let findTimer = 0;
+find.addEventListener('input', () => {
+  clearTimeout(findTimer);
+  filled = go = false;
+  if (stack.at(-1).slow) findTimer = setTimeout(fillMenu, 180); else fillMenu();
+});
+$('back').onclick = () => { menuBack(); find.focus(); };
+menu.addEventListener('keydown', e => {
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, PageDown: Math.min(at + 8, rows.length - 1), PageUp: Math.max(at - 8, 0) }[e.key];
+  if (to !== undefined && rows.length) { e.preventDefault(); at = (to + rows.length) % rows.length; markRow(); }
+  else if (e.key === 'Enter') { e.preventDefault(); if (e.repeat || e.target === $('back')) { if (!e.repeat) menuBack(); } else if (filled) useRow(rows[at]); else go = true; }
+  else if (e.key === 'Escape' || (e.key === 'Backspace' && !find.value && stack.length > 1)) { e.preventDefault(); e.stopPropagation(); menuBack(); }
+});
+menu.addEventListener('cancel', e => e.preventDefault());
+menu.addEventListener('click', e => { if (e.target === menu) menu.close(); });
+menu.addEventListener('close', () => { clearTimeout(findTimer); go = false; fillNo++; $('rows').replaceChildren(); });
+
+const wait = () => S.busy && { text: 'Qwen is working. Stop it or wait to change this.' };
+const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: S.busy, run: () => k !== now && run(`/${cmd} ${k}`) }));
+const modeRows = () => Object.entries(MODES).map(([k, m]) => ({ name: k === 'auto' ? 'VM, picks by itself' : m[0], note: m[1], on: S.mode === k, off: S.busy || (k !== 'chat' && S.tools !== 'full'), keys: 'mode ' + k, run: () => setMode(k) }));
+
+const WHERE = { find: 'Where Qwen works', rows: q => [wait(), ...hits(modeRows(), q), S.tools !== 'full' && { text: 'This session was started with --tools, which works in laptop mode only.' }] };
+const THINKING = { find: 'How much Qwen thinks', rows: q => [wait(), vm() && { text: 'Used in laptop mode only. The VM has its own setting.' }, ...hits(choices('think', S.think, THINK), q)] };
+const RESEARCH = { find: 'How deep Qwen researches', rows: q => [wait(), ...hits(choices('profile', S.profile, DEPTH), q)] };
+const COLOURS = { find: 'Colours', rows: q => hits(Object.entries({ auto: 'As the system', light: 'Light', dark: 'Dark' }).map(([k, name]) => ({ name, on: (kept('theme') || 'auto') === k, keep: true, run: () => { setTheme(k); fillMenu(); } })), q) };
+const MODELS = {
+  find: 'Models',
+  async rows(q) {
+    const d = await get('models');
+    return [wait(), ...hits(d.models.map(m => ({ name: m.name, value: m.name === d.default ? 'default' : '', note: [m.description, m.server && 'Laptop mode only.'].filter(Boolean).join(' '), on: !S.no_model && m.name === S.model,
+      off: S.busy || (m.server && ['auto', 'direct', 'dark'].includes(S.mode)), run: () => (S.no_model || m.name !== S.model) && run('/model ' + m.name) })), q),
+    ...hits((d.skipped || []).map(m => ({ name: m.name, note: 'Cannot be used: ' + m.why, off: true })), q), { text: 'Changing takes a while. The chat stays.' }];
+  },
+};
+const MORE = {
+  find: 'More',
+  rows: q => hits([
+    { name: 'Copy the last answer', keys: 'copy', run: copyLast },
+    !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
+    { name: allThinking ? 'Hide all thinking' : 'Show all thinking', value: 'Alt+T', run: toggleThinking },
+    { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: S.busy, run: () => run('/compact') },
+    !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: S.busy, run: () => run('/diff') },
+    !vm() && { name: 'Undo the last file changes', keys: 'undo', off: S.busy || !S.undo, run: () => run('/undo') },
+    !vm() && { name: 'Open the last result again', keys: 'open', off: S.busy, run: () => run('/open') },
+    allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
+    allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
+    !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
+    { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
+};
+const mainRows = () => [
+  { name: 'New chat', value: 'Alt+N', keys: 'clear', run: newChat },
+  allTools() && { name: 'Chats', keys: 'resume', page: CHATS },
+  { name: 'Where Qwen works', value: modeName(S.mode), keys: 'mode', gap: true, page: WHERE },
+  { name: 'Model', value: S.no_model ? 'none' : S.model, page: MODELS },
+  { name: 'Thinking', value: cap(S.think), page: THINKING },
+  { name: 'Research', value: cap(S.profile), keys: 'profile', page: RESEARCH },
+  allTools() && { name: 'Notes', keys: 'memory', gap: true, page: NOTES },
+  allTools() && { name: 'Dossiers', page: DOSSIERS },
+  allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
+  { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
+  { name: 'Colours', value: { auto: 'As the system', light: 'Light', dark: 'Dark' }[kept('theme') || 'auto'], page: COLOURS },
+  { name: 'Status', run: status },
+  { name: 'More', page: MORE },
+  { name: 'Quit kestrel', bad: true, gap: true, run: quit },
+].filter(Boolean);
+const COMMANDS = /^(mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help)\b/;
+const MAIN = {
+  find: 'Search, or choose',
+  rows(q) {
+    if (!q) return mainRows();
+    const as = (label, list) => list.map(r => ({ ...r, name: `${label}: ${r.name}`, note: '', keys: `${r.keys || ''} ${label}` }));
+    const all = [...mainRows(), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
+    const first = r => `${r.name} ${r.keys || ''}`.toLowerCase().split(' ').some(w => w === q) ? 0 : r.name.toLowerCase().startsWith(q) ? 1 : 2;
+    const typed = find.value.trim().replace(/^\//, '');
+    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: S.busy, run: () => run('/' + typed) }].filter(Boolean);
+  },
+  async more(q) {
+    if (!allTools()) return [];
+    await new Promise(ok => setTimeout(ok, 150));
+    if (find.value.trim().replace(/^\//, '').toLowerCase() !== q) return [];
+    const list = (await get('chats', { q })).chats.slice(0, 8).map(chatRow(true));
+    return list.length ? [{ head: 'Chats' }, ...list] : [];
+  },
+};
+
+// ---------------------------------------------------------------- a small list at a button
+
+let popupBtn = null;
+/** items: { name, note, on, off, run } */
+function openPopup(btn, items) {
+  const again = popupBtn === btn;
+  closePopup();
+  if (again) return;
+  popupBtn = btn;
+  btn.setAttribute('aria-expanded', 'true');
+  const m = $('popup');
+  m.replaceChildren(...items.filter(Boolean).map(i => h('button', { role: 'menuitem', 'aria-disabled': i.off ? 'true' : null, 'aria-current': i.on ? 'true' : null, tabIndex: -1,
+    onclick: () => { if (i.off) return; closePopup(); if (btn.isConnected) btn.focus(); i.run(); } }, h('b', {}, i.name), i.note && h('span', {}, i.note))));
   m.hidden = false;
-  const r = menuBtn.getBoundingClientRect(), up = r.bottom > innerHeight * 0.6;      // low on the page it opens upwards
+  const r = btn.getBoundingClientRect(), up = r.bottom > innerHeight * 0.6;       // low on the page it opens upwards
   m.style.top = up ? '' : r.bottom + 6 + 'px';
   m.style.bottom = up ? innerHeight - r.top + 6 + 'px' : '';
   m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
   m.style.maxHeight = (up ? r.top : innerHeight - r.bottom) - 20 + 'px';
-  (m.querySelector('.on') || m.querySelector('button'))?.focus();
+  (m.querySelector('[aria-current]') || m.querySelector('button'))?.focus();
 }
-function closeMenu() {
-  if (!menuBtn) return;
-  menuBtn.setAttribute('aria-expanded', 'false');
-  menuBtn = null;
-  $('menu').hidden = true;
+function closePopup() {
+  if (!popupBtn) return;
+  popupBtn.setAttribute('aria-expanded', 'false');
+  popupBtn = null;
+  $('popup').hidden = true;
 }
-$('menu').addEventListener('keydown', e => {
-  const all = [...$('menu').querySelectorAll('button')], at = all.indexOf(document.activeElement);
-  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+$('popup').addEventListener('keydown', e => {
+  const all = [...$('popup').querySelectorAll('button')], i = all.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
   if (to !== undefined) { e.preventDefault(); all.at(to % all.length)?.focus(); }
-  if (e.key === 'Tab') { const b = menuBtn; closeMenu(); b?.focus(); }
+  if (e.key === 'Tab') { const b = popupBtn; closePopup(); b?.focus(); }
 });
-document.addEventListener('pointerdown', e => { if (menuBtn && !$('menu').contains(e.target) && !menuBtn.contains(e.target)) closeMenu(); });
-addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME') closeMenu(); });
+document.addEventListener('pointerdown', e => { if (popupBtn && !$('popup').contains(e.target) && !popupBtn.contains(e.target)) closePopup(); });
+addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME') closePopup(); });
 
-const wait = () => S.busy && { head: 'Qwen is working. Stop it or wait to change this.' };
-const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: S.busy, run: () => k !== now && run(`/${cmd} ${k}`) }));
-
-$('mode-btn').onclick = () => openMenu($('mode-btn'), [wait(),
-  ...Object.entries(MODES).map(([k, m]) => ({ name: k === 'auto' ? 'VM, picks by itself' : m[0], note: k === 'chat' ? 'Full access to this laptop: files, commands, the web, deep research. Never the dark web.' : m[2], on: S.mode === k, off: S.busy || (k !== 'chat' && S.tools !== 'full'), run: () => setMode(k) })),
-  S.tools !== 'full' && { head: 'Started with --tools, which works in laptop mode only.' }]);
-$('think-btn').onclick = () => openMenu($('think-btn'), [wait(), vm() && { head: 'Used in laptop mode only. The VM has its own setting.' }, ...choices('think', S.think, THINK)]);
-$('depth-btn').onclick = () => openMenu($('depth-btn'), [wait(), { head: 'How deep Qwen researches' }, ...choices('profile', S.profile, DEPTH)]);
-$('model-btn').onclick = async () => {
-  openMenu($('model-btn'), [{ head: 'Reading the list…' }]);
-  if (!menuBtn) return;
-  let d;
-  try { d = await get('models'); } catch (e) { d = { models: [], skipped: [], error: e.message }; }
-  if (menuBtn !== $('model-btn')) return;
-  fillMenu([wait(), d.error && { head: d.error },
-    ...d.models.map(m => ({ name: m.name + (m.name === d.default ? ' (default)' : ''), note: [m.description, m.server && 'Laptop mode only.'].filter(Boolean).join(' '), on: !S.no_model && m.name === S.model, off: S.busy || (m.server && ['auto', 'direct', 'dark'].includes(S.mode)), run: () => (S.no_model || m.name !== S.model) && run('/model ' + m.name) })),
-    ...(d.skipped || []).map(m => ({ name: m.name, note: 'Cannot be used: ' + m.why, off: true })),
-    { head: 'Changing takes a while. The chat stays.' }]);
-};
-
-$('more-btn').onclick = () => openMenu($('more-btn'), [
-  { name: 'Copy the last answer', run: copyLast },
-  !vm() && { name: 'Hand over to a cloud AI', note: 'This chat as one text, without what looks like a password', off: S.busy, run: handoff },
-  { name: 'Compact', note: 'Sum up the older part of this chat to make room', off: S.busy, run: () => run('/compact') },
-  !vm() && { name: 'Show the last file changes', off: S.busy, run: () => run('/diff') },
-  { name: allThinking ? 'Hide all thinking' : 'Show all thinking', run: toggleThinking },
-  { name: 'Status', run: status },
-  { name: 'Commands and keys', run: help },
-  { name: 'Colours: ' + { auto: 'as the system', light: 'light', dark: 'dark' }[kept('theme') || 'auto'], note: 'Click to change', run: () => { const o = ['auto', 'light', 'dark']; setTheme(o[(o.indexOf(kept('theme') || 'auto') + 1) % 3]); $('more-btn').click(); } },
-  { name: 'Quit kestrel', bad: true, run: quit }]);
+// ---------------------------------------------------------------- what the rows do
 
 async function setMode(to) {
   const from = S.mode;
@@ -699,6 +827,10 @@ async function until(ok) {
   return ok();
 }
 
+function copyCode() {
+  const code = [...log.querySelectorAll('.answer')].at(-1)?.querySelectorAll('.code pre');
+  if (code?.length) copy([...code].at(-1).textContent.replace(/\n$/, ''), 'the last code block'); else say('The last answer has no code block.', true);
+}
 function copyLast() {
   const a = slots.findLast(s => s.b.k === 'answer' && s.b.md);
   if (a) copy(a.b.md, 'the last answer'); else say('There is no answer to copy yet.', true);
@@ -717,10 +849,9 @@ async function quit() {
   if (await question('Quit kestrel?', 'This stops kestrel and the model that it started. Closing only this tab leaves it running.', 'Quit')) act({ do: 'quit' });
 }
 function help() {
-  const keys = [['Enter', 'Send'], ['Shift+Enter, Alt+Enter', 'New line'], ['Esc', 'Stop, or close what is open'], ['Up in an empty box', 'Earlier questions'], ['PgUp, PgDn', 'Scroll the chat'], ['Alt+N', 'New chat'], ['Alt+S', 'Sidebar'], ['Alt+P', 'Side panel'], ['Alt+T', 'Show or hide thinking']];
-  dialog('Commands and keys', [h('h3', {}, 'Keys'), h('dl', {}, ...keys.flatMap(([k, t]) => [h('dt', {}, k), h('dd', {}, t)])),
-    h('h3', {}, 'Commands'), h('dl', {}, ...COMMANDS.flatMap(c => [h('dt', {}, '/' + c[0] + (c[1] ? ' ' + c[1] : '')), h('dd', {}, c[2])])),
-    h('p', {}, '@path puts a file into the question. @path:10-20 takes only these lines.')], [], 'wide');
+  const list = o => h('dl', {}, ...Object.entries(o).flatMap(([k, t]) => [h('dt', {}, k), h('dd', {}, t)]));
+  dialog('Commands and keys', [list({ 'Click the bird, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up on the empty line': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
+    h('p', {}, '@path puts a file into the question. @path:10-20 takes only these lines.'), h('p', {}, 'The commands of the terminal work here, too: type them whole, for example /think high.')], [], 'wide');
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -758,9 +889,9 @@ function renderConfirm() {
   if (!c) { askId = null; clearTimeout(askTimer); if (ask.open) { ask.close(); $('input').focus(); } return; }
   if (c.id === askId && ask.open) return;
   askId = c.id;
-  closeMenu();
+  closePopup();
   closePicker();
-  if ($('box').open) $('box').close();
+  for (const d of [$('box'), menu]) if (d.open) d.close();
   // "why\ntool\n  name: value…": each value in its own box, so its line breaks can be shown and cannot pose as another line.
   const lines = c.text.replace(/\s+$/, '').split('\n');
   const args = lines.slice(2).map(l => /^ {2}([\w.-]{1,60}): (.*)$/.exec(l));
@@ -817,6 +948,7 @@ let back = -1;                    // place in the earlier questions
 let sending = false;
 
 function fit() {
+  $('send').hidden = !!S.busy || !(input.value.trim() || files.length);
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
 }
@@ -827,12 +959,18 @@ function setInput(t) {
   input.focus();
   sessionStorage.setItem('draft', t);
 }
-input.addEventListener('input', () => { back = -1; fit(); sessionStorage.setItem('draft', input.value); if ($('say').classList.contains('bad')) say(''); pick(); });
+input.addEventListener('input', () => {
+  if (input.value === '/') { setInput(''); return openMenu(); }
+  back = -1;
+  fit();
+  sessionStorage.setItem('draft', input.value);
+  if ($('say').classList.contains('bad') && !offline) say('');
+  pick();
+});
 input.addEventListener('click', pick);
 input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closePicker(); }, 150));
 
-$('composer').addEventListener('submit', e => { e.preventDefault(); submit(); });
-$('composer').addEventListener('pointerdown', e => { if (e.target === e.currentTarget || e.target.className === 'row') { e.preventDefault(); input.focus(); } });
+$('perch').addEventListener('submit', e => { e.preventDefault(); submit(); });
 
 async function submit() {
   const text = input.value.trim();
@@ -844,7 +982,6 @@ async function submit() {
   if (pic && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   sending = true;
-  $('send').disabled = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
     if (text) { sent = [...sent.filter(t => t !== text), text].slice(-50); sessionStorage.setItem('sent', JSON.stringify(sent)); }
@@ -857,7 +994,6 @@ async function submit() {
     say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
-  $('send').disabled = !!S.busy;
 }
 
 input.addEventListener('keydown', e => {
@@ -876,39 +1012,9 @@ input.addEventListener('keydown', e => {
   } else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); scroller.scrollBy({ top: scroller.clientHeight * (e.key === 'PageUp' ? -0.85 : 0.85) }); }
 });
 
-// name, argument, what it does, what the page does itself ('fill': put it into the input), works in the VM modes
-const COMMANDS = [
-  ['mode', '', 'Laptop or VM: where Qwen works', () => $('mode-btn').click(), 1],
-  ['model', '', 'Choose another model, the chat stays', () => $('model-btn').click(), 1],
-  ['think', '', 'How much Qwen thinks', () => $('think-btn').click(), 1],
-  ['profile', '', 'How deep research goes', () => $('depth-btn').click(), 1],
-  ['clear', '', 'Start a new chat', () => newChat(), 1],
-  ['resume', 'WORDS', 'Go on with a saved chat', () => openSide('chats')],
-  ['open', '', 'Open the last result again'],
-  ['copy', '', 'Copy the last answer', () => copyLast(), 1],
-  ['copy code', '', 'Copy the last code block of the last answer'],
-  ['see', 'QUESTION', 'Show Qwen the picture on the clipboard', 'fill'],
-  ['diff', '', 'What the last turn changed in files'],
-  ['undo', '', 'Take back the file changes of the last turn'],
-  ['handoff', 'QUESTION', 'This chat as one text for a cloud AI', () => handoff()],
-  ['memory', '', 'Saved notes', () => openSide('notes')],
-  ['dossier', '', 'Kept answers with their sources', () => openSide('dossiers')],
-  ['dossier save', 'NAME', 'Keep the last answer', () => saveDossier()],
-  ['schedule', '', 'Tasks that run by themselves, and their results', () => openSide('tasks')],
-  ['compact', '', 'Sum up the older part of this chat to make room', null, 1],
-  ['status', '', 'Settings and free memory', () => status(), 1],
-  ['help', '', 'All commands and keys', () => help(), 1],
-  ['quit', '', 'Stop kestrel and the model', () => quit(), 1],
-];
-
 let picks = [], picked = 0, pickNo = 0, pickSpan = null;
 async function pick() {
   const no = ++pickNo, at = input.selectionStart, before = input.value.slice(0, at);
-  if (/^\/[\w ]*$/.test(before) && at === input.value.length) {
-    const q = before.slice(1).toLowerCase();
-    const list = COMMANDS.filter(c => c[0].startsWith(q) && (c[4] || !vm()));
-    return showPicks(list.map(c => ({ name: '/' + c[0], arg: c[1], note: c[2], use: () => useCommand(c) })), 'Commands');
-  }
   const m = /(?:^|\s)@([^\s"]*|"[^"\n]*)$/.exec(before);
   if (!m || !allTools()) return closePicker();
   await new Promise(r => setTimeout(r, 90));
@@ -919,16 +1025,11 @@ async function pick() {
   pickSpan = [at - m[1].length - 1, at];
   showPicks(d.files.map(f => ({ name: f.path, use: () => { input.setRangeText(f.token + ' ', ...pickSpan, 'end'); setInput(input.value); } })), d.partial ? 'Files (not all)' : 'Files');
 }
-function useCommand(c) {
-  if (c[3] === 'fill') return setInput(`/${c[0]} `);
-  setInput('');
-  if (c[3]) c[3](); else run('/' + c[0]);
-}
 function showPicks(list, head) {
   picks = list;
   picked = 0;
   if (!list.length) return closePicker();
-  $('picker').replaceChildren(h('div.head', {}, head), ...list.map((p, i) => h('div.opt', { id: 'opt-' + i, role: 'option', onpointerdown: e => { e.preventDefault(); picked = i; usePick(); } }, h('b', {}, p.name), p.arg && h('i', {}, p.arg), p.note && h('span', {}, p.note))));
+  $('picker').replaceChildren(h('div.head', {}, head), ...list.map((p, i) => h('div.opt', { id: 'opt-' + i, role: 'option', onpointerdown: e => { e.preventDefault(); picked = i; usePick(); } }, p.name)));
   $('picker').setAttribute('aria-label', head);
   $('picker').hidden = false;
   markPick();
@@ -970,6 +1071,7 @@ async function addFiles(list) {
 function dropFile(it) { if (it.url) URL.revokeObjectURL(it.url); files = files.filter(f => f !== it); showFiles(); }
 function showFiles() {
   $('files').replaceChildren(...files.map(f => h('span.file', {}, f.url && h('img', { src: f.url, alt: '' }), h('span', {}, f.name + (f.state === 'loading' ? ' …' : '')), iconBtn('close', 'Remove ' + f.name, () => { dropFile(f); input.focus(); }))));
+  fit();
 }
 $('attach').onclick = () => $('file').click();
 $('file').onchange = () => { addFiles([...$('file').files]); $('file').value = ''; };
@@ -981,125 +1083,89 @@ document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e
 
 document.addEventListener('keydown', e => {
   if (ask.open || $('box').open || !$('gate').hidden || e.target.id === 'tor-screen') return;
+  if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); return menu.open ? menu.close() : openMenu(); }
+  if (menu.open) return;
   if (e.key === 'Escape') {
-    if (menuBtn) { const b = menuBtn; closeMenu(); b.focus(); }
-    else if (!$('shade').hidden) toggleSide(false);
+    if (popupBtn) { const b = popupBtn; closePopup(); b.focus(); }
     else if (S.busy) act({ do: 'stop' });
     else if (document.body.classList.contains('full')) setFull(false);
     else if (covers() && !$('panel').hidden) showPanel(false);
     return;
   }
-  const f = e.altKey && !e.ctrlKey && !e.metaKey && { n: newChat, s: () => toggleSide(), p: () => togglePanel(), t: toggleThinking }[e.key.toLowerCase()];
+  const f = e.altKey && !e.ctrlKey && !e.metaKey && { n: newChat, p: togglePanel, t: toggleThinking }[e.key.toLowerCase()];
   if (f) { e.preventDefault(); return f(); }
-  if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); if (!input.value) setInput('/'); input.focus(); pick(); }
+  if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); openMenu(); }
 });
 
-// ---------------------------------------------------------------- sidebar
+// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, tasks
 
-let tab = kept('tab') || 'chats';
-const list = $('side-list');
-const covers = () => innerWidth < 900;
-const isDrawer = () => innerWidth < ($('panel').hidden ? 900 : 1240);
-let drawerOpen = false;
-
-function fitWindow() {
-  const d = isDrawer();
-  if (!d) drawerOpen = false;
-  document.body.classList.toggle('drawer', d);
-  const open = d ? drawerOpen : kept('side') !== 'off';
-  $('side').hidden = !open;
-  $('shade').hidden = !(d && open);
-  $('side-btn').setAttribute('aria-expanded', String(open));
-}
-function toggleSide(open = $('side').hidden) {
-  if (isDrawer()) drawerOpen = open; else kept('side', open ? 'on' : 'off');
-  fitWindow();
-  if (open) { refreshSide(); if (isDrawer()) $('new').focus(); } else input.focus();
-}
-function openSide(t) { toggleSide(true); showTab(t); (t === 'chats' ? $('chat-search') : $('tab-' + t)).focus(); }
-const leaveDrawer = () => { if (drawerOpen) toggleSide(false); };
-$('side-btn').onclick = () => toggleSide();
-$('shade').onclick = () => toggleSide(false);
-addEventListener('resize', () => { fitWindow(); closeMenu(); });
-
-function showTab(t) {
-  tab = t;
-  kept('tab', t);
-  for (const b of $('side-tabs').children) { const on = b.dataset.tab === t; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
-  list.setAttribute('aria-labelledby', 'tab-' + t);
-  $('chat-search').hidden = t !== 'chats' || !allTools();
-  refreshSide();
-}
-$('side-tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); };
-$('side-tabs').onkeydown = e => {
-  const all = [...$('side-tabs').children], d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (d) { const b = all[(all.findIndex(x => x.dataset.tab === tab) + d + all.length) % all.length]; showTab(b.dataset.tab); b.focus(); }
-};
-
-let sideNo = 0;
-async function refreshSide() {
-  if (!S.mode) return;
-  const no = ++sideNo;
-  if (allTools()) get('schedule').then(d => { const n = d.inbox.length; $('inbox-n').textContent = n; $('inbox-n').hidden = !n; $('inbox-n').title = plural(n, 'new result'); }).catch(() => {});
-  else $('inbox-n').hidden = true;
-  if ($('side').hidden) return;
-  if (vm()) return list.replaceChildren(h('p.empty', {}, 'Saved chats, notes, dossiers and tasks belong to laptop mode. This chat is not saved.'));
-  let kids;
-  try { kids = await SIDE[tab](); } catch (e) { kids = [h('p.empty', {}, e.message)]; }
-  if (no !== sideNo) return;
-  const had = list.contains(document.activeElement) && document.activeElement.dataset.k;
-  list.replaceChildren(...kids);
-  if (had) [...list.querySelectorAll('[data-k]')].find(b => b.dataset.k === had)?.focus();
-}
 /** Times of saved chats are UTC. */
-function when(t) {
-  const d = typeof t === 'number' ? new Date(t * 1000) : new Date(t.replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
-  if (isNaN(d)) return String(t);
+const date = t => typeof t === 'number' ? new Date(t * 1000) : new Date(t.replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
+const clock = d => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+function day(d) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  return days === 0 ? `Today ${time}` : days === 1 ? `Yesterday ${time}` : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: days > 300 ? 'numeric' : undefined });
 }
-const entry = (head, note, onclick) => h('button.entry', { onclick, 'data-k': head + note, title: head }, h('b', {}, head), note && h('span', {}, note));
+const when = t => { const d = date(t); return isNaN(d) ? String(t) : `${day(d)} ${clock(d)}`; };
 
-const SIDE = {
-  async chats() {
-    const q = $('chat-search').value.trim();
-    const { chats } = await get('chats', { q });
-    if (!chats.length) return [h('p.empty', {}, q ? `No chat has "${q}".` : 'No saved chats yet. Every chat in laptop mode is kept here.')];
-    return chats.map(c => entry(c.title || 'Without a title', `${when(c.time)}, ${plural(c.turns, 'turn')}`, async () => {
-      if (S.busy) return say('Qwen is still working. Stop it first, then open another chat.');
-      if (await act({ do: 'resume', name: c.name })) { follow = true; leaveDrawer(); input.focus(); }
-    }));
+const chatRow = withDay => c => ({
+  name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: S.busy,
+  async run() { if (await act({ do: 'resume', name: c.name })) { follow = true; toBottom(); } },
+});
+const CHATS = {
+  find: 'Search all chats',
+  slow: true,
+  async rows(q) {
+    const { chats } = await get('chats', { q: find.value.trim() });
+    if (!chats.length) return [{ text: q ? 'No chat has these words.' : 'No saved chats yet. Every chat in laptop mode is kept here.' }];
+    if (q) return [wait(), ...chats.map(chatRow(true))];
+    const out = [wait()];
+    let last = '';
+    for (const c of chats) {
+      const d = day(date(c.time));
+      if (d !== last) out.push({ head: last = d });
+      out.push(chatRow(false)(c));
+    }
+    return out;
   },
-  async notes() {
+};
+const NOTES = {
+  find: 'Notes',
+  async rows(q) {
     const { notes, folder } = await get('notes');
-    if (!notes.length) return [h('p.empty', {}, 'No notes yet. Tell Qwen "remember that…" and it writes one.')];
-    return [...notes.map(n => entry(n.name, n.about, () => reader(n.name, () => get('note', { name: n.name }), [forgetBtn(n.name)]))), folder && h('p.empty', {}, 'Kept in ' + folder)].filter(Boolean);
+    if (!notes.length) return [{ text: 'No notes yet. Tell Qwen "remember that…" and it writes one.' }];
+    return [...hits(notes.map(n => ({ name: n.name, note: n.about, keep: true, run: () => reader(n.name, () => get('note', { name: n.name }), [forgetBtn(n.name)]) })), q), folder && { text: 'Kept in ' + folder }];
   },
-  async dossiers() {
+};
+const DOSSIERS = {
+  find: 'Dossiers',
+  async rows(q) {
     const { dossiers } = await get('dossiers');
-    return [h('button.btn.wide', { onclick: saveDossier }, 'Save the last answer'),
-      ...dossiers.map(d => entry(d.name, d.about, () => reader(d.name, () => get('dossier', { name: d.name })))),
-      ...(dossiers.length ? [] : [h('p.empty', {}, 'No dossiers yet. A dossier is an answer kept with its sources.')])];
+    return [...hits([{ name: 'Save the last answer', note: 'With its question and sources', keep: true, run: saveDossier }, ...dossiers.map((d, i) => ({ name: d.name, note: d.about, gap: !i, keep: true, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))], q),
+      !dossiers.length && { text: 'No dossiers yet. A dossier is an answer kept with its sources.' }];
   },
-  async tasks() {
+};
+const TASKS = {
+  find: 'Tasks',
+  async rows(q) {
     const { tasks, inbox } = await get('schedule');
-    const cmd = (c, name) => async () => { if (await act({ do: 'schedule', cmd: c, name })) refreshSide(); };
-    return [inbox.length && h('h3', {}, 'New results'), ...inbox.map(r => entry(r.name, when(r.time), () => reader(r.name, () => get('run', { name: r.file }), [], refreshSide))),
-      tasks.length && h('h3', {}, 'Tasks'),
-      ...tasks.map(t => h('div.job' + (t.paused ? '.paused' : ''), {}, h('b', {}, t.name), h('span', {}, t.when), h('span', {}, [t.state, t.tools && `tools: ${t.tools}`].filter(Boolean).join(', ')),
-        h('div', {}, h('button.btn', { onclick: cmd(t.paused ? 'resume' : 'pause', t.name), 'data-k': 'p' + t.name }, t.paused ? 'Resume' : 'Pause'), h('button.btn', { onclick: () => { if (S.busy) return say('Qwen is still working. Run the task afterwards.'); leaveDrawer(); cmd('run', t.name)(); }, 'data-k': 'r' + t.name }, 'Run now'),
-          h('button.btn.bad', { onclick: async () => { if (await question(`Delete the task ${t.name}?`, 'It will not run again. Its saved results stay.', 'Delete')) cmd('delete', t.name)(); } }, 'Delete')))),
-      !tasks.length && h('p.empty', {}, 'No tasks yet. Ask Qwen, for example: "every morning at 8, look for new KiCad releases".')].filter(Boolean);
+    return [inbox.length && !q && { head: 'New results' }, ...hits(inbox.map(r => ({ name: r.name, value: when(r.time), keep: true, run: () => reader(r.name, () => get('run', { name: r.file }), [], () => { fillMenu(at); lookForResults(); }) })), q),
+      tasks.length && !q && { head: 'Tasks' }, ...hits(tasks.map(t => ({ name: t.name, value: t.paused ? 'paused' : '', note: [t.when, t.paused ? '' : t.state].filter(Boolean).join(', '), page: taskPage(t.name) })), q),
+      !tasks.length && { text: 'No tasks yet. Ask Qwen, for example: "every morning at 8, look for new KiCad releases".' }];
   },
 };
-let searchTimer = 0;
-$('chat-search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(refreshSide, 200); };
-$('chat-search').onkeydown = e => { if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('button')?.focus(); } };
-list.onkeydown = e => {
-  const d = { ArrowDown: 1, ArrowUp: -1 }[e.key], all = [...list.querySelectorAll('button')];
-  if (d) { e.preventDefault(); (all[all.indexOf(document.activeElement) + d] || (d < 0 && !$('chat-search').hidden ? $('chat-search') : null))?.focus(); }
-};
+const taskPage = name => ({
+  find: name,
+  async rows(q) {
+    const t = (await get('schedule')).tasks.find(x => x.name === name);
+    if (!t) return [{ text: 'This task is gone.' }];
+    const cmd = (c, then) => async () => { if (await act({ do: 'schedule', cmd: c, name })) then(); };
+    return [{ text: [t.when, t.state, t.tools && `tools: ${t.tools}`].filter(Boolean).join(', ') }, ...hits([
+      { name: 'Run now', off: S.busy, run: cmd('run', () => {}) },
+      { name: t.paused ? 'Resume' : 'Pause', keep: true, run: cmd(t.paused ? 'resume' : 'pause', () => fillMenu(at)) },
+      { name: 'Delete', bad: true, keep: true, run: async () => { if (await question(`Delete the task ${name}?`, 'It will not run again. Its saved results stay.', 'Delete')) cmd('delete', menuBack)(); } }], q)];
+  },
+});
 
 async function reader(head, load, buttons = [], after) {
   try {
@@ -1118,29 +1184,27 @@ function forgetBtn(name) {
   b.onclick = async () => {
     if (!b.sure) { b.sure = true; b.textContent = 'Really forget it? It cannot come back'; return; }
     $('box').close();
-    if (await act({ do: 'note_forget', name })) refreshSide();
+    if (await act({ do: 'note_forget', name })) fillMenu();
   };
   return b;
 }
 async function saveDossier() {
   const name = await question('Save the last answer', 'It is kept as a dossier, with its question and sources.', 'Save', { ask: 'Name, for example lora-range', need: true });
-  if (name && await act({ do: 'dossier_save', name })) refreshSide();
+  if (name && await act({ do: 'dossier_save', name })) fillMenu();
 }
 async function newChat() {
   if (!usable()) return say('Qwen is still working. Stop it first.');
   if (vm() && S.turns > 0 && !await question('Start a new chat?', 'Chats with the VM are not saved. This one is gone afterwards.', 'Start a new chat')) return;
-  if (await act({ do: 'new' })) { follow = true; leaveDrawer(); input.focus(); }
+  if (await act({ do: 'new' })) { follow = true; input.focus(); }
 }
-$('new').onclick = newChat;
-
 // ---------------------------------------------------------------- side panel
 
 const SANDBOX = 'allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads';
 const BINARY = new Set(['image', 'pdf', 'audio', 'video', 'server']);
 const PLAIN = new Set(['code', 'text']);
 const webpages = () => S.artifacts.filter(a => a.kind === 'webpage');
-const made = () => S.artifacts.filter(a => a.kind !== 'webpage');
-let art = null;                   // id of what is shown, 'pages' for the list of web pages
+const covers = () => innerWidth < 900;
+let art = null;                   // id of what is shown, 'pages' for the list of web pages, 'tor' for the Tor window
 let codeView = false, reloads = 0, filter = '';
 const oldVersion = new Map();     // artifact id -> the version that the user went back to
 
@@ -1161,54 +1225,32 @@ function openArtifact(id, focus) {
 function openPages() { art = 'pages'; showPanel(true, true); }
 function togglePanel() { showPanel($('panel').hidden, true); }
 function showPanel(open, focus) {
-  $('panel').hidden = !open;
-  $('grip').hidden = !open;
-  document.body.classList.toggle('paneled', open);
+  $('panel').hidden = $('grip').hidden = !open;
   if (!open) { setFull(false); leaveScreen(); $('stage').replaceChildren(); stageKey = ''; if (covers() || focus) input.focus(); }
-  fitWindow();
   renderPanel();
-  if (open && focus) ($('art-tabs').querySelector('[aria-selected=true]') || $('panel-close')).focus({ preventScroll: true });
+  if (open && focus) $('art-bar').querySelector('button')?.focus({ preventScroll: true });
 }
 function setFull(on) {
   document.body.classList.toggle('full', on);
-  $('full').setAttribute('aria-pressed', String(on));
-  $('chat').inert = on;
+  $('page').inert = on;
 }
-$('panel-btn').onclick = togglePanel;
-$('panel-close').onclick = () => showPanel(false, true);
-$('full').onclick = () => setFull(!document.body.classList.contains('full'));
 
-let barKey = '', stageKey = '', tabsKey = '';
+let barKey = '', stageKey = '';
 function renderPanel() {
-  $('panel-btn').setAttribute('aria-expanded', String(!$('panel').hidden));
   if ($('panel').hidden) return;
-  const pages = webpages(), files = made();
+  const pages = webpages(), files = S.artifacts.filter(a => a.kind !== 'webpage'), tor = vm() && S.tor;
   let a = S.artifacts.find(x => x.id === art);
-  const tor = vm() && S.tor;
   if (!a && !(art === 'pages' && pages.length) && !(art === 'tor' && tor)) { a = files.at(-1); art = a ? a.id : pages.length || vm() ? 'pages' : null; codeView = false; }
-  $('panel').setAttribute('aria-label', vm() ? 'Pages read' : 'What Qwen made');
-
-  const inPages = art === 'pages' || a?.kind === 'webpage';
-  const tabs = JSON.stringify([files.map(f => [f.id, f.name]), pages.length, vm(), art, !!tor]);
-  if (tabs !== tabsKey) {
-    tabsKey = tabs;
-    const had = $('art-tabs').contains(document.activeElement);
-    const t = (on, name, id, tip) => h('button', { role: 'tab', 'aria-selected': String(on), tabIndex: on ? 0 : -1, title: tip, onclick: () => { if (id === 'pages') openPages(); else if (id === 'tor') { art = 'tor'; showPanel(true, true); } else openArtifact(id, true); } }, name);
-    $('art-tabs').replaceChildren(...files.map(f => t(f.id === art, f.name, f.id, f.path || 'From the chat')), ...(pages.length || vm() ? [t(inPages, `Pages read${pages.length ? ` (${pages.length})` : ''}`, 'pages')] : []), ...(tor ? [t(art === 'tor', 'Tor window', 'tor')] : []));
-    const on = $('art-tabs').querySelector('[aria-selected=true]');
-    on?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (had) on?.focus();
-  }
-
+  const inTor = art === 'tor' && tor, inPages = art === 'pages' || a?.kind === 'webpage';
   const version = a ? Math.min(oldVersion.get(a.id) || a.versions, a.versions) : 0;
   const code = !!a && !BINARY.has(a.kind) && (codeView || PLAIN.has(a.kind));
-  const inTor = art === 'tor' && tor;
-  const bar = JSON.stringify([art, a?.versions, version, code, pages.length, a?.path, torReady(), inTor && [tor.url, tor.pictures, tor.scripts, tor.state === 'error']]);
+
+  const bar = JSON.stringify([art, a?.name, a?.versions, version, code, files.map(f => f.name), pages.length, torReady(), !!tor, inTor && [tor.url, tor.pictures, tor.scripts, tor.state === 'error']]);
   if (bar !== barKey) {
     barKey = bar;
     const f = document.activeElement, had = $('art-bar').contains(f) && (f.getAttribute('aria-label') || f.textContent);
-    $('art-bar').replaceChildren(...(inTor ? torBar(tor) : a ? barOf(a, version, code, pages) : []));
-    if (had) [...$('art-bar').querySelectorAll('button')].find(b => !b.disabled && (b.getAttribute('aria-label') || b.textContent) === had)?.focus();
+    $('art-bar').replaceChildren(...barOf(a, version, code, files, pages, tor));
+    if (had) ([...$('art-bar').querySelectorAll('button, input')].find(b => (b.getAttribute('aria-label') || b.textContent) === had) || $('art-bar').querySelector('button')).focus();
   }
 
   const hint = inTor ? (tor.state === 'ready' ? torNote || 'Click the screen to type there. Press Esc twice to leave it.' : '') : inPages && pages.length ? 'Text of the page as the VM read it. No pictures, scripts or links. Marked: used in the answer.'
@@ -1218,6 +1260,38 @@ function renderPanel() {
 
   const stage = JSON.stringify([art, version, version === a?.versions && a.rev, code, reloads, a ? S.preview : pages.map(p => p.id), inTor && [tor.state, tor.text]]);
   if (stage !== stageKey) { stageKey = stage; leaveScreen(); if (inTor) torStage(tor); else fillStage(a, version, code, pages, stage); }
+}
+
+/** The name (a click lists the rest), two words, one small list, close. */
+function barOf(a, version, code, files, pages, tor) {
+  const inTor = art === 'tor' && tor, page = a?.kind === 'webpage';
+  const others = [...files.map(f => ({ name: f.name, on: f.id === art, run: () => openArtifact(f.id, true) })),
+    pages.length && { name: `Pages read (${pages.length})`, on: page || art === 'pages', run: openPages }, tor && { name: 'Tor window', on: inTor, run: () => { art = 'tor'; showPanel(true, true); } }].filter(Boolean);
+  const name = inTor ? 'Tor window' : a ? a.name : art === 'pages' ? 'Pages read' : 'Side panel';
+  const word = (text, on, set) => h('button.word', { 'aria-pressed': String(on), onclick: () => { codeView = set; renderPanel(); } }, text);
+  const out = [others.length > (page ? 0 : 1) ? h('button.name', { 'aria-haspopup': 'menu', title: 'Show something else', onclick: e => openPopup(e.currentTarget, others) }, name) : h('span.name', {}, name)];
+  if (page) out.push(word('Page', !code, false), word('Text', code, true));
+  else if (a && !BINARY.has(a.kind) && !PLAIN.has(a.kind)) out.push(word(a.kind === 'csv' ? 'Table' : 'Preview', !code, false), word('Code', code, true));
+  if (a && version < a.versions) out.push(h('span.old', {}, `Version ${version} of ${a.versions}`));
+  out.push(h('span.gap'));
+  if (inTor) out.push(...torSwitches(tor));
+  else if (a) out.push(iconBtn('more', 'More for this file', e => openPopup(e.currentTarget, page ? pageItems(a, pages) : fileItems(a, version, code)), { 'aria-haspopup': 'menu' }));
+  out.push(iconBtn('close', 'Close the side panel', () => showPanel(false, true)));
+  if (inTor) out.push(h('span.where', { title: tor.url }, tor.url || ''));
+  return out;
+}
+const fullItem = () => !covers() && { name: document.body.classList.contains('full') ? 'Beside the chat' : 'Full width', run: () => setFull(!document.body.classList.contains('full')) };
+function pageItems(a, pages) {
+  const i = pages.indexOf(a), go = d => () => openArtifact(pages[i + d].id, true);
+  return [{ name: 'All pages', run: openPages }, { name: 'Next page', off: i + 1 >= pages.length, run: go(1) }, { name: 'Page before', off: i < 1, run: go(-1) },
+    { name: 'Copy address', run: () => copy(a.path, 'the address') }, torReady() && { name: 'Open in Tor', run: () => openInTor(a.path) }, fullItem()];
+}
+function fileItems(a, version, code) {
+  const go = v => () => { if (v >= a.versions) oldVersion.delete(a.id); else oldVersion.set(a.id, v); renderPanel(); };
+  return [a.versions > 1 && { name: 'Older version', note: `Now ${version} of ${a.versions}`, off: version <= 1, run: go(version - 1) }, a.versions > 1 && { name: 'Newer version', off: version >= a.versions, run: go(version + 1) },
+    !BINARY.has(a.kind) && { name: 'Copy the text', run: async () => { try { copy((await get('source', { artifact: a.id, version })).text, 'the text'); } catch (e) { say(e.message, true); } } },
+    !code && a.kind !== 'csv' && { name: 'Reload', run: () => { reloads++; renderPanel(); } },
+    { name: ['html', 'svg', 'server', 'markdown', 'pdf'].includes(a.kind) ? 'Open in browser' : 'Open in its app', run: () => act({ do: 'open_outside', artifact: a.id }) }, fullItem()];
 }
 
 // The Tor window. screen.js draws it: `startScreen(canvas, key)` begins to read /api/tor and gives back what ends it.
@@ -1234,10 +1308,9 @@ function onScreen(s) {
   if (note !== torNote) { torNote = note; renderPanel(); }
 }
 function leaveScreen() { endScreen?.(); endScreen = null; }
-function torBar(tor) {
-  const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', checked: !!tor[k], disabled: tor.state === 'error', onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
-  return [h('span.where', { title: tor.url }, tor.url || ''), h('span.gap'), flip('Pictures', 'pictures'), flip('Scripts', 'scripts'),
-    h('button.btn', { onclick: () => act({ do: 'tor_close' }) }, 'Close the Tor window')];
+function torSwitches(tor) {
+  const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', 'aria-label': name, checked: !!tor[k], disabled: tor.state === 'error', onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
+  return [flip('Pictures', 'pictures'), flip('Scripts', 'scripts'), h('button.word', { onclick: () => act({ do: 'tor_close' }) }, 'Close the Tor window')];
 }
 function torStage(tor) {
   const st = $('stage');
@@ -1251,24 +1324,6 @@ function torStage(tor) {
     st.replaceChildren(h('p.error', { role: 'alert' }, tor.text || 'The Tor window does not work.'),
       h('button.btn', { onclick: () => torOpen(tor.url, tor.pictures, tor.scripts) }, 'Try again'));
   } else st.replaceChildren(h('p.empty', { role: 'status' }, tor.text || (tor.state === 'starting' ? 'Starting the Tor VM. This takes a while.' : 'The Tor window is ready.')));
-}
-
-function barOf(a, version, code, pages) {
-  const seg = (name, on, set) => h('button', { 'aria-pressed': String(on), onclick: () => { codeView = set; renderPanel(); } }, name);
-  const step = (l, r, text, go, at, max) => h('span.stepper', {}, iconBtn('left', l, () => go(-1), { disabled: at <= 1 }), h('span', {}, text), iconBtn('right', r, () => go(1), { disabled: at >= max }));
-  const both = !BINARY.has(a.kind) && !PLAIN.has(a.kind);
-  const copyText = async e => { const b = e.currentTarget; try { copy((await get('source', { artifact: a.id, version })).text, 'the text', b); } catch (x) { say(x.message, true); } };
-  if (a.kind === 'webpage') {
-    const at = pages.findIndex(p => p.id === a.id) + 1;
-    return [h('button.btn', { onclick: openPages }, 'All pages'), step('Page before', 'Next page', `${at} of ${pages.length}`, d => openArtifact(pages[at - 1 + d].id), at, pages.length),
-      h('span.seg', {}, seg('Page', !code, false), seg('Text', code, true)), h('span.gap'), torReady() && h('button.btn', { onclick: () => openInTor(a.path) }, 'Open in Tor'), h('button.btn', { onclick: e => copy(a.path, 'the address', e.currentTarget) }, 'Copy address')].filter(Boolean);
-  }
-  const go = d => { const v = version + d; if (v >= a.versions) oldVersion.delete(a.id); else oldVersion.set(a.id, v); renderPanel(); };
-  return [both && h('span.seg', {}, seg(a.kind === 'csv' ? 'Table' : 'Preview', !code, false), seg('Code', code, true)),
-    a.versions > 1 && step('Older version', 'Newer version', `Version ${version} of ${a.versions}`, go, version, a.versions),
-    h('span.gap'), !BINARY.has(a.kind) && h('button.btn', { onclick: copyText }, 'Copy'),
-    !code && a.kind !== 'csv' && iconBtn('reload', 'Reload', () => { reloads++; renderPanel(); }),
-    h('button.btn', { onclick: () => act({ do: 'open_outside', artifact: a.id }) }, icon('out'), ['html', 'svg', 'server', 'markdown', 'pdf'].includes(a.kind) ? 'Open in browser' : 'Open in its app')].filter(Boolean);
 }
 
 /** Only what is shown exists: a preview that is left stops, and its memory is free again. */
@@ -1329,7 +1384,7 @@ function pageList(pages) {
   const ul = h('div.pages');
   const fill = () => {
     const q = filter.toLowerCase(), hit = pages.filter(p => (p.name + ' ' + p.path).toLowerCase().includes(q));
-    ul.replaceChildren(...hit.map(p => h('button.entry', { onclick: () => openArtifact(p.id, true), title: p.path }, h('b', {}, p.name), h('span', {}, host(p.path)))), ...(hit.length ? [] : [h('p.empty', {}, `No page has "${filter}".`)]));
+    ul.replaceChildren(...hit.map(p => h('button', { onclick: () => openArtifact(p.id, true), title: p.path }, h('b', {}, p.name), h('span', {}, host(p.path)))), ...(hit.length ? [] : [h('p.empty', {}, `No page has "${filter}".`)]));
   };
   if (pages.length <= 8) filter = '';
   fill();
@@ -1338,7 +1393,7 @@ function pageList(pages) {
 
 const grip = $('grip');
 function setWidth(px) {
-  const w = Math.round(Math.max(320, Math.min(innerWidth - ($('side').hidden ? 0 : $('side').offsetWidth) - 360, px)));
+  const w = Math.round(Math.max(320, Math.min(innerWidth - 380, px)));
   $('app').style.setProperty('--panel', (100 * w / innerWidth).toFixed(2) + 'vw');
   grip.setAttribute('aria-valuenow', String(Math.round(100 * w / innerWidth)));
   return w;
@@ -1354,16 +1409,13 @@ grip.onkeydown = e => {
   if (d) { e.preventDefault(); setWidth($('panel').offsetWidth + d); kept('panel', $('app').style.getPropertyValue('--panel')); }
 };
 if (/^[\d.]+vw$/.test(kept('panel') || '')) $('app').style.setProperty('--panel', kept('panel'));
-$('art-tabs').onkeydown = e => {
-  const all = [...$('art-tabs').children], d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (d && all.length) { e.preventDefault(); all[(all.indexOf(document.activeElement) + d + all.length) % all.length].click(); }
-};
 
 // ---------------------------------------------------------------- start
 
 $('gate-btn').onclick = () => { gate('Opening kestrel', ''); if (key) listen(); else login(); };
 addEventListener('hashchange', () => { if (/^#[ck]=/.test(location.hash)) login(); });
-addEventListener('focus', refreshSide);
+addEventListener('focus', lookForResults);
+addEventListener('resize', closePopup);
 setInput(sessionStorage.getItem('draft') || '');
-fitWindow();
+liveliness();
 login();

@@ -249,7 +249,7 @@ class Kestrel:
         self.notes = [{"name": "editor", "about": "Uses helix, tabs of 4"}, {"name": "esp32-board", "about": "DevKit V1, the ADC pins that are free"}]
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
-                  "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
+                  "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
                   "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True}
         self.blocks = []
 
@@ -585,10 +585,13 @@ addEventListener('load', () => { window.startScreen ||= (canvas, key) => {
   return () => { document.body.dataset.screen = 'ended'; };
 }; });
 const type = t => { const i = $$('#input'); i.focus(); i.value = t; i.setSelectionRange(t.length, t.length); i.dispatchEvent(new Event('input')); };
-const steps = { model: () => $$('#model-btn').click(), mode: () => $$('#mode-btn').click(), think: () => $$('#think-btn').click(), depth: () => $$('#depth-btn').click(), more: () => $$('#more-btn').click(),
-  slash: () => type('/'), files: () => type('look at @src'), side: () => $$('#side-btn').click(), notes: () => $$('#tab-notes').click(), tasks: () => $$('#tab-tasks').click(),
-  panel: () => $$('#panel-btn').click(), code: () => { $$('#panel-btn').click(); [...document.querySelectorAll('#art-tabs button')][0].click(); [...document.querySelectorAll('.seg button')][1].click(); },
-  pages: () => $$('.cards .card').click(), page: () => { $$('.cards .card').click(); setTimeout(() => $$('.pages .entry').click(), 100); }, full: () => { $$('#panel-btn').click(); $$('#full').click(); } };
+const row = t => [...document.querySelectorAll('#rows .row')].find(r => r.textContent.startsWith(t))?.click();
+const inMenu = (...t) => { $$('#bird').click(); t.forEach((x, i) => setTimeout(() => row(x), 200 * (i + 1))); };
+const word = t => [...document.querySelectorAll('#art-bar .word')].find(b => b.textContent === t)?.click();
+const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => $$('#mode').click(), chats: () => $$('#chats').click(), think: () => inMenu('Thinking'), more: () => inMenu('More'),
+  notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
+  panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
+  page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));
 """
 
@@ -627,7 +630,7 @@ class App(Base):
         if u.path == "/dev/posts":           # what the page sent, for tests
             out, K.posts = K.posts, []
             return self.json(200, out)
-        kinds = {"/app.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
+        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
         if u.path in kinds:
             return self.answer(200, kinds[u.path] + "; charset=utf-8", open(PAGE + u.path, "rb").read())
         if self.headers.get("X-Kestrel-Key") != KEY:

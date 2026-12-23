@@ -38,6 +38,8 @@ struct Shown {
 
 pub struct Wire {
     cwd: String,
+    /// For the greeting; may be empty.
+    user: String,
     blocks: Vec<Shown>,
     /// The JSON of each key, as it was sent last.
     state: Vec<(&'static str, String)>,
@@ -68,6 +70,13 @@ fn num(n: f64) -> String {
 
 fn text(s: &str) -> String {
     escape_str(&clean(s))
+}
+
+/// The name of the login as a name: `sam` is "Sam".
+fn name(login: &str) -> String {
+    let login = clean(login);
+    let mut c = login.trim().chars();
+    c.next().map_or(String::new(), |first| first.to_uppercase().chain(c.take(30)).collect())
 }
 
 fn render(t: &str, links: bool) -> Box<str> {
@@ -149,7 +158,8 @@ fn block(v: &View, i: usize, html: &str) -> String {
 impl Wire {
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_default();
-        Wire { cwd: text(&cwd.to_string_lossy()), blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
+        let user = escape_str(&name(&std::env::var("USER").unwrap_or_default()));
+        Wire { cwd: text(&cwd.to_string_lossy()), user, blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
     }
 
     fn state(&self, v: &View) -> Vec<(&'static str, String)> {
@@ -171,6 +181,7 @@ impl Wire {
             ("computer_use", cfg.computer_use.to_string()),
             ("low_ram", cfg.low_ram.to_string()),
             ("cwd", self.cwd.clone()),
+            ("user", self.user.clone()),
             ("busy", app.busy.to_string()),
             ("switching", app.switching.as_deref().map_or_else(null, text)),
             ("stopping", v.stopping.to_string()),
@@ -349,6 +360,16 @@ pub mod tests {
     fn finished(answer: &str) -> TurnEvent {
         let route = crate::harness::RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
         TurnEvent::Finished { route, answer: answer.into() }
+    }
+
+    #[test]
+    fn the_login_becomes_a_name() {
+        assert_eq!((name("sam"), name("élan"), name("  "), name("")), ("Sam".into(), "Élan".into(), String::new(), String::new()));
+        assert!(!name("\x1b[31msam\u{7}").contains(['\x1b', '\u{7}']));
+        assert_eq!(name(&"a".repeat(500)).len(), 31);
+        let mut b = Both::new(laptop());
+        b.sync();
+        assert!(b.page.state["user"].as_str().is_some());
     }
 
     #[test]
