@@ -15,6 +15,8 @@
   <symbol id="i-more" viewBox="0 0 20 20"><path d="M4.5 10h.01M10 10h.01M15.5 10h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
   <symbol id="i-close" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 20 20"><path d="M16.5 12A7 7 0 0 1 8 3.5a7 7 0 1 0 8.5 8.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.800M10 15.700v1.800M2.5 10h1.800M15.700 10h1.800M4.700 4.700 6 6M14 14l1.300 1.300M15.300 4.700 14 6M6 14l-1.300 1.300"/></symbol>
   <symbol id="i-send" viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></symbol>
 </svg>
 <!-- The kestrel: sitting (seen from the side, y=50 is the line) and hovering. -->
@@ -62,6 +64,13 @@
 </svg></template>
 
 <div id="app" hidden>
+  <aside id="shelf" aria-label="Chats" hidden>
+    <button id="new" type="button" title="Alt+N">New chat</button>
+    <input id="shelf-find" type="text" placeholder="Search chats" aria-label="Search chats" autocomplete="off" spellcheck="false">
+    <p id="shelf-note"></p>
+    <button id="shelf-save" type="button" hidden>Save the last answer</button>
+    <div id="shelf-list"></div>
+  </aside>
   <main id="page" aria-label="Chat">
     <div id="scroll" tabindex="-1"><div id="log"></div></div>
     <h1 id="greeting"></h1>
@@ -76,15 +85,20 @@
       </div>
       <div id="quiet">
         <button id="mode" type="button" aria-haspopup="dialog" title="Change where Qwen works"></button>
-        <button id="chats" type="button" aria-haspopup="dialog">Chats</button>
-        <span id="say" role="status"></span>
+        <button id="model" type="button" aria-haspopup="dialog" title="Choose the model"></button>
+        <button id="think" type="button" aria-haspopup="dialog" title="Choose how much Qwen thinks"></button>
+        <button id="chats" type="button">Chats</button>
+        <span class="gap"></span>
         <button id="hint" type="button" hidden></button>
         <button id="stop" type="button" title="Esc" hidden></button>
+        <button id="theme" class="icon" type="button"></button>
         <button id="attach" class="icon" type="button" aria-label="Add a picture or file" title="Add a picture or file"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
         <input id="file" type="file" multiple hidden>
         <button id="send" class="icon" type="submit" aria-label="Send" title="Send (Enter)" hidden><svg aria-hidden="true"><use href="#i-send"/></svg></button>
       </div>
+      <p id="say" role="status"></p>
     </form>
+    <div id="offers"></div>
   </main>
 
   <div id="grip" role="separator" aria-orientation="vertical" aria-label="Width of the side panel" tabindex="0" hidden></div>

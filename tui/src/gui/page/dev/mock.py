@@ -5,7 +5,7 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty long made work confirm plan vm dark error switch nomodel limited many stopped
+  scene: empty first long made work confirm plan vm dark error switch nomodel limited many stopped
   ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
 """
@@ -247,6 +247,8 @@ class Kestrel:
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
         self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
         self.notes = [{"name": "editor", "about": "Uses helix, tabs of 4"}, {"name": "esp32-board", "about": "DevKit V1, the ADC pins that are free"}]
+        self.open, self.first = None, False
+        self.saved = [{"name": "securedrop-list", "about": "Which newspapers run a SecureDrop page?"}, {"name": "onion-services", "about": "How do onion services work?"}]
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
@@ -403,6 +405,8 @@ class Kestrel:
                     self.finished("Which newspapers run a SecureDrop page?", VM_ANSWER, *[{"k": "stage", "label": l, "state": "done"} for l in ("Chose the dark web", "Searched 2 times", "Read 10 pages", "Checked the notes")], links=False)
             if name == "error":
                 self.blocks += [{"k": "note", "text": "2 scheduled task updates waiting"}, {"k": "user", "text": "Flash the board"}, {"k": "step", "text": "$ make flash", "ok": False}, {"k": "error", "text": "The model stopped answering (connection reset). Send the question again."}]
+            if name == "first":              # nothing was ever done here
+                self.first, self.inbox, self.tasks = True, [], []
             if name == "limited":
                 s.update(tools="readonly", computer_use=False)
             if name == "nomodel":
@@ -478,6 +482,7 @@ class Kestrel:
             self.new()
         elif d == "resume":
             self.new()
+            self.open = o["name"]
             for i in range(3):
                 self.finished(f"Turn {i + 1} of {o['name']}", LONG if i == 1 else "Yes, that works.")
             self.push({"t": "blocks", "from": 0, "blocks": self.blocks})
@@ -486,8 +491,8 @@ class Kestrel:
             self.notes = [n for n in self.notes if n["name"] != o["name"]]
             return 200, {"ok": True, "text": f"Forgot {o['name']}."}
         elif d == "dossier_save":
-            self.dossiers.insert(0, {"name": o["name"], "about": "The last answer"})
-            return 200, {"ok": True, "text": f"Saved the dossier {o['name']}."}
+            (self.dossiers if self.s["mode"] == "chat" else self.saved).insert(0, {"name": o["name"], "about": "The last answer"})
+            return 200, {"ok": True, "text": f"Saved {o['name']}."}
         elif d == "schedule":
             t = next(t for t in self.tasks if t["name"] == o["name"])
             if o["cmd"] == "delete":
@@ -546,12 +551,16 @@ class Kestrel:
                 return 415, {"error": "This file is not text."}
             name = next(x["name"] for x in self.s["artifacts"] if x["id"] == aid)
             return 200, {"text": c, "lang": {"py": "python"}.get(name.rsplit(".")[-1], name.rsplit(".")[-1])}
+        if self.s["mode"] != "chat" and what in ("dossiers", "dossier"):
+            if what == "dossiers":
+                return 200, {"dossiers": self.saved}
+            return 200, {"html": md_html(f"# {a['name']}\n\nAsked in the VM on 2026-12-20.\n\n- first point\n- second point")}
         if not full:
             return 403, {"error": "This works in laptop mode with all tools only."}
         if what == "chats":
             titles = ["RC low-pass for the ESP32 ADC", "Why does the bootloop come back after deep sleep, and how do I read the reset reason?", "KiCad: footprint for a TO-220 lying flat", "Sort the photos of the lab by date", "Explain the Miller effect"]
             all_ = [{"name": f"2026-12-{24 - i // 2:02}-{i}", "time": f"2026-12-{24 - i // 2:02} {10 - i // 4:02}:11", "title": titles[i % 5], "turns": i % 7 + 1} for i in range(24)]
-            return 200, {"chats": [c for c in all_ if a.get("q", "").lower() in c["title"].lower()]}
+            return 200, {"chats": [c for c in ([] if self.first else all_) if c["name"] != self.open and a.get("q", "").lower() in c["title"].lower()]}
         if what == "files":
             fs = ["src/main.rs", "src/filter.py", "src/gui/page/app.js", "src/gui/page/index.html", "docs/usage/README.md", "notes/low pass.md", "Makefile"]
             return 200, {"files": [{"path": f, "token": f'@"{f}"' if " " in f else "@" + f} for f in fs if a.get("q", "").lower() in f.lower()], "partial": False}

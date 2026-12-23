@@ -28,12 +28,28 @@ function icon(name) {
 }
 const iconBtn = (name, label, onclick, more) => h('button.icon', { 'aria-label': label, title: label, onclick, ...more }, icon(name));
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
-const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { /* private window */ } return null; };
+/** Small choices like the colours. A cookie, because kestrel has another port at each start and localStorage belongs to a port. */
+const kept = (k, v) => {
+  if (v !== undefined) document.cookie = `kestrel-${k}=${v}; max-age=31536000; path=/; samesite=strict`;
+  return document.cookie.split('; ').find(c => c.startsWith(`kestrel-${k}=`))?.split('=')[1] ?? null;
+};
+
 
 function setTheme(t) {
   kept('theme', t);
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  showTheme();
 }
+const night = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => (document.documentElement.dataset.theme || (night.matches ? 'dark' : 'light')) === 'dark';
+function showTheme() {
+  const b = $('theme'), text = isDark() ? 'Switch to light' : 'Switch to dark';
+  b.replaceChildren(icon(isDark() ? 'sun' : 'moon'));
+  b.title = text;
+  b.setAttribute('aria-label', text);
+}
+night.addEventListener('change', showTheme);
+$('theme').onclick = () => setTheme(isDark() ? 'light' : 'dark');
 setTheme(kept('theme') || 'auto');
 for (const m of [$('bird'), $('gate').querySelector('.kestrel')]) m.append($('kestrel').content.cloneNode(true));
 
@@ -193,7 +209,12 @@ function render(changed, first) {
   renderPerch();
   if (first || 'confirm' in changed) renderConfirm();
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
-  if (first || changed.busy === false || 'mode' in changed) lookForResults();
+  fitShelf();
+  const now = slots.find(s => s.b.k === 'user')?.b.text.split('\n')[0].slice(0, 90) || '';
+  const other = !now || !chatTitle ? now !== chatTitle : false;
+  if (other) chatTitle = now;
+  if (first || other || changed.busy === false || 'mode' in changed || 'turns' in changed) fillShelf();
+  if (first || changed.busy === false || 'mode' in changed) lookForResults().then(fillOffers);
   if (!first && changed.busy === false) {
     const b = slots.at(-1)?.b;
     $('live').textContent = b?.k === 'answer' ? 'The answer is ready.' : b?.k === 'error' ? b.text : 'Finished.';
@@ -217,7 +238,8 @@ function setBlocks(from, list) {
     // The oldest blocks fall away in a long chat: the rest keeps its elements.
     const d = slots.findIndex(s => same(s.b, list[0]));
     if (d > 0 && d + list.length >= slots.length) slots.splice(0, d);
-    else if (d < 0 && slots[0].b.k !== list[0].k) follow = true;     // another chat
+    else if (d < 0) chatTitle = '';
+    if (d < 0 && slots[0].b.k !== list[0].k) follow = true;     // another chat
   }
   list.forEach((b, i) => {
     const s = slots[from + i];
@@ -275,6 +297,8 @@ function layout() {
   for (const c of [...log.children]) if (!keep.has(c)) c.remove();
   let at = log.firstChild;
   for (const e of want) if (e === at) at = at.nextSibling; else log.insertBefore(e, at);
+  const last = slots.findLast(s => s.b.k === 'answer');
+  for (const s of slots) if (s.b.k === 'answer') s.el.classList.toggle('last', s === last);
   const undoable = slots.findLast(s => s.b.k === 'diff');
   for (const s of slots) if (s.b.k === 'diff') s.el.querySelector('.undo').hidden = !(s === undoable && S.undo > 0 && allTools());
   showStart();
@@ -354,7 +378,7 @@ function update(s, old) {
     if (el.open) el.set(true);
   } else if (b.k === 'answer') {
     if (b.html !== old?.html || !!b.md !== !!old?.md) morph(el.firstChild, fromServer(b.html, b.md != null));
-    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy')));
+    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy'), h('button.act.save', { onclick: saveDossier, title: 'Keep this answer with its question and sources' }, 'Save')));
   } else if (b.k === 'diff') {
     const { names, plus, minus } = diffSum(b.text);
     el.fold.firstChild.replaceChildren(names.join(', ') || 'Changes', h('span.add', { 'aria-label': plural(plus, 'line') + ' added' }, '+' + plus), h('span.del', { 'aria-label': plural(minus, 'line') + ' removed' }, '−' + minus));
@@ -465,14 +489,39 @@ function showStart() {
     const t = new Date().getHours(), late = t < 5 || t > 22;
     $('greeting').textContent = (late ? 'Still up' : t < 12 ? 'Morning' : t < 18 ? 'Afternoon' : 'Evening') + (S.user ? ', ' + S.user : '') + (late ? '?' : '.');
     const note = slots.at(-1);
-    if (note && note.id !== said) { said = note.id; say(note.b.text); }
+    if (note && note.id !== said) { said = note.id; if (!/scheduled task/.test(note.b.text)) say(note.b.text); }   // those stand below
   }
   if (start === was) return;
   const from = $('perch').getBoundingClientRect().top;
   app.classList.toggle('start', start);
+  if (start) fillOffers();
   const way = from - $('perch').getBoundingClientRect().top;
   if (!start && way && !still.matches) $('perch').animate([{ transform: `translateY(${way}px)` }, { transform: 'none' }], { duration: 620, easing: 'cubic-bezier(.3, 0, .15, 1)' });
 }
+
+const IDEAS = {
+  chat: ['What takes the most space in my home folder?', 'Make a web page that shows how an RC low-pass filter works', 'Search the web: which news is there about KiCad?'],
+  auto: ['Compare three open source logic analyzers', 'How do onion services work?', 'Which newspapers run a SecureDrop page?'],
+  direct: ['Explain the Miller effect with an example', 'Why does a buck converter need a diode?', 'What does the C keyword volatile do?'],
+  web: ['Compare three open source logic analyzers', 'What is new in the ESP32 family?', 'How far does LoRa reach in a city?'],
+  dark: ['Which newspapers run a SecureDrop page?', 'Which search engines are there for onion pages?', 'Find the onion address of the Tor Project'],
+  readonly: ['What is in this folder?', 'Explain the largest source file here', 'Which TODO notes are in these files?'],
+};
+/** Below the line of the start page: what there is to go on with, or examples. */
+let offerNo = 0;
+async function fillOffers() {
+  if (!$('app').classList.contains('start')) return;
+  const no = ++offerNo;
+  let chat = null;
+  if (allTools()) try { chat = (await get('chats')).chats[0]; } catch { /* then examples */ }
+  if (no !== offerNo) return;
+  const offer = (lead, name, note, onclick) => h('button', { onclick }, lead && h('span', {}, lead), h('b', {}, name), note && h('span', {}, note));
+  const news = inbox.slice(0, 3).map(r => offer('New from', r.name, when(r.time), () => readResult(r)));
+  const ideas = IDEAS[vm() ? S.mode : S.tools === 'full' ? 'chat' : S.tools === 'none' ? 'direct' : S.tools] || IDEAS.direct;
+  $('offers').replaceChildren(...chat ? [offer('Go on with', chat.title || 'the last chat', when(chat.time), chatRow(true)(chat).run)] : [], ...news,
+    ...chat ? [] : ideas.map(t => offer('', t, '', () => { setInput(t); input.focus(); })));
+}
+const readResult = r => reader(r.name, () => get('run', { name: r.file }), [], () => lookForResults().then(() => { fillOffers(); if (menu.open) fillMenu(at); }));
 
 log.addEventListener('click', e => useInChat(e, e.target));
 log.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset?.act === 'address') { e.preventDefault(); useInChat(e, e.target); } });
@@ -567,7 +616,13 @@ function doing() {
 let hintDoes = null;
 function renderPerch() {
   $('mode').replaceChildren(h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
-  $('chats').hidden = $('attach').hidden = !allTools();
+  $('attach').hidden = !allTools();
+  $('chats').hidden = !vm() && !allTools();
+  $('chats').textContent = vm() ? 'Saved' : 'Chats';
+  $('model').hidden = !!S.no_model;
+  $('model').textContent = S.model;
+  $('think').hidden = vm();                 // the VM has its own setting
+  $('think').textContent = 'Thinking ' + S.think;
   const full = S.context?.limit ? Math.round(100 * S.context.used / S.context.limit) : 0;
   const [text, does] = S.switching ? [] : S.no_model ? ['No model is running. Choose one', () => openMenu(MODELS)] : S.engine_ok === false ? ['The model does not answer', status]
     : full > 70 ? [`Context ${full} % full, sum up`, () => run('/compact')] : [];
@@ -598,7 +653,8 @@ $('stop').onclick = () => act({ do: 'stop' });
 $('hint').onclick = () => hintDoes?.();
 $('bird').onclick = () => openMenu();
 $('mode').onclick = () => openMenu(WHERE);
-$('chats').onclick = () => openMenu(CHATS);
+$('model').onclick = () => openMenu(MODELS);
+$('think').onclick = () => openMenu(THINKING);
 
 /** Now and then the bird blinks, or looks behind itself. Nobody looks: no timer. */
 let lively = 0;
@@ -614,11 +670,13 @@ function liveliness() {
 }
 document.addEventListener('visibilitychange', liveliness);
 
-/** New results of tasks: a dot on the bird. */
-let results = 0;
+/** New results of tasks: a dot on the bird, or their names on the start page. */
+let results = 0, inbox = [];
 async function lookForResults() {
-  results = 0;
-  if (S.mode && allTools()) try { results = (await get('schedule')).inbox.length; } catch { /* then no dot */ }
+  let found = [];
+  if (S.mode && allTools()) try { found = (await get('schedule')).inbox; } catch { /* then no dot */ }
+  inbox = found;
+  results = found.length;
   $('bird').classList.toggle('news', results > 0);
   $('bird').setAttribute('aria-label', results ? `Menu, ${plural(results, 'new task result')}` : 'Menu');
 }
@@ -743,7 +801,7 @@ const mainRows = () => [
   { name: 'Thinking', value: cap(S.think), page: THINKING },
   { name: 'Research', value: cap(S.profile), keys: 'profile', page: RESEARCH },
   allTools() && { name: 'Notes', keys: 'memory', gap: true, page: NOTES },
-  allTools() && { name: 'Dossiers', page: DOSSIERS },
+  (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
   { name: 'Colours', value: { auto: 'As the system', light: 'Light', dark: 'Dark' }[kept('theme') || 'auto'], page: COLOURS },
@@ -1138,18 +1196,18 @@ const NOTES = {
   },
 };
 const DOSSIERS = {
-  find: 'Dossiers',
+  get find() { return savedWord(); },
   async rows(q) {
     const { dossiers } = await get('dossiers');
-    return [...hits([{ name: 'Save the last answer', note: 'With its question and sources', keep: true, run: saveDossier }, ...dossiers.map((d, i) => ({ name: d.name, note: d.about, gap: !i, keep: true, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))], q),
-      !dossiers.length && { text: 'No dossiers yet. A dossier is an answer kept with its sources.' }];
+    return [vm() && !q && { text: NOT_SAVED }, ...hits([{ name: 'Save the last answer', note: 'With its question and sources', off: S.busy || !S.turns, keep: true, run: saveDossier }, ...dossiers.map((d, i) => ({ name: d.name, note: d.about, gap: !i, keep: true, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))], q),
+      !dossiers.length && { text: vm() ? 'Nothing saved yet.' : 'No dossiers yet. A dossier is an answer kept with its sources.' }];
   },
 };
 const TASKS = {
   find: 'Tasks',
   async rows(q) {
     const { tasks, inbox } = await get('schedule');
-    return [inbox.length && !q && { head: 'New results' }, ...hits(inbox.map(r => ({ name: r.name, value: when(r.time), keep: true, run: () => reader(r.name, () => get('run', { name: r.file }), [], () => { fillMenu(at); lookForResults(); }) })), q),
+    return [inbox.length && !q && { head: 'New results' }, ...hits(inbox.map(r => ({ name: r.name, value: when(r.time), keep: true, run: () => readResult(r) })), q),
       tasks.length && !q && { head: 'Tasks' }, ...hits(tasks.map(t => ({ name: t.name, value: t.paused ? 'paused' : '', note: [t.when, t.paused ? '' : t.state].filter(Boolean).join(', '), page: taskPage(t.name) })), q),
       !tasks.length && { text: 'No tasks yet. Ask Qwen, for example: "every morning at 8, look for new KiCad releases".' }];
   },
@@ -1189,14 +1247,85 @@ function forgetBtn(name) {
   return b;
 }
 async function saveDossier() {
-  const name = await question('Save the last answer', 'It is kept as a dossier, with its question and sources.', 'Save', { ask: 'Name, for example lora-range', need: true });
-  if (name && await act({ do: 'dossier_save', name })) fillMenu();
+  const name = await question('Save the last answer', vm() ? 'It is kept on this laptop, with its question and sources. The rest of the chat is not.' : 'It is kept as a dossier, with its question and sources.', 'Save', { ask: 'Name, for example lora-range', need: true });
+  if (name && await act({ do: 'dossier_save', name })) { if (menu.open) fillMenu(); fillShelf(); }
 }
 async function newChat() {
   if (!usable()) return say('Qwen is still working. Stop it first.');
-  if (vm() && S.turns > 0 && !await question('Start a new chat?', 'Chats with the VM are not saved. This one is gone afterwards.', 'Start a new chat')) return;
+  if (vm() && S.turns > 0 && !await question('Start a new chat?', 'Chats with the VM are not saved. This one is gone afterwards; answers you saved stay.', 'Start a new chat')) return;
   if (await act({ do: 'new' })) { follow = true; input.focus(); }
 }
+
+// ---------------------------------------------------------------- the column at the left: chats by date, or what was saved
+
+const NOT_SAVED = 'This chat is not saved. Only answers you save are kept.';
+const savedWord = () => vm() ? 'Saved' : 'Dossiers';
+const shelf = $('shelf');
+let chatTitle = '';               // of the open chat, which the server leaves out of its list
+/** Wide enough for the column beside the chat and the side panel? Else the same list is a page of the menu. */
+const hasRoom = () => innerWidth >= 1200 && innerWidth - 272 - ($('panel').hidden ? 0 : $('panel').offsetWidth) >= 600;
+function fitShelf() {
+  const room = hasRoom(), show = room && (vm() || allTools()) && kept('shelf') !== 'closed', was = !shelf.hidden;
+  shelf.hidden = !show;
+  for (const [k, v] of [['aria-expanded', room ? String(show) : null], ['aria-haspopup', room ? null : 'dialog']]) if (v) $('chats').setAttribute(k, v); else $('chats').removeAttribute(k);
+  if (show && !was) fillShelf();
+}
+$('chats').onclick = () => {
+  if (!hasRoom()) return openMenu(vm() ? DOSSIERS : CHATS);
+  kept('shelf', shelf.hidden ? 'open' : 'closed');
+  fitShelf();
+};
+$('new').onclick = () => newChat();
+
+let shelfNo = 0;
+async function fillShelf() {
+  if (shelf.hidden) return;
+  const no = ++shelfNo, q = $('shelf-find').value.trim(), inVm = vm();
+  $('shelf-find').hidden = inVm;
+  $('shelf-note').textContent = inVm ? NOT_SAVED : '';
+  $('shelf-save').hidden = !inVm || !S.turns || !!S.busy;
+  const item = (r, on) => h('button', { onclick: () => { if (!on && !r.off) r.run(); }, title: r.title || r.name, 'aria-current': on ? 'true' : null, 'aria-disabled': r.off ? 'true' : null, tabIndex: -1 }, h('span', {}, r.name));
+  let out;
+  try {
+    if (inVm) {
+      const { dossiers } = await get('dossiers');
+      out = [h('h3', {}, 'Saved'), ...dossiers.map(d => item({ name: d.name, title: d.about, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))];
+      if (!dossiers.length) out.push(h('p', {}, 'Nothing saved yet.'));
+    } else {
+      const { chats } = await get('chats', { q });
+      const open = !q && chatTitle ? [item({ name: chatTitle }, true)] : [];
+      out = open.length ? [h('h3', {}, 'Today'), ...open] : [];
+      let last = open.length ? 'Today' : '';
+      for (const c of chats) {
+        const d = day(date(c.time)), row = chatRow(false)(c);
+        if (!q && d !== last) out.push(h('h3', {}, last = d));
+        out.push(item({ ...row, title: `${row.name}\n${when(c.time)}` }));
+      }
+      if (!out.length) out = [h('p', {}, q ? 'No chat has these words.' : 'Your chats will stand here.')];
+    }
+  } catch (e) { out = inVm ? [] : [h('p', {}, e.message)]; }
+  if (no !== shelfNo) return;
+  const list = $('shelf-list'), old = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+  list.replaceChildren(...out);
+  const all = [...list.querySelectorAll('button')], stop = all[Math.max(0, old)];
+  if (stop) stop.tabIndex = 0;
+  if (old >= 0) (stop || $('new')).focus();
+}
+let shelfTimer = 0;
+$('shelf-find').oninput = () => { clearTimeout(shelfTimer); shelfTimer = setTimeout(fillShelf, 180); };
+$('shelf-save').onclick = () => saveDossier();
+shelf.addEventListener('keydown', e => {
+  const f = $('shelf-find'), all = [...$('shelf-list').querySelectorAll('button')], i = all.indexOf(document.activeElement);
+  if (e.key === 'Escape' && f.value) { e.preventDefault(); e.stopPropagation(); f.value = ''; f.focus(); return fillShelf(); }
+  const to = i < 0 ? e.key === 'ArrowDown' && e.target === f ? 0 : undefined : { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  if (to < 0) return f.hidden ? undefined : f.focus();
+  if (!all[to]) return;
+  for (const b of all) b.tabIndex = b === all[to] ? 0 : -1;
+  all[to].focus();
+});
+
 // ---------------------------------------------------------------- side panel
 
 const SANDBOX = 'allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads';
@@ -1213,7 +1342,7 @@ function openWanted(byUser) {
   const id = wantOpen;
   wantOpen = null;
   // On a narrow window the panel covers the input: not while the user writes. The card in the chat is there.
-  if (!byUser && covers() && input.value && document.activeElement === input) return say('Ready. Open it from its card.');
+  if (!byUser && covers() && input.value && document.activeElement === input) return say('Ready. Open it from its line in the chat.');
   openArtifact(id);
 }
 function openArtifact(id, focus) {
@@ -1227,6 +1356,7 @@ function togglePanel() { showPanel($('panel').hidden, true); }
 function showPanel(open, focus) {
   $('panel').hidden = $('grip').hidden = !open;
   if (!open) { setFull(false); leaveScreen(); $('stage').replaceChildren(); stageKey = ''; if (covers() || focus) input.focus(); }
+  fitShelf();
   renderPanel();
   if (open && focus) $('art-bar').querySelector('button')?.focus({ preventScroll: true });
 }
@@ -1396,6 +1526,7 @@ function setWidth(px) {
   const w = Math.round(Math.max(320, Math.min(innerWidth - 380, px)));
   $('app').style.setProperty('--panel', (100 * w / innerWidth).toFixed(2) + 'vw');
   grip.setAttribute('aria-valuenow', String(Math.round(100 * w / innerWidth)));
+  fitShelf();
   return w;
 }
 grip.onpointerdown = e => {
@@ -1415,7 +1546,7 @@ if (/^[\d.]+vw$/.test(kept('panel') || '')) $('app').style.setProperty('--panel'
 $('gate-btn').onclick = () => { gate('Opening kestrel', ''); if (key) listen(); else login(); };
 addEventListener('hashchange', () => { if (/^#[ck]=/.test(location.hash)) login(); });
 addEventListener('focus', lookForResults);
-addEventListener('resize', closePopup);
+addEventListener('resize', () => { closePopup(); if (S.mode) fitShelf(); });
 setInput(sessionStorage.getItem('draft') || '');
 liveliness();
 login();

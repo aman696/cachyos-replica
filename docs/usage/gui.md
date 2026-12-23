@@ -14,9 +14,12 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 ## The page
 
 - You write on the line. **Click the bird, press Ctrl+K or type `/` on the empty line** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
-- Below the line: where Qwen works (a click changes it), **Chats** (by date, with a search) and `+` for files.
-- A light or cool blue page with a plain line is laptop mode. A warm dark page with a barred line is a VM mode.
-- The bird hovers while Qwen works, leans forward when it needs your OK, and has ruffled feathers after an error. A yellow dot means that a task has a new result.
+- Below the line: where Qwen works, the model and the thinking (a click changes each), **Chats**, light or dark (sun or moon) and `+` for files.
+- The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, **Chats** opens them as a page instead. In a wide window it folds the column away and brings it back.
+- VM modes: chats are not saved. **Save** under the last answer keeps that answer; the saved ones stand at the left and in the menu under Saved.
+- Cool blue-grey, light or dark, with a thin plain line is laptop mode. Sand or dark brown with a thick barred line is a VM mode.
+- The bird hovers while Qwen works, leans forward when it needs your OK, and has ruffled feathers after an error. A yellow dot means that a task has a new result; the start page names them instead.
+- The start page offers the last chat and new results of tasks, or examples.
 - Copy, Preview and Undo appear when the mouse is over an answer, a code block or a change, or with Tab.
 
 ## The side panel
@@ -33,6 +36,7 @@ Attach files with `@path` as on the screen, or put them into the page. Uploads a
 
 ## Safety
 
+- Your choice of colours, the width of the panel and the folded column are kept in cookies of 127.0.0.1.
 - The page is only on this machine (127.0.0.1). The address in the terminal works once and for 2 minutes; Enter in the terminal prints a new one. **Whoever opens it first controls kestrel, and in laptop mode that is your laptop.** Do not share it.
 - The browser is opened through a small private file, because other programs can see the arguments of `xdg-open`.
 - **Open in Tor** (VM modes) shows a page in the real Tor Browser, which runs in a throwaway VM of its own. Pictures and scripts are off until you switch them on, and nothing filters pictures. Qwen does not see it, nothing is saved, and the VM is deleted when you close the window. It needs about 3.7 GB of free memory. The browser does not update itself: `vm/USAGE.md`, Tor window.
