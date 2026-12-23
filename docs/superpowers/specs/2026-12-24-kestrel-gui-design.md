@@ -145,3 +145,43 @@ The owner wants to see the web and dark web pages of a VM research in the side p
 - `open_outside` is refused for them. `source` gives the plain text.
 - Addresses are never links in answers of the VM modes: a click would open them in the normal browser, from the user's real IP. `html::render_no_links` shows each as `<span class="address">…</span>`; the page makes such a span a button that shows the page in the panel if there is a `webpage` with that `path`, otherwise a click copies the address. `html::render` also never links to a `.onion` host.
 - The panel does not open by itself for them; the chat shows one compact card "N pages read", which opens a list.
+
+## Tor window (added and approved by the owner)
+
+The owner can open an address from VM research in the real Tor Browser. It runs in a throwaway VM of its own; its screen is shown in the side panel. The text pages above stay the default.
+
+**Border.** The VM is a normal `cachy` session with `network = "tor"`, `model = false`, no imports from the laptop, no exports, no shared clipboard, deleted after use. No change to the launcher's isolation: the screen comes out through the existing `serve` port (`net/svc.py`), as the RFB (VNC) protocol from an X server inside the guest. Out come only pixels, in go only keys, pointer and the address. Everything from the guest is untrusted: sizes and lengths are checked, server cut text and bell are ignored, pixels are drawn on a canvas and never decoded as an image format. Qwen has no tool for it, gets nothing from it, and nothing of it is saved. Only one such VM at a time. Rules of ADR 0012 stay: Tor only, fail closed.
+
+**Who may open it.** Only a click of the user in a VM mode (auto, direct, web, dark), after a question in the panel ("Open in Tor?"). Only `http` and `https` addresses without control characters, user info or a port other than 80 and 443, at most 2048 bytes. The address goes into the VM as data, never through a shell.
+
+**Defaults.** Tor Browser's security level "Safest" (no scripts) and no pictures. The panel has the switches "Pictures" and "Scripts"; changing one opens the page again with the new setting. Nothing filters pictures, and the question says so.
+
+### Program `bin/cachy-tor` (Python, next to `bin/cachy`)
+
+```
+cachy-tor check                      exit 0 and {"ready":true}, or 1 and {"ready":false,"why":"…"}   # image there, trusted, KVM, Tor service
+cachy-tor run [--pictures] [--scripts] [--size WxH]
+```
+`run` reads commands as JSON lines on stdin and writes JSON lines on stdout, nothing else (logs go to a file in the runtime folder):
+```
+in:   {"open":"http://…"}   {"pictures":true}   {"scripts":false}   {"stop":true}      # end of stdin = stop
+out:  {"state":"starting","text":"Starting the Tor VM"}  {"state":"ready","socket":"/run/user/…/svc.sock","width":1280,"height":800}
+      {"state":"open","url":"…"}  {"state":"error","text":"for the user"}  {"state":"ended"}
+```
+It deletes the VM however it ends (signal, killed parent, crash: leftovers go at the next start). `socket` is a Unix socket that only the user can reach; each connection is one RFB session, no password.
+
+### kestrel
+
+`gui/tor.rs` runs that program and is the RFB client; the page gets ready rectangles.
+```
+POST /api/do  {"do":"tor_open","url":"…","pictures":false,"scripts":false,"width":1280,"height":800}
+              {"do":"tor_set","pictures":true,"scripts":false}   {"do":"tor_close"}
+              {"do":"tor_input","events":[["m",x,y,buttons],["k",keysym,down]]}        // at most 256; not through the loop thread
+GET /api/tor  binary stream, one reader (a new one ends the old one): messages of
+              u8 kind, u32 length (big endian), body
+              kind 1 size: u16 width, u16 height      kind 2 rectangle: u16 x, y, w, h, then w*h*2 bytes RGB565 little endian
+              kind 3 copy: u16 x, y, w, h, from_x, from_y
+              kind 0 nothing, every 10 s
+state message: "tor": null | {"state":"starting|ready|error","text":"…","url":"…","pictures":false,"scripts":false}, "tor_ready": true if `cachy-tor check` passed
+```
+Backpressure: ask the guest for the next update only when the last one has been written to the page. Hidden panel: no updates. Leaving the VM modes, `/clear`, quit and a closed kestrel stop the VM.
