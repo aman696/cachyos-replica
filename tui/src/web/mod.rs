@@ -82,6 +82,8 @@ pub struct Web {
     pub js_limit: Duration,
     /// pdftotext, for PDFs. None: not installed.
     pub pdf_bin: Option<String>,
+    /// For scanned PDFs; None (runs without the user): never.
+    pub ocr: Option<crate::vision::Tools>,
 }
 
 impl Default for Web {
@@ -98,6 +100,7 @@ impl Default for Web {
             js_bin: on_path("lightpanda"),
             js_limit: JS_LIMIT,
             pdf_bin: crate::pdf::find_bin(),
+            ocr: None,
         }
     }
 }

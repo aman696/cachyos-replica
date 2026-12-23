@@ -30,7 +30,7 @@ pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
- {"type":"function","function":{"name":"read","description":"Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+ {"type":"function","function":{"name":"read","description":"Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"},"ocr":{"type":"boolean","description":"only for a PDF whose text is missing or garbled (scan, table, columns): reads images of its pages instead. Takes minutes. offset is then the first page and limit the number of pages, at most 3"}},"required":["path"]}}},
  {"type":"function","function":{"name":"glob","description":"Find files by name. Patterns: * ? [a-z] {a,b} and ** for any folders; without a slash the pattern is for the file name in any folder. Skips .git, target, node_modules and __pycache__.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder to search; default: the working directory"}},"required":["pattern"]}}},
  {"type":"function","function":{"name":"grep","description":"Search the text of files with a regular expression (ripgrep). Returns file:line:text. Skips what git ignores.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"file or folder; default: the working directory"},"glob":{"type":"string","description":"only these files, e.g. *.rs"},"case_insensitive":{"type":"boolean"}},"required":["pattern"]}}},
  {"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content (parent folders are created).","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
@@ -44,7 +44,16 @@ pub fn tool_defs() -> Vec<Val> {
 
 /// Only the tools that change nothing, for runs without the user.
 pub fn readonly_tool_defs() -> Vec<Val> {
-    tool_defs().into_iter().filter(|d| d.get("function").and_then(|f| f.get_str("name")).is_some_and(is_readonly_tool)).collect()
+    let mut v: Vec<Val> = tool_defs().into_iter().filter(|d| d.get("function").and_then(|f| f.get_str("name")).is_some_and(is_readonly_tool)).collect();
+    // ocr takes minutes and gigabytes: not without the user
+    fn without_ocr(v: &mut Val) {
+        if let Val::Obj(m) = v {
+            m.remove("ocr");
+            m.values_mut().for_each(without_ocr);
+        }
+    }
+    v.iter_mut().for_each(without_ocr);
+    v
 }
 
 pub fn is_readonly_tool(name: &str) -> bool {
@@ -65,6 +74,8 @@ pub struct Agent {
     pdfs: PdfTexts,
     /// What the last `write` or `edit` changed, for the user's screen. Not for Qwen, who has just written it.
     pub step_diff: Option<String>,
+    /// For scanned PDFs; None (runs without the user): never.
+    pub ocr: Option<crate::vision::Tools>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -87,7 +98,7 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None }
     }
 
     pub(crate) fn path(&self, p: &str) -> PathBuf {
@@ -145,7 +156,11 @@ impl Agent {
                     step.record(&full);
                 }
                 let res = match call.name.as_str() {
-                    "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()), cancel, &mut self.pdfs),
+                    "read" => {
+                        let (offset, limit) = (args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()));
+                        let ocr = args.get("ocr").and_then(|v| v.as_bool()) == Some(true);
+                        crate::vision::read(self.ocr.as_ref(), &full, ocr, offset, limit, cancel, || read_file(&full, offset, limit, cancel, &mut self.pdfs))
+                    }
                     "write" => match s("content") {
                         None => Err("write needs \"content\"".into()),
                         Some(c) => write_file(&full, &c),
@@ -191,6 +206,9 @@ mod tests {
     fn defs_list_the_tools() {
         let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
         assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
+        // ocr is slow and heavy: only with the user there
+        let text = |v: Vec<Val>| Val::Arr(v).to_json();
+        assert!(text(tool_defs()).contains("\"ocr\"") && !text(readonly_tool_defs()).contains("ocr"));
         assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
     }
 

@@ -14,6 +14,7 @@ mod paste;
 mod picker;
 mod saved;
 mod schedule;
+mod see;
 
 use crate::engine::{self, Model};
 use crate::clipboard::Clipboard;
@@ -53,6 +54,8 @@ pub enum Action {
     Compact,
     /// `/handoff` in a long chat: Qwen has to write a summary first.
     Handoff(Box<Draft>),
+    /// `/see`: an image first goes to the vision model.
+    See(Box<crate::turn::See>),
     Switch(Box<Model>),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
@@ -441,6 +444,8 @@ mod tests {
         let mut a = App::new(Config::default());
         a.start_turn("q");
         a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
+        a.apply(TurnEvent::Attached("q with an image".into()));
+        assert_eq!(a.current_prompt, "q with an image");
         a.apply(TurnEvent::Unfinished(Turn { user: "q".into(), assistant: "(x)".into() }));
         a.apply(TurnEvent::Error("stopped".into()));
         assert_eq!(a.history.last().unwrap().assistant, "(x)", "Qwen knows of it");

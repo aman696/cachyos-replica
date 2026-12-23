@@ -117,6 +117,9 @@ impl App {
             if cmd.eq_ignore_ascii_case("handoff") {
                 return self.handoff(arg.trim());
             }
+            if ["see", "paste-img"].iter().any(|c| cmd.eq_ignore_ascii_case(c)) {
+                return self.see(arg.trim());
+            }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
         }

@@ -46,6 +46,7 @@ Inside kestrel:
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
 | `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |
+| `/see` | Shows Qwen the image on the clipboard: `/see QUESTION`, or `/see FILE QUESTION`. A small vision model describes it on the CPU (minutes, no VRAM); needs `llama-mtmd-cli` and a model, see `KESTREL_VISION_MODEL` below. Also `/paste-img` (L) |
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
 | `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
@@ -111,6 +112,8 @@ You need none of these for daily use. An empty default means "not set".
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |
+| `KESTREL_VISION_MODEL`, `KESTREL_VISION_MMPROJ` | `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `mmproj-Qwen3VL-4B-Instruct-F16.gguf` in `KESTREL_MODELS_DIR` | Model for `/see`, from Hugging Face `Qwen/Qwen3-VL-4B-Instruct-GGUF` (3.3 GB) |
+| `KESTREL_OCR_MODEL`, `KESTREL_OCR_MMPROJ` | `PaddleOCR-VL-1.6-GGUF.gguf`, `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` in `KESTREL_MODELS_DIR` | Model that reads scanned PDFs, from `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` (1.8 GB). Also needs `pdftoppm` |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
 | `KESTREL_GUI_INDICATOR` | `1` | `0` turns off the mark on the screen while Qwen uses a window |
 | `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` and `kestrel schedule` only. The kestrel screen does not use it, so with it set the two do not share scheduled tasks |

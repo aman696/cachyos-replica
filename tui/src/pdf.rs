@@ -177,7 +177,7 @@ fn run(input: &OsStr, data: Option<&[u8]>, cancel: &AtomicBool, bin: Option<&str
 }
 
 /// Some(success) once the group's leader has ended. It is not reaped, so `Group` can still kill the group by its id.
-fn exited(g: &Group) -> Option<bool> {
+pub(crate) fn exited(g: &Group) -> Option<bool> {
     extern "C" {
         fn waitid(idtype: i32, id: u32, info: *mut i32, options: i32) -> i32;
     }

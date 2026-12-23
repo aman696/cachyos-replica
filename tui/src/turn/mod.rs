@@ -12,6 +12,7 @@ mod plan;
 mod prompt;
 mod research;
 mod restricted;
+mod see;
 mod steps;
 #[cfg(test)]
 mod testutil;
@@ -19,6 +20,7 @@ mod testutil;
 pub use context::{compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
+pub use see::{see_now, See};
 #[cfg(test)]
 pub use research::answer_inline;
 
@@ -143,7 +145,7 @@ pub enum TurnEvent {
     Note(String),
     /// Work without an answer (`/compact`, `/handoff`) is over.
     Idle,
-    /// The prompt with the files that it names, for the history.
+    /// The prompt with the files that it names, or with what `/see` saw, for the history.
     Attached(String),
     /// What the step reported next has changed in a file.
     Diff(String),

@@ -2,6 +2,7 @@
 
 use super::chat::run_chat;
 use super::consent::{confirmed, describe_action, describe_schedule, has_link, is_web_app, may_be_web, acts_on_window, Seen, ACTS, RUNS_DOWNLOAD, WEB_SEEN};
+use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
@@ -52,11 +53,20 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mcp_defs = lent.defs();
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
-    // an attached file must not allow what only the user can
-    let typed = crate::attach::typed(prompt);
-    let low = typed.to_lowercase();
+    // attached files and images must not allow what only the user can
+    if !cfg!(test) {
+        let ocr = crate::vision::Tools::find();
+        (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
+    }
+    let own = own_words(cfg, prompt);
+    let image = crate::vision::split_image(prompt).1;
+    if image.is_some() {
+        chat_web = true;
+        lock(&WEB_SEEN).web = true;
+    }
+    let low = own.to_lowercase();
     let asked = ["remember", "memor", "forget", "note that"].iter().any(|w| low.contains(w));
-    let known = crate::cite::known(prompt, history);
+    let known = crate::cite::known(own, history);
     // answers from memory may name links; only research is checked
     let unread = |answer: &str| {
         let w = web.borrow();
@@ -92,6 +102,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     }
                     // the results of scheduled tasks are text from the web
                     from_web |= [&c.arguments, &out.1].iter().any(|s| s.contains("schedules/runs")) || out.1.contains(" · planned: ");
+                    // OCR of a file: text from an image
+                    from_web |= c.name == "read" && out.1.starts_with("[OCR of page ");
                     out
                 }
             }
@@ -154,7 +166,9 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     if let (Some(m), Some(answer)) = (cfg.mem(), res.as_ref().ok().map(|r| &r.1).or(note.as_ref())) {
         // the note names the last steps itself
         let steps = if note.is_some() { &did[..did.len().saturating_sub(STEPS_TOLD)] } else { &did[..] };
-        if let Err(e) = m.save_turn(typed, answer, steps) {
+        // the titles of saved chats go into later prompts: only the user's own words may be in them
+        let steps: Vec<String> = image.map(|t| format!("image: {}", t)).into_iter().chain(steps.iter().cloned()).collect();
+        if let Err(e) = m.save_turn(own, answer, &steps) {
             let _ = tx.send(TurnEvent::Log(format!("this chat could not be saved: {}", e)));
         }
     }

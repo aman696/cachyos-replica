@@ -32,6 +32,8 @@ const FRAME: Duration = Duration::from_millis(33);
 /// What the user started and needs the engine for.
 enum Job {
     Turn(String),
+    /// The line the user typed, and what it means.
+    See(String, Box<turn::See>),
     Compact,
     Handoff(Box<Draft>),
     Switch(Model),
@@ -74,7 +76,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     /// Shows the job as running; it really starts as soon as the engine is free.
     fn begin(&mut self, app: &mut App, job: Job) {
         match &job {
-            Job::Turn(p) => app.start_turn(p),
+            Job::Turn(p) | Job::See(p, _) => app.start_turn(p),
             Job::Compact | Job::Handoff(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
         }
@@ -89,6 +91,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         }
         match self.waiting.take() {
             Some(Job::Turn(p)) => self.start_turn(app, p),
+            Some(Job::See(_, s)) => self.start_see(app, s),
             Some(Job::Compact) => self.start_compact(app),
             Some(Job::Handoff(d)) => self.start_handoff(app, d),
             Some(Job::Switch(m)) => self.start_switch(app, m),
@@ -135,6 +138,11 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             });
             turn::execute_turn(&cfg, &prompt, &hist, &c, &tx)
         });
+    }
+
+    fn start_see(&mut self, app: &App, see: Box<turn::See>) {
+        let (cfg, hist, clip, tx, c) = (app.cfg.clone(), app.history.clone(), app.clipboard.clone(), self.tx.clone(), self.new_cancel());
+        thread::spawn(move || turn::see_now(&cfg, &see, &hist, &clip, &crate::vision::Tools::find(), &c, &tx));
     }
 
     fn start_compact(&mut self, app: &App) {
@@ -185,7 +193,7 @@ fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
     match action {
         // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
         Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
+        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
         Action::Cancel => {
             if !w.drop_waiting(app) {
@@ -210,6 +218,10 @@ fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
             thread::spawn(move || {
                 let _ = tx.send(TurnEvent::Activity(crate::opener::open_last()));
             });
+        }
+        Action::See(s) => {
+            let line = app.input_hist.last().cloned().unwrap_or_else(|| "/see".into());
+            w.begin(app, Job::See(line, s));
         }
         Action::Compact => w.begin(app, Job::Compact),
         Action::Handoff(d) => w.begin(app, Job::Handoff(d)),

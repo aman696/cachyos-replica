@@ -3,7 +3,7 @@
 
 use crate::web::Group;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,6 +43,49 @@ impl Clipboard {
         }
         Err(why)
     }
+}
+
+const NO_IMAGE: &str = "there is no image on the clipboard";
+
+impl Clipboard {
+    /// The image on the clipboard as PNG.
+    pub fn read_png(&self) -> Result<Vec<u8>, String> {
+        let path = self.path.clone().or_else(|| if cfg!(test) { None } else { std::env::var_os("PATH") }).unwrap_or_default();
+        let prog = crate::mcp::on_path_in(&path, "wl-paste").ok_or("wl-paste (wl-clipboard) is not installed; give the image as a file: /see PATH")?;
+        // it fails when the clipboard is empty
+        let types = take(&prog, &["--list-types"], 64 * 1024)?.ok_or(NO_IMAGE)?;
+        if !String::from_utf8_lossy(&types).lines().any(|l| l.trim() == "image/png") {
+            return Err(NO_IMAGE.into());
+        }
+        let data = take(&prog, &["--no-newline", "--type", "image/png"], crate::vision::IMAGE_CAP + 1)?;
+        data.filter(|d| !d.is_empty()).ok_or_else(|| NO_IMAGE.into())
+    }
+}
+
+/// What a program prints, at most `cap` bytes. None: it failed.
+fn take(prog: &Path, args: &[&str], cap: u64) -> Result<Option<Vec<u8>>, String> {
+    let spawned = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
+    let mut child = spawned.map_err(|e| format!("cannot run wl-paste: {}", e))?;
+    let mut from = child.stdout.take().unwrap();
+    let mut group = Group(child);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let res = std::io::Read::by_ref(&mut from).take(cap).read_to_end(&mut v);
+        let _ = tx.send(res.map(|_| v));
+    });
+    let data = rx.recv_timeout(LIMIT).map_err(|_| format!("wl-paste did not finish within {} s", LIMIT.as_secs()))?.map_err(|e| e.to_string())?;
+    if data.len() as u64 >= cap {
+        return Ok(Some(data)); // it is still writing; the caller says that this is too much
+    }
+    let end = Instant::now() + LIMIT;
+    while Instant::now() < end {
+        if let Some(s) = group.0.try_wait().map_err(|e| e.to_string())? {
+            return Ok(s.success().then_some(data));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err("wl-paste did not end".into())
 }
 
 fn pipe(prog: &Path, args: &[&str], text: &str, limit: Duration) -> Result<(), String> {
@@ -120,6 +163,22 @@ pub(crate) mod testutil {
         pub(crate) fn file(&self, f: &str) -> String {
             std::fs::read_to_string(self.0.join(f)).unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn an_image_is_read_only_if_there_is_one() {
+        let paste = |tag: &str, types: &str| FakeClip::new(tag).add("wl-paste", &format!("echo \"$*\" >> $D/args; case \"$*\" in *list*) {};; *) printf 'PNG\\n';; esac", types));
+        let f = paste("png", "printf 'text/html\\nimage/png\\n'");
+        assert_eq!(f.clipboard().read_png().unwrap(), b"PNG\n");
+        assert!(f.file("args").contains("--type image/png"));
+        for (tag, types) in [("pngtext", "echo text/plain"), ("pngempty", "exit 1")] {
+            let f = paste(tag, types);
+            assert_eq!(f.clipboard().read_png().unwrap_err(), NO_IMAGE);
+        }
+        let f = FakeClip::new("pnghang").add("wl-paste", "sleep 30");
+        let t = Instant::now();
+        assert!(f.clipboard().read_png().unwrap_err().contains("did not finish") && t.elapsed() < Duration::from_secs(10));
+        assert!(Clipboard::default().read_png().unwrap_err().contains("not installed"));
     }
 
     impl Drop for FakeClip {

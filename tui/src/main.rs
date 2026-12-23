@@ -30,6 +30,7 @@ mod project;
 mod schedule;
 mod think;
 mod undo;
+mod vision;
 mod turn;
 mod agent;
 mod attach;

@@ -148,7 +148,7 @@ impl Web {
             }
             let raw = String::from_utf8_lossy(&body);
             let (mut title, mut text) = if is_pdf {
-                (String::new(), pdf::extract_bytes(&body, cancel, self.pdf_bin.as_deref())?)
+                (String::new(), crate::vision::web_pdf(self.ocr.as_ref(), &body, pdf::extract_bytes(&body, cancel, self.pdf_bin.as_deref()), cancel)?)
             } else if is_html {
                 html_to_text(&raw)
             } else {
