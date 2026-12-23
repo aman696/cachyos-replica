@@ -21,8 +21,10 @@ use crate::ui::app::{Action, App};
 use crate::ui::{act, CatchUp, Work, FRAME};
 use api::{refuse, status, Api, Ask, Call, Refused, Reply, Told};
 use artifacts::Artifacts;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -65,7 +67,9 @@ impl Desk {
         Desk { app, wire: Wire::new(), artifacts, tor, preview: String::new(), stopping: false, opens: Vec::new(), last_open: None, chat_no, asked: None }
     }
 
-    fn first(&self) -> String {
+    fn first(&mut self) -> String {
+        // an open question appears on this page only now, too
+        self.app.question_shown();
         self.wire.full(&View { app: &self.app, artifacts: &self.artifacts, tor: &self.tor, stopping: self.stopping, preview: &self.preview })
     }
 
@@ -88,6 +92,9 @@ impl Desk {
             self.opens.clear();
             self.last_open = None;
             self.tor.close();
+        }
+        if !self.app.cfg.chat {
+            self.artifacts.keep_only_pages();
         }
         let news = self.artifacts.news();
         // pages of the VM are only listed
@@ -278,10 +285,71 @@ fn serve_with<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, engine: &
     })
 }
 
+/// A small page that only the user can read and that goes on to `url`. Every program can see the arguments of `xdg-open`,
+/// so they name this file and not the address with its code.
+struct Doorway(PathBuf);
+
+impl Doorway {
+    fn new(url: &str) -> io::Result<Doorway> {
+        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(std::env::temp_dir);
+        let path = folder.join(format!("kestrel-{}.html", &http::random()?[..16]));
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        let door = Doorway(path);
+        write!(f, "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>kestrel</title><meta http-equiv=refresh content=\"0;url={}\">", url)?;
+        Ok(door)
+    }
+}
+
+impl Drop for Doorway {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+extern "C" {
+    fn poll(fds: *mut PollFd, count: u64, wait_ms: i32) -> i32;
+    fn tcgetpgrp(fd: i32) -> i32;
+    fn getpgrp() -> i32;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// Each Enter in the terminal prints a new address, for one more tab. Never reads in the background, where that would stop kestrel.
+fn addresses_on_enter(server: &http::Server, ended: &AtomicBool) {
+    while !ended.load(Ordering::SeqCst) {
+        let mut p = PollFd { fd: 0, events: 1, revents: 0 }; // POLLIN
+        // SAFETY: one valid pollfd; the other calls take no pointers.
+        let (ready, front) = unsafe { (poll(&mut p, 1, 300), tcgetpgrp(0) == getpgrp()) };
+        if ready <= 0 || !front {
+            if ready != 0 {
+                thread::sleep(Duration::from_millis(300));
+            }
+            continue;
+        }
+        match io::stdin().read_line(&mut String::new()) {
+            Ok(n) if n > 0 => show_address(server),
+            _ => return,
+        }
+    }
+}
+
+fn show_address(server: &http::Server) {
+    // not println!, which panics when the terminal is closed
+    let _ = match server.login_url() {
+        Ok(u) => writeln!(io::stdout(), "kestrel gui: {}", u),
+        Err(e) => writeln!(io::stderr(), "kestrel: no address: {}", e),
+    };
+}
+
 /// In the user's browser. It stays open when kestrel ends.
-fn open_browser(url: &str) -> io::Result<()> {
+fn open_browser(file: &Path) -> io::Result<()> {
     let mut c = Command::new("xdg-open");
-    let mut child = c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    let mut child = c.arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     // Some setups keep it running as long as the browser. A builder, because thread::spawn panics when there is no room.
     thread::Builder::new().stack_size(256 << 10).spawn(move || child.wait()).map(drop)
 }
@@ -313,8 +381,15 @@ impl Gui {
     }
 
     /// The servers end with it, and wait a moment so that the last message gets out.
-    fn serve_until_quit<S: Switcher>(self, engine: &Mutex<S>, stop: &AtomicBool) {
-        serve_with(&self.desk, &self.calls, engine, self.catchup, stop, &|m| self.server.push(m));
+    fn serve_until_quit<S: Switcher>(self, engine: &Mutex<S>, stop: &AtomicBool, tty: bool) {
+        let ended = AtomicBool::new(false);
+        thread::scope(|sc| {
+            if tty {
+                sc.spawn(|| addresses_on_enter(&self.server, &ended));
+            }
+            serve_with(&self.desk, &self.calls, engine, self.catchup, stop, &|m| self.server.push(m));
+            ended.store(true, Ordering::SeqCst);
+        });
         self.api.uploads.close();
         self.api.tor.end();
     }
@@ -323,19 +398,21 @@ impl Gui {
 /// Run the page until the user quits. `stop` is set by the signals. No switch of the model runs any more afterwards.
 pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool, open: bool) -> io::Result<()> {
     let gui = Gui::start(cfg)?;
-    // not println!, which panics when the terminal is closed
-    let _ = writeln!(
-        io::stdout(),
-        "kestrel gui: http://127.0.0.1:{}/#k={}\nWhoever has this address controls kestrel, so keep it to yourself. Ctrl-C ends kestrel.",
-        gui.server.app, gui.server.key
-    );
+    show_address(&gui.server);
+    let tty = io::stdin().is_terminal();
+    let more = if tty { " Enter: a new address." } else { "" };
+    let _ = writeln!(io::stdout(), "It works once and for 2 minutes. Whoever opens it controls kestrel, so keep it to yourself.{} Ctrl-C ends kestrel.", more);
+    let mut door = None;
     if open {
-        // the list of processes shows this address, so it holds a code for one use and not the key
-        if let Err(e) = open_browser(&gui.server.login_url()) {
-            let _ = writeln!(io::stderr(), "kestrel: no browser opened (xdg-open: {}); open the address above yourself", e);
+        match gui.server.login_url().and_then(|u| Doorway::new(&u)).and_then(|d| open_browser(&d.0).map(|()| d)) {
+            Ok(d) => door = Some(d),
+            Err(e) => {
+                let _ = writeln!(io::stderr(), "kestrel: no browser opened (xdg-open: {}); open the address above yourself", e);
+            }
         }
     }
-    gui.serve_until_quit(engine, stop);
+    gui.serve_until_quit(engine, stop, tty);
+    drop(door);
     Ok(())
 }
 

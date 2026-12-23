@@ -147,7 +147,7 @@ fn old_versions_are_dropped() {
 fn memory_has_a_limit() {
     let (d, a, _) = setup("memory");
     lock(&a.0.state).max_bytes = 100;
-    let page = |u: &str| vec![(u.to_string(), "p".repeat(30), Vec::new())];
+    let page = |u: &str| vec![(u.to_string(), "p".repeat(30), Vec::new(), String::new())];
     let p = d.join("a.html");
     let id = write(&a, &p, &"1".repeat(20)).unwrap();
     write(&a, &p, &"2".repeat(20));
@@ -278,7 +278,7 @@ fn only_files_of_the_folder_are_served() {
 fn headers_and_types() {
     let (d, a, _) = setup("types");
     let csp = |r: &Response| r.headers.iter().find(|h| h.0 == "Content-Security-Policy").unwrap().1.clone();
-    let rest = "default-src http://127.0.0.1:4321 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'";
+    let rest = "default-src http://127.0.0.1:4321 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'; webrtc 'block'";
     let boxed = format!("sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads; {}", rest);
     for (f, text, kind) in [
         ("a.html", "x", "text/html; charset=utf-8"), ("a.svg", "<svg/>", "image/svg+xml; charset=utf-8"), ("a.csv", "a,b", "text/plain; charset=utf-8"),
@@ -363,7 +363,7 @@ fn snippets() {
 fn pages_from_the_vm_stay_text() {
     let (_, a, asked) = setup("pages");
     let u = "http://abc.onion/x";
-    a.pages(vec![(u.into(), "Market\n\n<script>x</script> good price".into(), vec!["good  price".into()]), ("http://b.onion/".into(), " ".into(), vec![])]);
+    a.pages(vec![(u.into(), "Market\n\n<script>x</script> good price".into(), vec!["good  price".into()], String::new()), ("http://b.onion/".into(), " ".into(), vec![], String::new())]);
     assert_eq!(names(&a), ["Market", "b.onion"]);
     let news = a.news();
     assert!(news.changed && news.open.is_none());
@@ -376,7 +376,7 @@ fn pages_from_the_vm_stay_text() {
     assert_eq!(get(&a, format!("/{}/1/x", id)).status, 404);
     assert_eq!(a.source(&id, 1).unwrap().1, "text");
     assert!(a.open_outside(&id).is_err() && lock(&asked).is_empty() && lock(&a.0.temp).is_none(), "never on the disk");
-    a.pages(vec![(u.into(), "New".into(), vec![])]);
+    a.pages(vec![(u.into(), "Skip to content\nNew".into(), vec![], " New ".into())]);
     assert_eq!((names(&a).len(), field(&a, &id, "name"), field(&a, &id, "versions")), (2, Val::Str("New".into()), n(1)));
 }
 
@@ -395,6 +395,15 @@ fn open_outside_and_clear() {
     assert!(news.changed && news.open.is_none() && names(&a).is_empty() && a.of_step("▶ open s").is_none() && a.open_outside(&id).is_err());
     assert_eq!(get(&a, format!("/{}/1/", id)).status, 404);
     assert!(get(&a, "/".into()).headers[0].1.contains(":4321 "), "the port stays");
+}
+
+#[test]
+fn nothing_is_written_after_the_end() {
+    let (_, a, asked) = setup("closed");
+    let id = a.snippet("html", "<b>private</b>").unwrap();
+    a.close();
+    assert!(a.open_outside(&id).is_err());
+    assert!(lock(&asked).is_empty() && lock(&a.0.temp).is_none());
 }
 
 #[test]

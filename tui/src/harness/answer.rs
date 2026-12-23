@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn answer_uses_full_pages() {
-        let page = |u: &str, t: String| PageText { url: u.into(), text: t };
+        let page = |u: &str, t: String| PageText { url: u.into(), text: t, title: String::new() };
         let mut seen = String::new();
         let mut fake = |m: &[(String, String)], _mt: u64, _t: f64, _e: &str| {
             seen = m[1].1.clone();

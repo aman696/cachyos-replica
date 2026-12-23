@@ -99,7 +99,7 @@ fn page_files_need_no_key_and_have_all_headers() {
         assert!(a.contains(&format!("img-src 'self' blob: data: http://127.0.0.1:{};", s.preview)), "{a}");
         for h in [
             "Content-Security-Policy: default-src 'none'; script-src 'self';", "frame-ancestors 'none'", "X-Content-Type-Options: nosniff\r\n",
-            "Referrer-Policy: no-referrer\r\n", "Cross-Origin-Resource-Policy: same-origin\r\n", "Cache-Control: no-store\r\n", "Connection: close\r\n",
+            "Referrer-Policy: no-referrer\r\n", "Cross-Origin-Resource-Policy: same-origin\r\n", "Cache-Control: no-store\r\n", "Connection: close\r\n", "X-DNS-Prefetch-Control: off\r\n",
         ] {
             assert!(a.contains(h), "{h} in {a}");
         }
@@ -201,9 +201,19 @@ fn refuses_other_methods() {
 }
 
 #[test]
+fn only_the_page_itself_opens_from_elsewhere() {
+    let s = server(LIMITS);
+    let from = |line: &str, dest: &str| status(&ask(&s, line, &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", &format!("Sec-Fetch-Dest: {dest}")], ""));
+    assert_eq!(from("GET /", "document"), 200);
+    for (line, dest) in [("GET /", "iframe"), ("GET /app.js", "document"), ("GET /api/events", "document"), ("POST /api/login", "document"), ("POST /", "document")] {
+        assert_eq!(from(line, dest), 403, "{line} {dest}");
+    }
+}
+
+#[test]
 fn a_code_gives_the_key_once() {
     let s = server(LIMITS);
-    let url = s.login_url();
+    let url = s.login_url().unwrap();
     let code = url.strip_prefix(&format!("http://127.0.0.1:{}/#c=", s.app)).unwrap();
     for wrong in ["", "x", &"0".repeat(64), &s.key] {
         assert_eq!(status(&login(&s, wrong)), 403);
@@ -221,7 +231,7 @@ fn a_code_gives_the_key_once() {
 #[test]
 fn a_code_gets_too_old() {
     let s = server(Limits { code: Duration::from_millis(30), ..LIMITS });
-    let url = s.login_url();
+    let url = s.login_url().unwrap();
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(status(&login(&s, url.split_once("#c=").unwrap().1)), 403);
 }
@@ -338,13 +348,33 @@ fn garbage_is_a_bad_request_at_once() {
 #[test]
 fn too_many_connections() {
     let s = server(Limits { connections: 8, ..LIMITS });
+    // With the key, and the body does not come.
+    let head = format!("POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n{}\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n", s.app, key(&s), origin(&s));
     let idle: Vec<_> = (0..8).map(|_| connect(s.app)).collect();
-    // The ninth in the order of accepting. It must not have sent anything, or closing would reset it.
+    idle.iter().for_each(|mut c| c.write_all(head.as_bytes()).unwrap());
+    // They count as soon as the key is read; a connection opened before that would only take the place of one of them.
+    std::thread::sleep(Duration::from_millis(300));
+    // It must not have sent anything, or closing would reset it.
     assert_eq!(status(&rest(&connect(s.app))), 503);
     // The preview has its own places.
     assert_eq!(status(&raw(s.preview, format!("GET /id/1/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", s.preview).as_bytes())), 200);
     drop(idle);
     wait_until(|| status(&ask(&s, "GET /", &[], "")) == 200);
+}
+
+/// Any website can open connections to 127.0.0.1 and say nothing.
+#[test]
+fn silent_connections_do_not_lock_the_user_out() {
+    let s = server(Limits { connections: 8, ..LIMITS });
+    for port in [s.app, s.preview] {
+        let silent: Vec<_> = (0..40).map(|_| connect(port)).collect();
+        for _ in 0..20 {
+            assert_eq!(status(&post(&s, "/api/do", "application/json", "{}")), 200);
+            assert_eq!(status(&raw(s.preview, format!("GET /id/1/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", s.preview).as_bytes())), 200);
+        }
+        // the oldest went first
+        assert_eq!(rest(&silent[0]), "");
+    }
 }
 
 #[test]
@@ -367,7 +397,7 @@ fn preview_answers() {
     assert!(a.contains("Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n"), "{a}");
     assert_eq!(a.matches("Content-Security-Policy").count(), 1);
     for a in [a.as_str(), &get("GET /none", ""), &get("GET /a//b", ""), &raw(s.preview, b"garbage\r\n\r\n")] {
-        for h in ["X-Content-Type-Options: nosniff\r\n", "Referrer-Policy: no-referrer\r\n", "Cache-Control: no-store\r\n", "Access-Control-Allow-Origin: null\r\n"] {
+        for h in ["X-Content-Type-Options: nosniff\r\n", "Referrer-Policy: no-referrer\r\n", "Cache-Control: no-store\r\n", "Access-Control-Allow-Origin: null\r\n", "X-DNS-Prefetch-Control: off\r\n"] {
             assert!(a.contains(h), "{h} in {a}");
         }
     }
@@ -551,4 +581,28 @@ fn the_end_sends_the_last_message_and_closes_the_ports() {
     assert_eq!(page.part().unwrap(), "data: {\"t\":\"bye\"}");
     assert_eq!(page.part(), None);
     wait_until(|| ports.iter().all(|p| TcpStream::connect((Ipv4Addr::LOCALHOST, *p)).is_err()));
+}
+
+#[test]
+fn a_long_answer_needs_the_key_and_keeps_its_place() {
+    let api: Handler = Arc::new(|_| Response {
+        status: 200,
+        kind: "application/octet-stream".into(),
+        stream: Some(Stream(Box::new(|p| while !p.gone() && p.send(b"x").is_ok() { std::thread::sleep(Duration::from_millis(5)) }))),
+        ..Response::default()
+    });
+    let none: Handler = Arc::new(|_| Response::default());
+    let s = Server::start_with(api, none, Arc::new(String::new), Limits { connections: 3, ..LIMITS }).unwrap();
+    assert_eq!(status(&ask(&s, "GET /api/tor", &[], "")), 401);
+    assert_eq!(status(&ask(&s, "GET /api/tor", &[&key(&s), "Sec-Fetch-Site: cross-site"], "")), 403);
+    let mut long = connect(s.app);
+    write!(long, "GET /api/tor HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n\r\n", s.app, key(&s)).unwrap();
+    let mut b = [0; 2048];
+    assert!(long.read(&mut b).unwrap() > 0);
+    // strangers fill the server, but only end each other
+    let _silent: Vec<_> = (0..12).map(|_| connect(s.app)).collect();
+    assert_eq!(status(&ask(&s, "GET /", &[], "")), 200);
+    for _ in 0..20 {
+        assert!(long.read(&mut b).unwrap() > 0);
+    }
 }

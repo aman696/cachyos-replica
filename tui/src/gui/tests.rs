@@ -188,6 +188,10 @@ fn a_question_is_answered_by_number_and_not_too_early() {
         assert_eq!((answer(c, 0, true), answer(c, 1, true), answer(c, 1, true)), (409, 200, 409));
         assert_eq!(first.try_recv(), Ok(true));
         let second = ask(c, 2);
+        // the pause also counts for a page that comes later
+        thread::sleep(Duration::from_millis(750));
+        lock(c.desk).first();
+        assert_eq!((answer(c, 2, true), second.try_recv().is_err()), (409, true));
         assert_eq!((answer(c, 1, false), second.try_recv().is_err()), (409, true));
         assert_eq!((answer(c, 2, false), second.try_recv()), (200, Ok(false)));
         // stopping says no
@@ -208,7 +212,8 @@ fn another_chat_drops_the_artifacts() {
     thread::scope(|sc| {
         let mut w = Work::new(sc, &engine, CatchUp::new(None));
         for (line, new) in [("/think low", false), ("/mode auto", true), ("/mode dark", false), ("/mode chat", true), ("/mode chat", false), ("/clear", true), ("/resume 1", true)] {
-            desk.artifacts.snippet("html", "<b>x</b>").unwrap();
+            // of a kind that every mode may show
+            desk.artifacts.pages(vec![("http://a.org/".into(), "text".into(), vec![], String::new())]);
             desk.look_at_artifacts();
             assert!(desk.handle(Ask::Send(line.into()), &mut w).0.is_ok());
             desk.look_at_artifacts();
@@ -415,7 +420,7 @@ fn a_call_that_nobody_waits_for_is_not_done() {
 #[test]
 fn pages_of_the_vm_are_listed_without_opening() {
     let mut desk = Desk::new(App::for_tests(Config::default()).for_page(), Artifacts::default());
-    desk.artifacts.pages(vec![("http://a.onion/".into(), "Title\n\ntext".into(), vec![])]);
+    desk.artifacts.pages(vec![("http://a.onion/".into(), "Title\n\ntext".into(), vec![], String::new())]);
     assert!(desk.look_at_artifacts());
     let id = desk.artifacts.list().as_arr().unwrap()[0].get_str("id").unwrap().to_string();
     let m = desk.messages().concat();
@@ -458,7 +463,7 @@ fn a_chat_over_tcp() {
     };
     let (engine, stop) = (Mutex::new(Fake::new("qwen")), AtomicBool::new(false));
     thread::scope(|sc| {
-        sc.spawn(|| gui.serve_until_quit(&engine, &stop));
+        sc.spawn(|| gui.serve_until_quit(&engine, &stop, false));
         // the loop must end, whatever fails here
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(whole(http(app, "GET /", "", "")).starts_with("HTTP/1.1 200"));
@@ -486,7 +491,39 @@ fn a_chat_over_tcp() {
             std::panic::resume_unwind(e);
         }
     });
-    assert!(TcpStream::connect(("127.0.0.1", app)).is_err(), "the servers have ended");
+    // the thread that accepts closes its socket a moment after the end
+    let ended = (0..200).any(|_| TcpStream::connect(("127.0.0.1", app)).is_err() || { thread::sleep(Duration::from_millis(10)); false });
+    assert!(ended, "the servers have ended");
+}
+
+#[test]
+fn a_late_open_of_the_laptop_does_not_show_in_a_vm_mode() {
+    use crate::opener::Panel;
+    let mut desk = Desk::new(App::for_tests(laptop("late-open")).for_page(), Artifacts::default());
+    let engine = Mutex::new(Fake::new("qwen"));
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, &engine, CatchUp::new(None));
+        assert!(desk.handle(Ask::Send("/mode auto".into()), &mut w).0.is_ok());
+        desk.look_at_artifacts();
+        // the thread of /open runs beside the loop, and a server needs some seconds
+        desk.artifacts.show_server("http://127.0.0.1:8000/", "x");
+        desk.artifacts.pages(vec![("http://a.onion/".into(), "text".into(), vec![], String::new())]);
+        assert!(desk.look_at_artifacts());
+        let list = desk.artifacts.list();
+        let kinds: Vec<_> = list.as_arr().unwrap().iter().filter_map(|a| a.get_str("kind")).collect();
+        assert_eq!(kinds, ["webpage"]);
+    });
+}
+
+#[test]
+fn the_start_file_is_private_and_goes_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Doorway::new("http://127.0.0.1:1/#c=ab").unwrap();
+    let path = d.0.clone();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("0;url=http://127.0.0.1:1/#c=ab\""));
+    drop(d);
+    assert!(!path.exists());
 }
 
 #[test]
@@ -534,7 +571,7 @@ fn look_at_the_page() {
         None => super::tor::tests::picture(screen, 1000, 700),
     }
     let gui = Gui::start(Config { repo_root: dir.clone(), chat: false, ..laptop("look") }).unwrap();
-    lock(&gui.desk).artifacts.pages(vec![("http://a.onion/page".into(), "A page\n\nSome text.".into(), vec![])]);
+    lock(&gui.desk).artifacts.pages(vec![("http://a.onion/page".into(), "A page\n\nSome text.".into(), vec![], "A page".into())]);
     println!("http://127.0.0.1:{}/#k={}\n{}", gui.server.app, gui.server.key, dir.display());
     let (stop, end) = (Arc::new(AtomicBool::new(false)), dir.join("stop"));
     let s = stop.clone();
@@ -544,7 +581,7 @@ fn look_at_the_page() {
         }
         s.store(true, Ordering::SeqCst);
     });
-    gui.serve_until_quit(&Mutex::new(Fake::new("qwen")), &stop);
+    gui.serve_until_quit(&Mutex::new(Fake::new("qwen")), &stop, false);
     println!("{}", std::fs::read_to_string(dir.join("log")).unwrap_or_default());
     std::fs::remove_dir_all(&dir).unwrap();
 }

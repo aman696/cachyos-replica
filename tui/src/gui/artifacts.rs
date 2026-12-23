@@ -21,6 +21,7 @@ use kinds::Kind;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 use store::{Item, Key, State};
@@ -44,6 +45,8 @@ struct Inner {
     disk: Mutex<()>,
     /// Snippets for the user's own app; the folder goes away at the end.
     temp: Mutex<Option<Temp>>,
+    /// kestrel ends: a request that still runs must not make the folder again.
+    closed: AtomicBool,
     started: SystemTime,
     home: Option<PathBuf>,
     desktop: Box<Desktop>,
@@ -89,7 +92,7 @@ impl Default for Artifacts {
 impl Artifacts {
     fn with(started: SystemTime, desktop: Box<Desktop>) -> Self {
         let home = std::env::var_os("HOME").map(|h| PathBuf::from(&h).canonicalize().unwrap_or(h.into()));
-        Artifacts(Arc::new(Inner { state: Default::default(), disk: Mutex::new(()), temp: Mutex::new(None), started, home, desktop, pause: Duration::from_secs(1) }))
+        Artifacts(Arc::new(Inner { state: Default::default(), disk: Mutex::new(()), temp: Mutex::new(None), closed: AtomicBool::new(false), started, home, desktop, pause: Duration::from_secs(1) }))
     }
 
     /// Also makes `opener` and the file tools report to it instead of the desktop. Not in tests: those run side by side
@@ -134,14 +137,15 @@ impl Artifacts {
         Ok(id)
     }
 
-    /// Pages that a research in the VM read: address, text, quotes that its notes use. Only ever text, only in memory.
-    pub fn pages(&self, pages: Vec<(String, String, Vec<String>)>) {
-        for (address, text, quotes) in pages {
+    /// Pages that a research in the VM read: address, text, quotes that its notes use, title. Only ever text, only in memory.
+    pub fn pages(&self, pages: Vec<crate::turn::Page>) {
+        for (address, text, quotes, title) in pages {
             let Some(id) = new_id() else { return };
             let address = sanitize::clean(cut(&address, 4000)).replace(['\n', '\t'], " ");
             let text = sanitize::clean(cut(&text, MAX_TEXT));
+            let title = sanitize::clean(cut(&title, 1000));
             let quotes: Vec<String> = quotes.iter().take(200).map(|q| sanitize::clean(cut(q, 4000))).collect();
-            let name = reader::title(&address, &text);
+            let name = reader::title(&address, if title.trim().is_empty() { &text } else { &title });
             let mut s = lock(&self.0.state);
             let key = Key::Page(address);
             let old = s.items.iter().position(|i| i.key == key).map(|n| s.items.remove(n));
@@ -150,6 +154,14 @@ impl Artifacts {
             (item.size, item.now, item.quotes) = (text.len() as u64, Some(text.into()), quotes.into());
             s.add(item);
         }
+    }
+
+    /// In the VM modes. A server that `/open` started just before the change of the mode comes later than `clear`.
+    pub fn keep_only_pages(&self) {
+        let mut s = lock(&self.0.state);
+        let before = s.items.len();
+        s.items.retain(|i| i.kind == Kind::Webpage);
+        s.changed |= s.items.len() != before;
     }
 
     /// The final answer of a turn: previewable files of this session that it names.
@@ -241,6 +253,9 @@ impl Artifacts {
             Key::Snippet => {
                 let file = {
                     let mut t = lock(&self.0.temp);
+                    if self.0.closed.load(Ordering::SeqCst) {
+                        return Err("kestrel is ending".into());
+                    }
                     if t.is_none() {
                         *t = Some(Temp::new()?);
                     }
@@ -380,6 +395,7 @@ impl Panel for Artifacts {
     }
 
     fn close(&self) {
+        self.0.closed.store(true, Ordering::SeqCst);
         lock(&self.0.temp).take();
     }
 }

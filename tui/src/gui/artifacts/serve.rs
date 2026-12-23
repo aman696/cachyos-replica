@@ -13,9 +13,10 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 const READER: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
 
 fn policy(port: u16, pdf: bool) -> String {
+    // `webrtc`: a connection past default-src; only some browsers know the word
     // PDF viewers do not run in a sandbox
     let sandbox = if pdf { "" } else { "sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads; " };
-    format!("{}default-src http://127.0.0.1:{} 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'", sandbox, port)
+    format!("{}default-src http://127.0.0.1:{} 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'; webrtc 'block'", sandbox, port)
 }
 
 fn answer(status: u16, kind: &str, policy: String, body: Vec<u8>) -> Response {

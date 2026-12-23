@@ -34,7 +34,9 @@ impl Side {
     }
 
     fn new(app: bool, port: u16, mut fixed: Vec<(&'static str, String)>) -> Self {
-        for (name, value) in [("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store")] {
+        // Browsers look up the host of every link on a page in advance: without a click, a name such as SECRET.evil.example
+        // would tell a stranger's name server something.
+        for (name, value) in [("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store"), ("X-DNS-Prefetch-Control", "off")] {
             fixed.push((name, value.to_string()));
         }
         let host = format!("127.0.0.1:{port}");
@@ -216,7 +218,7 @@ mod tests {
 
     #[test]
     fn no_header_injection() {
-        let headers = [("X-A", "ok"), ("X-B", "a\r\nX-Evil: 1"), ("X-C\r\nX-Evil", "1"), ("X-D", "a\nb"), ("Cache-Control", "public"), ("content-length", "1"), ("", "x")];
+        let headers = [("X-A", "ok"), ("X-B", "a\r\nX-Evil: 1"), ("X-C\r\nX-Evil", "1"), ("X-Bad", "a\nb"), ("Cache-Control", "public"), ("content-length", "1"), ("", "x")];
         let r = Response {
             status: 200,
             kind: "text/html\r\nX-Evil: 1".into(),
@@ -225,7 +227,7 @@ mod tests {
         };
         for side in [Side::app(1, 2), Side::preview(2)] {
             let head = side.head(&r, Some(0));
-            assert!(!head.contains("Evil") && !head.contains("public") && !head.contains("X-D"), "{head}");
+            assert!(!head.contains("Evil") && !head.contains("public") && !head.contains("X-Bad"), "{head}");
             assert!(head.contains("X-A: ok\r\n") && head.contains("Content-Type: application/octet-stream\r\n"), "{head}");
             assert_eq!(head.to_lowercase().matches("content-length").count(), 1);
         }
