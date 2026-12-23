@@ -3,6 +3,12 @@
 const MAX: usize = 2048;
 const HOST_MAX: usize = 253;
 
+/// `name.onion`, perhaps with a port and a path, and nothing in front of it.
+fn bare_onion(url: &str) -> bool {
+    let host = url.split(['/', '?', '#', ':']).next().unwrap_or("");
+    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase().ends_with(".onion")
+}
+
 /// The address as the browser in the VM gets it: ASCII only. Err: why not, for the user.
 pub fn check(url: &str) -> Result<String, String> {
     let no = |why: &str| Err(why.to_string());
@@ -12,7 +18,9 @@ pub fn check(url: &str) -> Result<String, String> {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return no("This address has a space or a control character in it.");
     }
-    let Some((scheme, rest)) = url.split_once("://") else { return no("Only http and https addresses can be opened.") };
+    // Pages and answers often give an onion address without its scheme, and the chat marks it as an address.
+    let full = if bare_onion(url) { format!("http://{}", url) } else { url.to_string() };
+    let Some((scheme, rest)) = full.split_once("://") else { return no("Only http and https addresses can be opened.") };
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return no("Only http and https addresses can be opened.");
@@ -62,6 +70,9 @@ mod tests {
         assert_eq!(check("HTTP://Example.ORG/Path").as_deref(), Ok("http://example.org/Path"));
         assert_eq!(check("http://a.b/bücher\\\"{x}").as_deref(), Ok("http://a.b/b%C3%BCcher%5C%22%7Bx%7D"));
         assert!(check(&format!("http://a.b/{}", "x".repeat(MAX - 11))).is_ok());
+        for (bare, full) in [("a.onion", "http://a.onion"), ("Www.A.ONION/Path?u=http://b/", "http://www.a.onion/Path?u=http://b/"), ("a.onion:80/x", "http://a.onion:80/x"), ("a.onion#t", "http://a.onion#t")] {
+            assert_eq!(check(bare).as_deref(), Ok(full));
+        }
     }
 
     #[test]
@@ -71,7 +82,7 @@ mod tests {
         let label = format!("http://{}.org/", "a".repeat(64));
         let host = format!("http://{}org/", "a.".repeat(130));
         for bad in [
-            "", "a.onion", "javascript:alert(1)", "javascript://a.b/%0aalert(1)", "data:text/html,x", "file:///etc/passwd", "about:config", "ftp://a.b/",
+            "", "a.b", "onion", ".onion", "http:a.onion", "javascript:a.onion", "mailto:x@a.onion", "x@a.onion", "a.onion:8080", "a.onion\\x", "a.onion.b", "b/a.onion", "javascript:alert(1)", "javascript://a.b/%0aalert(1)", "data:text/html,x", "file:///etc/passwd", "about:config", "ftp://a.b/",
             "view-source:http://a.b/", " http://a.b/", "http:a.b", "http:/a.b", "http://", "http:///x", "http://user@a.b/", "http://user:pw@a.b/", "http://a.b:80@evil.org/",
             "http://a.b\\@evil.org/", "http://a.b%2f@evil.org", "http://a.b:8080/", "http://a.b:/", "http://a.b:080/", "http://a.b:80:80/", "http://a.b:+80/", "http://[::1]/",
             "http://a.b/a b", "http://a.b/\n", "http://a.b/\0", "http://a.b/\u{7f}", "http://a.b/\u{85}", "http://a.b/\u{a0}", "http://a.b/\u{2028}", "http://a.b/\tx",
