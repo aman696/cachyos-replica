@@ -2,6 +2,7 @@
 //!
 //! - here: the loop, which owns `App` like the one of the screen (`ui/mod.rs`) and shares its rounds (`ui/work.rs`)
 //! - `http.rs`: the two servers; `api.rs`, `data.rs`: requests; `wire.rs`: `App` as JSON; `uploads.rs`
+//! - `tor.rs`: the Tor Browser of a throwaway VM
 //! - `artifacts.rs`: what Qwen made; `html.rs`: Markdown to HTML; `page/`: the page
 
 mod api;
@@ -9,6 +10,7 @@ mod artifacts;
 mod data;
 mod html;
 mod http;
+mod tor;
 mod uploads;
 mod wire;
 
@@ -27,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use tor::Tor;
 use wire::{View, Wire};
 
 /// Between two messages to the page: at most 12 a second, and fewer when they are big.
@@ -39,6 +42,7 @@ struct Desk {
     app: App,
     wire: Wire,
     artifacts: Artifacts,
+    tor: Tor,
     /// Address of the preview server.
     preview: String,
     stopping: bool,
@@ -57,16 +61,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Desk {
     fn new(app: App, artifacts: Artifacts) -> Self {
-        let chat_no = app.chat_no();
-        Desk { app, wire: Wire::new(), artifacts, preview: String::new(), stopping: false, opens: Vec::new(), last_open: None, chat_no, asked: None }
+        let (chat_no, tor) = (app.chat_no(), Tor::new(&app.cfg.repo_root));
+        Desk { app, wire: Wire::new(), artifacts, tor, preview: String::new(), stopping: false, opens: Vec::new(), last_open: None, chat_no, asked: None }
     }
 
     fn first(&self) -> String {
-        self.wire.full(&View { app: &self.app, artifacts: &self.artifacts, stopping: self.stopping, preview: &self.preview })
+        self.wire.full(&View { app: &self.app, artifacts: &self.artifacts, tor: &self.tor, stopping: self.stopping, preview: &self.preview })
     }
 
     fn messages(&mut self) -> Vec<String> {
-        let mut out = self.wire.update(&View { app: &self.app, artifacts: &self.artifacts, stopping: self.stopping, preview: &self.preview });
+        let mut out = self.wire.update(&View { app: &self.app, artifacts: &self.artifacts, tor: &self.tor, stopping: self.stopping, preview: &self.preview });
         out.extend(self.opens.drain(..).map(|id| format!(r#"{{"t":"open","artifact":{}}}"#, escape_str(&id))));
         let question = self.app.question().map(|q| q.0);
         if question.is_some() && question != self.asked {
@@ -83,6 +87,7 @@ impl Desk {
             self.artifacts.clear();
             self.opens.clear();
             self.last_open = None;
+            self.tor.close();
         }
         let news = self.artifacts.news();
         // pages of the VM are only listed
@@ -178,6 +183,7 @@ impl Desk {
                 }
                 Told::Id(self.artifacts.snippet(&lang, &text).map_err(status(400))?)
             }
+            Ask::Tor(ask) => self.tor.handle(ask, &app.cfg).map(|()| Told::Done)?,
             Ask::Quit => return Ok((Told::Done, act(app, Action::Quit, w))),
         };
         Ok((told, false))
@@ -240,6 +246,10 @@ fn serve<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, w: &mut Work<S
             }
             d.stopping = leave || w.quit_after_stop;
             dirty |= d.look_at_artifacts();
+            if d.stopping || d.app.cfg.chat {
+                d.tor.close(); // the Tor window belongs to the VM modes
+            }
+            dirty |= d.tor.news();
             // what the user did shows at once
             if !replies.is_empty() || leave || (dirty && Instant::now() >= pace.0) {
                 out = d.messages();
@@ -290,12 +300,15 @@ impl Gui {
         let catchup = CatchUp::of(&cfg);
         let artifacts = Artifacts::start();
         let (tx, calls) = mpsc::channel();
-        let api = Arc::new(Api::new(tx, artifacts.clone()));
-        let desk = Arc::new(Mutex::new(Desk::new(App::new(cfg).for_page(), artifacts.clone())));
+        let desk = Desk::new(App::new(cfg).for_page(), artifacts.clone());
+        let mut api = Api::new(tx, artifacts.clone());
+        api.tor = desk.tor.clone();
+        let (api, desk) = (Arc::new(api), Arc::new(Mutex::new(desk)));
         let (a, d, previews) = (api.clone(), desk.clone(), artifacts.clone());
         let server = http::Server::start(Arc::new(move |r| a.answer(&r)), Arc::new(move |r| previews.serve(&r)), Arc::new(move || lock(&d).first()))?;
         artifacts.set_port(server.preview);
         lock(&desk).preview = format!("http://127.0.0.1:{}", server.preview);
+        api.tor.check();
         Ok(Gui { server, desk, api, calls, catchup })
     }
 
@@ -303,6 +316,7 @@ impl Gui {
     fn serve_until_quit<S: Switcher>(self, engine: &Mutex<S>, stop: &AtomicBool) {
         serve_with(&self.desk, &self.calls, engine, self.catchup, stop, &|m| self.server.push(m));
         self.api.uploads.close();
+        self.api.tor.end();
     }
 }
 

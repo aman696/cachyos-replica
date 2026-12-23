@@ -4,6 +4,7 @@
 use super::artifacts::Artifacts;
 use super::data::FileList;
 use super::http::{Request, Response};
+use super::tor::{Tor, TorAsk};
 use super::uploads::Uploads;
 use crate::json::{self, escape_str, Val};
 use crate::sanitize::clean;
@@ -43,6 +44,7 @@ pub enum Ask {
     SaveDossier(String),
     RunTask(String),
     Snippet { lang: String, text: String },
+    Tor(TorAsk),
     Quit,
 }
 
@@ -67,6 +69,7 @@ pub struct Api {
     calls: Sender<Call>,
     pub(super) artifacts: Artifacts,
     pub uploads: Uploads,
+    pub tor: Tor,
     pub(super) files: FileList,
     pub(super) limit: Duration,
 }
@@ -86,7 +89,7 @@ fn done(text: Option<String>) -> String {
 
 impl Api {
     pub fn new(calls: Sender<Call>, artifacts: Artifacts) -> Self {
-        Api { calls, artifacts, uploads: Uploads::default(), files: FileList::default(), limit: LIMIT }
+        Api { calls, artifacts, uploads: Uploads::default(), tor: Tor::new("".as_ref()), files: FileList::default(), limit: LIMIT }
     }
 
     /// The whole answer to an `/api/*` request.
@@ -95,7 +98,11 @@ impl Api {
             ("POST", "/api/do") => self.action(&r.body),
             ("POST", "/api/upload") => self.upload(r.arg("name"), &r.body),
             ("GET", "/api/get") => self.get(r),
-            (_, "/api/do" | "/api/upload" | "/api/get") => refuse(405, "wrong method"),
+            ("GET", "/api/tor") => match self.tor.stream() {
+                Ok(r) => return r,
+                Err(e) => Err(e),
+            },
+            (_, "/api/do" | "/api/upload" | "/api/get" | "/api/tor") => refuse(405, "wrong method"),
             _ => refuse(404, "there is nothing at this address"),
         };
         match res {
@@ -155,7 +162,12 @@ impl Api {
             // can take a second
             "open_outside" => return self.artifacts.open_outside(&named("artifact")?).map(|()| done(None)).map_err(status(404)),
             "quit" => Ask::Quit,
-            other => return refuse(400, format!("unknown action {:?}", other)),
+            // straight into the VM: the loop would only slow it down
+            "tor_input" => return self.tor.input(v.get("events").unwrap_or(&Val::Null)).map(|()| done(None)),
+            other => match TorAsk::read(&v) {
+                Some(ask) => Ask::Tor(ask?),
+                None => return refuse(400, format!("unknown action {:?}", other)),
+            },
         };
         Ok(match self.ask(ask)? {
             Told::Id(id) => format!(r#"{{"id":{}}}"#, escape_str(&id)),

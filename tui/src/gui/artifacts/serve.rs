@@ -19,7 +19,7 @@ fn policy(port: u16, pdf: bool) -> String {
 }
 
 fn answer(status: u16, kind: &str, policy: String, body: Vec<u8>) -> Response {
-    Response { status, kind: kind.into(), headers: vec![("Content-Security-Policy".into(), policy)], body }
+    Response { status, kind: kind.into(), headers: vec![("Content-Security-Policy".into(), policy)], body, ..Response::default() }
 }
 
 pub fn serve(a: &Inner, r: &Request) -> Response {

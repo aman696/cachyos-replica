@@ -17,7 +17,7 @@ fn server(limits: Limits) -> Server {
     let preview: Handler = Arc::new(|r| {
         let csp = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
         match r.path.as_str() {
-            "/id/1/" => Response { status: 200, kind: "text/html".into(), headers: vec![("Content-Security-Policy".into(), csp.into())], body: b"<p>hi".to_vec() },
+            "/id/1/" => Response { status: 200, kind: "text/html".into(), headers: vec![("Content-Security-Policy".into(), csp.into())], body: b"<p>hi".to_vec(), ..Response::default() },
             "/id/1/a.mp4" => Response { status: 200, kind: "video/mp4".into(), body: b"0123456789".to_vec(), ..Response::default() },
             _ => Response { status: 404, ..Response::default() },
         }
@@ -88,7 +88,7 @@ fn wait_until(what: impl Fn() -> bool) {
 #[test]
 fn page_files_need_no_key_and_have_all_headers() {
     let s = server(LIMITS);
-    for (path, kind) in [("/", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/icon.svg", "image/svg+xml")] {
+    for (path, kind) in [("/", "text/html"), ("/app.js", "text/javascript"), ("/screen.js", "text/javascript"), ("/style.css", "text/css"), ("/icon.svg", "image/svg+xml")] {
         let a = ask(&s, &format!("GET {path}"), &["Sec-Fetch-Site: none"], "");
         assert_eq!(status(&a), 200, "{a}");
         assert!(a.contains(&format!("Content-Type: {kind}")), "{a}");

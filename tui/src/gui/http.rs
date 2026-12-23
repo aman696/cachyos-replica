@@ -49,6 +49,42 @@ pub struct Response {
     /// More headers, besides those that every answer has.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Writes the rest of a long answer itself, piece by piece, instead of `body`.
+    pub stream: Option<Stream>,
+}
+
+pub struct Stream(pub Box<dyn FnOnce(&Pipe) + Send>);
+
+impl std::fmt::Debug for Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Stream")
+    }
+}
+
+/// The connection of a `Stream`.
+pub struct Pipe<'a> {
+    stream: &'a TcpStream,
+    time: Duration,
+}
+
+impl Pipe<'_> {
+    pub fn send(&self, bytes: &[u8]) -> std::io::Result<()> {
+        write::send(self.stream, bytes, self.time)
+    }
+
+    /// The page has closed it. A browser sends nothing more on it.
+    pub fn gone(&self) -> bool {
+        let _ = self.stream.set_read_timeout(Some(Duration::from_millis(1)));
+        match self.stream.peek(&mut [0]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted),
+        }
+    }
+
+    /// To end it from another thread.
+    pub fn other_end(&self) -> std::io::Result<TcpStream> {
+        self.stream.try_clone()
+    }
 }
 
 /// Runs on the thread of the connection, after all checks.
@@ -233,7 +269,7 @@ enum Out {
 
 fn serve_app(s: &Shared, side: &write::Side, stream: &TcpStream, api: &Handler, first: &First) {
     let mut wire = Wire::new(stream, s.limits.request);
-    let response = match app_request(s, side, &mut wire, api) {
+    let mut response = match app_request(s, side, &mut wire, api) {
         Ok(Out::Answer(r)) => r,
         Ok(Out::Events) => {
             if s.hub.serve(stream, side, &**first, &s.limits) {
@@ -244,6 +280,12 @@ fn serve_app(s: &Shared, side: &write::Side, stream: &TcpStream, api: &Handler, 
         Err(Fail::No(status, text)) => side.refusal(status, text),
         Err(Fail::Gone) => return,
     };
+    if let Some(Stream(run)) = response.stream.take() {
+        if write::send(stream, side.head(&response, None).as_bytes(), s.limits.send).is_ok() {
+            run(&Pipe { stream, time: s.limits.send });
+        }
+        return;
+    }
     side.answer(stream, &response, wire.head_only, s.limits.send);
     wire.drain();
 }
@@ -315,6 +357,7 @@ fn page(path: &str) -> Result<Response, Fail> {
     let (kind, text) = match path {
         "/" => ("text/html; charset=utf-8", include_str!("page/index.html")),
         "/app.js" => ("text/javascript; charset=utf-8", include_str!("page/app.js")),
+        "/screen.js" => ("text/javascript; charset=utf-8", include_str!("page/screen.js")),
         "/style.css" => ("text/css; charset=utf-8", include_str!("page/style.css")),
         "/icon.svg" => ("image/svg+xml", include_str!("page/icon.svg")),
         "/favicon.ico" => return Ok(Response { status: 204, ..Response::default() }),

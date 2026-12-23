@@ -52,7 +52,7 @@ impl Side {
         if status == 405 {
             headers.push(("Allow".to_string(), if self.app { "GET, POST" } else { "GET, HEAD" }.to_string()));
         }
-        Response { status, kind: kind.into(), headers, body: body.into() }
+        Response { status, kind: kind.into(), headers, body: body.into(), ..Response::default() }
     }
 
     pub fn answer(&self, stream: &TcpStream, r: &Response, head_only: bool, time: Duration) {
@@ -115,6 +115,7 @@ fn reason(status: u16) -> &'static str {
         415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -220,7 +221,7 @@ mod tests {
             status: 200,
             kind: "text/html\r\nX-Evil: 1".into(),
             headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
-            body: Vec::new(),
+            ..Response::default()
         };
         for side in [Side::app(1, 2), Side::preview(2)] {
             let head = side.head(&r, Some(0));

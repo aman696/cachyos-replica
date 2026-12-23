@@ -53,3 +53,11 @@ pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     laptop_with_all_tools(cfg, "schedule").map_err(|e| if cfg.chat { format!("{} Start kestrel without --tools.", e) } else { e })?;
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
 }
+
+/// The Tor window of `kestrel gui`: a dark web page belongs to the VM modes, as its text does.
+pub fn tor_window(cfg: &Config) -> Result<(), String> {
+    match cfg.chat {
+        true => Err("The Tor window opens in the VM modes only (/mode auto, web or dark).".into()),
+        false => Ok(()),
+    }
+}

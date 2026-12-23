@@ -5,6 +5,7 @@
 
 use super::artifacts::Artifacts;
 use super::html;
+use super::tor::Tor;
 use crate::json::escape_str;
 use crate::sanitize::clean;
 use crate::turn::StageState;
@@ -21,6 +22,7 @@ const END: usize = 512;
 pub struct View<'a> {
     pub app: &'a App,
     pub artifacts: &'a Artifacts,
+    pub tor: &'a Tor,
     pub stopping: bool,
     /// Address of the preview server.
     pub preview: &'a str,
@@ -155,6 +157,7 @@ impl Wire {
         let word = |s: &str| format!("\"{}\"", s);
         let null = || "null".to_string();
         // of a chat that is over they would say nothing about the new one
+        let (tor, tor_ready) = v.tor.json();
         let usage = app.last_usage.filter(|_| app.busy || !app.history.is_empty());
         vec![
             ("model", text(&cfg.engine.name)),
@@ -178,6 +181,8 @@ impl Wire {
             ("confirm", app.question().map_or_else(null, |(id, t)| format!(r#"{{"id":{},"text":{}}}"#, id, text(t.trim_end())))),
             ("artifacts", v.artifacts.list().to_json()),
             ("preview", escape_str(v.preview)),
+            ("tor", tor),
+            ("tor_ready", tor_ready.to_string()),
         ]
     }
 
@@ -313,8 +318,8 @@ pub mod tests {
         }
         /// Sends what is new, and checks that the page then shows what a new page would. Returns where the blocks changed.
         fn sync(&mut self) -> Option<usize> {
-            let artifacts = Artifacts::default();
-            let v = View { app: &self.app, artifacts: &artifacts, stopping: false, preview: "http://127.0.0.1:1" };
+            let (artifacts, tor) = (Artifacts::default(), Tor::new("".as_ref()));
+            let v = View { app: &self.app, artifacts: &artifacts, tor: &tor, stopping: false, preview: "http://127.0.0.1:1" };
             let mut from = None;
             for m in self.wire.update(&v) {
                 let (t, f) = self.page.take(&m);
@@ -415,11 +420,11 @@ pub mod tests {
         b.sync();
         b.app.start_turn("q");
         b.sync();
-        let artifacts = Artifacts::default();
+        let (artifacts, tor) = (Artifacts::default(), Tor::new("".as_ref()));
         let t0 = Instant::now();
         for _ in 0..100 {
             b.app.apply(TurnEvent::Token("more ".into()));
-            let v = View { app: &b.app, artifacts: &artifacts, stopping: false, preview: "" };
+            let v = View { app: &b.app, artifacts: &artifacts, tor: &tor, stopping: false, preview: "" };
             let sent: usize = b.wire.update(&v).iter().map(String::len).sum();
             assert!(sent < 2000, "{}", sent);
         }
