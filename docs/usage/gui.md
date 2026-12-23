@@ -9,13 +9,24 @@ kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```
 
-It starts Qwen like the screen does. End it with `/quit`, the button in the page or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+
+## The page
+
+- You write on the line. **Click the bird, press Ctrl+K or type `/` on the empty line** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
+- Below the line: where Qwen works, the model and the thinking (a click changes each), **Chats**, light or dark (sun or moon) and `+` for files.
+- The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, **Chats** opens them as a page instead. In a wide window it folds the column away and brings it back.
+- VM modes: chats are not saved. **Save** under the last answer keeps that answer; the saved ones stand at the left and in the menu under Saved.
+- Cool blue-grey, light or dark, with a thin plain line is laptop mode. Sand or dark brown with a thick barred line is a VM mode.
+- The bird hovers while Qwen works, leans forward when it needs your OK, and has ruffled feathers after an error. A yellow dot means that a task has a new result; the start page names them instead.
+- The start page offers the last chat and new results of tasks, or examples.
+- Copy, Preview and Undo appear when the mouse is over an answer, a code block or a change, or with Tab.
 
 ## The side panel
 
-- Laptop mode: pages, SVG, pictures, PDFs, Markdown, CSV, audio and video that Qwen writes, and what it opens with `open_result`. Finished HTML and SVG open by themselves (in a narrow window not while you type), the rest gets a card in the chat.
+- Laptop mode: pages, SVG, pictures, PDFs, Markdown, CSV, audio and video that Qwen writes, and what it opens with `open_result`. Finished HTML and SVG open by themselves (in a narrow window not while you type), the rest gets a line with its name in the chat; click it.
 - A text file that changes keeps up to 20 versions (files up to 1 MB).
-- `/open` opens the panel again with what was shown last.
+- `/open` (menu: More, Open the last result again) opens the panel with what was shown last. A click on the name in the panel lists everything else; versions, copy, reload, Open in browser and full width are under the three dots.
 - After a research in the VM: the text of the pages that the answer is based on, with the quotes that were used. Only text, never pictures, scripts or links, and nothing is loaded from the internet. It appears only if the result passed its check and, where kestrel asks, you said yes.
 - `/clear`, `/resume` and a change between laptop mode and a VM mode empty the panel. Your files stay.
 
@@ -25,6 +36,7 @@ Attach files with `@path` as on the screen, or put them into the page. Uploads a
 
 ## Safety
 
+- Your choice of colours, the width of the panel and the folded column are kept in cookies of 127.0.0.1.
 - The page is only on this machine (127.0.0.1). The address in the terminal works once and for 2 minutes; Enter in the terminal prints a new one. **Whoever opens it first controls kestrel, and in laptop mode that is your laptop.** Do not share it.
 - The browser is opened through a small private file, because other programs can see the arguments of `xdg-open`.
 - **Open in Tor** (VM modes) shows a page in the real Tor Browser, which runs in a throwaway VM of its own. Pictures and scripts are off until you switch them on, and nothing filters pictures. Qwen does not see it, nothing is saved, and the VM is deleted when you close the window. It needs about 3.7 GB of free memory. The browser does not update itself: `vm/USAGE.md`, Tor window.
