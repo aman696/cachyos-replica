@@ -37,6 +37,10 @@ check('IPv4 preferred among public answers', str(P.choose_ip('x.org', ['2606:470
 check('OPEN payload parsed', P.parse_open(b'pypi.org 443') == ('pypi.org', 443))
 for bad in (b'pypi.org', b'pypi.org 44a', b'a b c', b'\xff 443', b'pypi.org 999999'):
     check(f'bad OPEN payload {bad!r} refused', raises(P.Refused, P.parse_open, bad))
+check('OPEN payload without a tag', P.parse_open_tag(b'a.org 443') == ('a.org', 443, ''))
+check('OPEN payload with an isolation tag', P.parse_open_tag(b'a.org 443 ' + b'0f' * 16) == ('a.org', 443, '0f' * 16))
+for bad in (b'a.org 443 ', b'a.org 443 xyz', b'a.org 443 ' + b'0F' * 16, b'a.org 443 ' + b'0f' * 17, b'a.org 443 ' + b'0f' * 16 + b' x'):
+    check(f'bad isolation tag {bad[10:20]!r} refused', raises(P.Refused, P.parse_open_tag, bad))
 check('upstream must be loopback', raises(P.NetError, P.parse_upstream, '192.168.1.5:40000'))
 check('upstream needs a port', raises(P.NetError, P.parse_upstream, '127.0.0.1'))
 check('loopback upstream accepted', P.parse_upstream('127.0.0.1:40000') == ('127.0.0.1', 40000))
@@ -47,6 +51,10 @@ check('guest parses CONNECT', (h, p, pre, c) == ('pypi.org', 443, b'', True))
 h, p, pre, c = G.parse_head(b'GET http://a.org:8080/x?y=1 HTTP/1.1\r\nHost: a.org\r\nProxy-Connection: keep-alive\r\nConnection: keep-alive\r\nAccept: */*')
 check('guest rewrites absolute http:// to origin form', (h, p, c) == ('a.org', 8080, False) and pre.startswith(b'GET /x?y=1 HTTP/1.1\r\n')
       and b'Proxy-Connection' not in pre and pre.endswith(b'Connection: close\r\n\r\n') and b'Accept: */*' in pre, pre)
+tagged = b'CONNECT a.org:443 HTTP/1.1\r\nX-Cachy-Isolation: ' + b'0f' * 16
+check('guest reads the isolation tag', G.isolation_tag(tagged) == '0f' * 16)
+check('guest ignores a bad or missing isolation tag', G.isolation_tag(tagged[:-1]) == G.isolation_tag(tagged[:-1] + b' ') == G.isolation_tag(b'CONNECT a.org:443 HTTP/1.1') == '')
+check('the isolation tag is not sent to a plain http site', b'isolation' not in G.parse_head(b'GET http://a.org/ HTTP/1.1\r\nX-Cachy-Isolation: ' + b'0f' * 16)[2].lower())
 check('guest refuses https:// without CONNECT', raises(ValueError, G.parse_head, b'GET https://a.org/ HTTP/1.1'))
 check('guest refuses garbage request line', raises(ValueError, G.parse_head, b'HELLO'))
 
@@ -267,6 +275,12 @@ check('Tor mode: CONNECT to a .onion works end to end', st == 200 and got == b'o
 c, st, _ = connect(tp1, 'pkg.site-a.org:443'); c.close()
 check('Tor mode: clear-web name works', st == 200)
 check('Tor mode: names go to Tor unresolved (SOCKS ATYP 3), never resolved here', [(a, h) for a, h, _ in socks_seen] == [(3, ONION), (3, 'pkg.site-a.org')], socks_seen)
+def connect_tagged(port, target, tag):
+    c = socket.create_connection(('127.0.0.1', port), 10); c.sendall(f'CONNECT {target} HTTP/1.1\r\nX-Cachy-Isolation: {tag}\r\n\r\n'.encode())
+    r = c.recv(4096); c.close(); return int(r.split(b' ')[1])
+base = list(socks_auth); seen = [connect_tagged(tp1, 'pkg.site-a.org:443', x * 32) for x in 'aab']; new = socks_auth[len(base):]; del socks_auth[len(base):]
+check('Tor mode: a tag narrows the circuit of a host, the same tag keeps it', seen == [200] * 3 and new[0] == new[1] != new[2] and not set(new) & set(base), new)
+check('Tor mode: a tag does not open what is refused', connect_tagged(tp1, '192.168.1.254:80', 'a' * 32) == 403)
 c, st, _ = connect(tp1, '192.168.1.254:80'); c.close()
 check('Tor mode: router IP refused', st == 403)
 t2, tp2 = tor_stack('tor2')
@@ -275,6 +289,18 @@ check('Tor mode: every session uses SOCKS credentials', len(socks_auth) == 3 and
 check('Tor mode: different hosts and different sessions get different credentials (separate circuits)', len(set(socks_auth)) == 3, socks_auth)
 t1.close(); t2.close()
 health['ok'] = False
+tries = []
+def shaky():
+    tries.append(1)
+    if len(tries) < 3: raise P.UpstreamError('SSLEOFError')
+    return {'exit': '192.0.2.7'}
+nap, P.time.sleep = P.time.sleep, lambda s: None
+try:
+    hn4 = P.HostNet(tmp / 'shaky.sock', tmp / 'shaky.log', logf=lambda *a: None, upstream=UP, health=shaky, mode='tor')
+    check('Tor: a check that fails twice is tried again', hn4._first_health() == {'exit': '192.0.2.7'} and len(tries) == 3)
+    tries.clear(); hn4.health = lambda: (tries.append(1), (_ for _ in ()).throw(P.UpstreamError('no')))
+    check('Tor: three failed checks refuse', raises(P.UpstreamError, hn4._first_health) is not None and len(tries) == 3 and not hn4.healthy)
+finally: P.time.sleep = nap
 e = raises(P.NetError, P.HostNet(tmp / 'notor.sock', tmp / 'notor.log', upstream=UP, health=hcheck, mode='tor').start)
 check('Tor mode: start refuses without verified Tor (no fallback)', e and 'tor' in e and 'no direct fallback' in e, e)
 health['ok'] = True

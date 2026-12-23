@@ -102,10 +102,17 @@ def choose_ip(name, addrs):
 
 
 def parse_open(p):
-    try: host, port = p.decode('ascii').split(' ')
+    host, port, _ = parse_open_tag(p)
+    return host, port
+
+
+def parse_open_tag(p):
+    """OPEN "host port" or "host port tag": the tag (32 hex digits) only asks for a Tor circuit apart from those of other tags."""
+    try: host, port, *rest = p.decode('ascii').split(' ')
     except (UnicodeDecodeError, ValueError): raise Refused('bad OPEN')
     if not port.isdigit() or len(port) > 5: raise Refused('bad port')
-    return host, int(port)
+    if rest and (len(rest) != 1 or not re.fullmatch(r'[0-9a-f]{32}', rest[0])): raise Refused('bad OPEN')
+    return host, int(port), rest[0] if rest else ''
 
 
 # ------------------------------------------------------------------ upstream (WARP SOCKS5 only)
@@ -238,8 +245,9 @@ class HostNet:
         self.auth = host_auth(self._tor_secret, '__health__') if self.tor else None
         self.resolve = resolver or (None if self.tor else DohResolver(self.upstream))
         to = TOR_CONNECT_TIMEOUT if self.tor else CONNECT_TIMEOUT
-        self.connect = connector or (lambda target, port: socks5_connect(
-            self.upstream, target, port, to, host_auth(self._tor_secret, target) if self.tor else None))
+        # a tag is added to the target, never used instead of it: circuits get narrower, not wider
+        self.connect = connector or (lambda target, port, tag='': socks5_connect(
+            self.upstream, target, port, to, host_auth(self._tor_secret, f'{target}|{tag}' if tag else target) if self.tor else None))
         self.health = health or ((lambda: tor_check(self.upstream, self.auth)) if self.tor else (lambda: warp_trace(self.upstream)))
         self.byte_cap, self.max_streams, self.health_every = byte_cap, max_streams, health_every
         self.lock = threading.Lock()
@@ -251,8 +259,15 @@ class HostNet:
         self.mux = None; self.srv = None
 
     # -- lifecycle
+    def _first_health(self):
+        """A Tor circuit can break in the very moment of the check. Another try gets another circuit; nothing starts before one try passes."""
+        for wait in ((1, 3) if self.tor else ()):
+            try: return self.health()
+            except UpstreamError as e: self.logf('net: Tor check failed, trying again:', e)
+            time.sleep(wait)
+        return self.health()
     def start(self):
-        try: self.trace = self.health()
+        try: self.trace = self._first_health()
         except UpstreamError as e:
             if self.tor:
                 raise NetError(f'network = "tor" needs the tor service with its SOCKS port on {self.upstream[0]}:{self.upstream[1]} '
@@ -329,7 +344,7 @@ class HostNet:
     def _open(self, sid, p):
         t0 = time.monotonic(); req = None
         try:
-            host, port = parse_open(p); req = f'{host}:{port}'
+            host, port, tag = parse_open_tag(p); req = f'{host}:{port}'
             if host.lower() in self.services:
                 if port != 80: raise Refused('services are reachable on port 80 only')
                 s = socket.socket(socket.AF_UNIX)
@@ -341,7 +356,7 @@ class HostNet:
             kind, v = check_target(host, port, self.tor)
             if kind == 'ip' or self.tor: ip = v                # Tor resolves names (and reaches .onion) itself
             else: ip = choose_ip(v, self.resolve(v))
-            s = self.connect(ip, port)
+            s = self.connect(ip, port, tag) if tag and self.tor else self.connect(ip, port)
         except _Direct as d:
             s, ip = d.sock, d.ip
         except Refused as e:

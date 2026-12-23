@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Tor Browser in a throwaway VM, its screen on a private socket (docs/decisions/0014-tor-window.md).
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I -B "$here/../vm/cachy_tor.py" "$@"

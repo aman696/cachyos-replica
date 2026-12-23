@@ -71,6 +71,32 @@ fn on_battery(supplies: &Path) -> bool {
     !mains.is_empty() && mains.iter().all(|p| read(p.join("online")) != "1")
 }
 
+/// `kestrel engine [--model NAME | --abliterated]` and `kestrel stop`: the engine by hand, without a chat and with its output shown.
+/// None: the words are something else, such as a prompt.
+pub fn by_hand(args: &[String], find: &dyn Fn(Option<&str>) -> Result<Model, String>) -> Option<Result<Command, String>> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let model = match words[..] {
+        ["stop"] => {
+            let mut c = Command::new("sh");
+            c.args(["run-qwen4.sh", "--stop"]).current_dir(qwen_dir());
+            return Some(Ok(c));
+        }
+        ["engine"] => find(None),
+        ["engine", "--model", name] => find(Some(name)),
+        ["engine", "--abliterated"] => find(Some("abliterated")),
+        ["engine", ..] => Err("use kestrel engine, kestrel engine --model NAME or kestrel engine --abliterated. For a prompt that starts with engine: kestrel -- engine ...".into()),
+        _ => return None,
+    };
+    Some(model.and_then(|m| match &m.start {
+        Start::Strata { runcfg } => {
+            let mut c = Command::new("sh");
+            c.args(strata_args(runcfg.as_deref(), m.ctx, DEFAULT_PORT, false)).current_dir(qwen_dir());
+            Ok(c)
+        }
+        Start::LlamaServer { .. } => Err(format!("{} runs on llama-server; kestrel engine starts Strata models only", m.name)),
+    }))
+}
+
 /// Start the launcher of `model`. Its output is dropped.
 pub(super) fn spawn(qwen: &Path, port: u16, model: &Model, low_ram: bool) -> Result<Child, String> {
     let mut cmd = Command::new("bash");
@@ -225,6 +251,26 @@ mod tests {
         wait(c, 5, false, Ok(true)).unwrap();
         assert!(alive(pid));
         let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+
+    #[test]
+    fn the_engine_by_hand() {
+        let find = |n: Option<&str>| match n {
+            None => Ok(Model::default()),
+            Some("abliterated") => Ok(Model::abliterated_qwen()),
+            Some(n) => Err(format!("no model {n}")),
+        };
+        let run = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_string).collect();
+            by_hand(&args, &find).map(|r| r.map(|c| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")))
+        };
+        assert_eq!(run("stop"), Some(Ok("run-qwen4.sh --stop".into())));
+        assert_eq!(run("engine"), Some(Ok("run-qwen4.sh --ctx 131072".into())));
+        assert!(run("engine --abliterated").unwrap().unwrap().contains("--runcfg") && run("engine --model abliterated").unwrap().unwrap().contains("abliterated"));
+        assert!(run("engine --model x").unwrap().is_err() && run("engine room").unwrap().is_err());
+        for prompt in ["stop the music", "-- stop", "gui", "hello engine"] {
+            assert!(run(prompt).is_none(), "{prompt}");
+        }
     }
 
     #[test]

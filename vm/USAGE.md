@@ -36,12 +36,12 @@ cachy stop c-dev
 ```toml
 name = "c-dev"                  # a-z, 0-9, '-'; up to 24 characters
 base = "base-20261216"          # a trusted base image (see trust/base-images.json)
-disks = []                      # extra trusted read-only images, e.g. ["pi-0.73.1"] → /opt/pi-0.73.1
+disks = []                      # extra trusted read-only images, e.g. ["bge-m3-int8"] → /opt/bge-m3-int8
 cpus = 2                        # 1 .. host cores - 1
 memory = "1536M"                # 256M .. half of host RAM
 storage = "4G"                  # persistent /workspace, hard limit (64M .. 64G)
 os_overlay = "1024M"            # room for OS changes; discarded at every stop
-model = false                   # true = Qwen via the relay (needs a pi-* disk)
+model = false                   # true = Qwen via the relay, on 127.0.0.1:8095 in the guest
 setup = ["git config --global init.defaultBranch main"]   # runs at every start (the OS is fresh each time)
 
 [import]                        # copied once at the next start; never shared live
@@ -93,7 +93,7 @@ Sessions are stored in `/mnt/shared/AI/vm/cachy-sessions` (an uncompressed NTFS 
 - **Refused:** symlinks, device files, and anything that looks like credentials or system state:
   - `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.netrc`
   - `.env`, `*.key`, `*.pem`, `id_*`
-  - Pi `auth.json`, `~/.claude`, `~/.codex`
+  - `~/.claude`, `~/.codex`
   - browser profiles, keyrings
   - `/proc`, `/sys`, `/etc/shadow`
 - **Limits:** 64 MiB per file, 128 MiB per start, 2000 files.
@@ -104,16 +104,12 @@ Sessions are stored in `/mnt/shared/AI/vm/cachy-sessions` (an uncompressed NTFS 
 ## Agents and the model
 
 ```fish
-qwen --no-web                                   # start Strata WITHOUT web fetch/MCP
-cachy create ~/cachyos-replica/vm/examples/pi-agent.toml
-cachy start pi-agent --attach
-# inside:  pi-agent            (new conversation)
-#          pi-agent -c         (continue the last conversation, even after stop/start or a workspace rollback)
+kestrel engine                                  # start Strata
 ```
 
 Before forwarding each request, the relay re-checks the engine on port 8095. It must be a Strata server with `--offline`, no MCP configuration, variables or processes, and listening only on loopback. Otherwise the guest gets HTTP 503.
 
-**Plain `qwen` enables web fetch through MCP, so the relay refuses it. Use `qwen --no-web`.**
+**The relay refuses an engine with MCP. `kestrel engine` starts it without.**
 
 The relay also refuses:
 - other models and admin routes
@@ -127,7 +123,7 @@ It caps `max_tokens` at 32768.
 ## Costs (measured 2026-12-16)
 
 - **Boot:** about 2 s, half of which is the full sha256 check of the base image.
-- **Idle:** QEMU 1.3–2.0% of one CPU, PSS ≈ 222 MiB (1 GiB guest), ≈ 546 MiB with Pi.
+- **Idle:** QEMU 1.3–2.0% of one CPU, PSS ≈ 222 MiB (1 GiB guest).
 - **Supervisor:** about 32 MiB RAM.
 - **Storage:** a new 1 GiB workspace takes about 17 MiB on disk; a checkpoint about 1–2 MiB; history about 8 KiB per conversation.
 
@@ -141,7 +137,7 @@ It caps `max_tokens` at 32768.
 ## Troubleshooting
 
 - `failed to start`: see `/run/user/1000/cachy/NAME/supervisor.log` and the console log in `SESSION/logs/`.
-- `relay: model engine failed verification`: the engine is missing, or was started with web/MCP. Start it with `qwen --no-web`.
+- `relay: model engine failed verification`: the engine is missing, or was started with MCP. Start it with `kestrel engine`.
 - A stuck session: `cachy stop NAME --force`.
 
 ## Internet access (`network = "internet"`)
@@ -189,3 +185,25 @@ One-time setup (you run it):
     curl -s -x socks5h://127.0.0.1:9050 https://check.torproject.org/api/ip    # must say "IsTor":true
 
 Test: `scripts/test-net-vm.sh tor`. Use https:// for clear-web sites (Tor exits can read plain http).
+
+## Tor window (`bin/cachy-tor`)
+
+`bin/cachy-tor` runs the real Tor Browser in a throwaway VM and gives its screen to one local program, normally `kestrel gui`, through a private Unix socket. You do not need to call it yourself.
+
+- **The VM:** 2 CPUs, 2 GiB RAM, no network card, Tor only, no files in or out, no clipboard, no logs of addresses. Its files are only in memory (`$XDG_RUNTIME_DIR/cachy-tor`). It is deleted when the window closes. After a crash, the next start removes what is left.
+- **Defaults:** security level Safest (no scripts) and no pictures. "Scripts" sets the level Safer: scripts run on https and onion sites, without the fast compilers. A changed switch starts a new browser in the same VM, with the last address that was opened from outside. Pages you went to inside the browser are not remembered.
+- **Downloads** stay in the VM's memory (64 MiB) and are gone with it.
+- **Start is refused** if less than 1.5 GiB of memory would stay free, if Tor is not verified, or if another Tor window is open.
+
+    bin/cachy-tor check        # {"ready": true}, or why not
+    bin/cachy-tor run          # commands as JSON lines on stdin, states on stdout (see the top of vm/cachy_tor.py)
+
+Measured on 2026-12-24: ready in 3.4–4 s (once 13 s, when Tor was slow to answer), first page after about 6 s, a switch 3–5 s, end 0.1 s, about 1.1 GiB of RAM in use.
+
+**Image.** Put Tor Browser, its `.asc` and the signing key as `tor.key` in `/mnt/shared/AI/vm/tor-browser/downloads`, then:
+
+    nice -n 10 python3 -I -B vm/images/build_tor_image.py       # about 1 minute; downloads about 150 MB of Arch packages the first time
+
+It adds its record to `trust/base-images.json` of the checkout it runs in. cachy reads the one in `~/cachyos-replica/trust/`. The browser in the image never updates itself. For a new version change `VERSION` and `BROWSER_SHA256` in the script and `BASE` in `vm/cachy_tor.py`, compare `LEVEL_PREFS` in `vm/torwin/guest.py` with the browser's `SecurityLevel.sys.mjs`, and build again.
+
+Live test (opens only check.torproject.org and the Tor Project's onion site): `nice -n 10 scripts/test-tor-window.py FOLDER`.

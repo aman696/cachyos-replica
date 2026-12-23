@@ -6,7 +6,7 @@ from .exports import XferParser, write_exports
 from .files import _load, atomic_write, sha256_file, size_bytes
 from .gated_relay import make_gated_relay
 from .initramfs import build_initramfs
-from .manifest import image_path, trusted
+from .manifest import SEALED_PROFILE, image_path, trusted
 from .session import Session, store_history
 from .settings import KERNEL, RUNTIME, TOP, CachyError
 
@@ -17,6 +17,7 @@ class Supervisor:
         self.sess = Session(name); self.cfg = self.sess.cfg; self.helper = helper
         self.run = self.sess.run; self.nonce = secrets.token_hex(8)
         self.replies, self.cv, self.next_id, self.lock = {}, threading.Condition(), 1, threading.Lock()
+        self.sealed = self.cfg.get('tool_profile') == SEALED_PROFILE
         self.ready = None; self.qemu = None; self.events = []; self.active = 0
     def log(self, *a):
         with open(self.run / 'supervisor.log', 'a') as f: f.write(time.strftime('%H:%M:%S ') + ' '.join(map(str, a)) + '\n')
@@ -79,7 +80,8 @@ class Supervisor:
         return disks
     def _start_net(self, relay):
         N = _load('netproxy', TOP / 'net' / 'netproxy.py')
-        self.net = N.HostNet(self.run / 'net.sock', self.run / 'net.log', logf=self.log,
+        # sealed: the addresses are nobody's business, so the connection log goes nowhere
+        self.net = N.HostNet(self.run / 'net.sock', '/dev/null' if self.sealed else self.run / 'net.log', logf=self.log,
                              mode='tor' if self.cfg['network'] == 'tor' else 'warp',
                              services={f'{n}.cachy': RUNTIME / n / 'svc.sock' for n in self.cfg.get('services', [])})
         try: self.net.start()            # verifies WARP first; refuses to boot without it (no direct fallback)
@@ -122,8 +124,11 @@ class Supervisor:
         ctl = self._connect(self.run / 'ctl.sock'); self.ctlf = ctl.makefile('wb', buffering=0); self.ctlr = ctl.makefile('rb')
         threading.Thread(target=self._ctl_reader, daemon=True).start()
         xs = self._connect(self.run / 'xfer.sock'); self.xfer = XferParser(self.nonce, self.run / 'xfer')
-        threading.Thread(target=self.xfer.feed_forever, args=(xs.makefile('rb'),), daemon=True).start()
+        threading.Thread(target=self._discard if self.sealed else self.xfer.feed_forever, args=(xs.makefile('rb'),), daemon=True).start()
         self._guest_sockets = (ser, ctl, xs)      # stay open until the supervisor ends, also when a reader stops early
+    @staticmethod
+    def _discard(f):
+        while f.read1(65536): pass
     def _wait_ready(self):
         end = time.monotonic() + 90
         with self.cv:
@@ -138,6 +143,7 @@ class Supervisor:
                 done.parent.mkdir(parents=True, exist_ok=True); os.rename(pend, done)
             else: self.log('import receipt mismatch', info, n_import)
     def _record_run(self, rc):
+        if self.sealed: shutil.rmtree(self.run); return               # a throwaway session keeps no record
         logs = self.sess.dir / 'logs'; logs.mkdir(exist_ok=True)
         shutil.copyfile(self.run / 'console.log', logs / f'{time.strftime("%Y%m%d-%H%M%S")}-console.log')
         for old in sorted(logs.glob('*-console.log'))[:-5]: old.unlink()
@@ -156,7 +162,7 @@ class Supervisor:
         initrd, n_import = build_initramfs(self.sess, self.cfg, self.nonce, self.helper, self.run)
         relay = None
         if self.cfg['model'] and not self.helper:
-            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log, tool_profile=self.cfg.get('tool_profile', 'pi')); relay.start()
+            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log, tool_profile=self.cfg.get('tool_profile', 'coding')); relay.start()
         self.net = None
         if self.cfg.get('network', 'none') in ('internet', 'tor') and not self.helper:
             self._start_net(relay)
@@ -217,6 +223,7 @@ class Supervisor:
         if not m: raise CachyError(f'exec failed: {r[:200]}')
         return dict(rc=int(m.group(1)), output=base64.b64decode(m.group(2)).decode('utf-8', 'replace'))
     def _xfer(self, verb, *args, timeout=300):
+        if self.sealed: raise CachyError('this session has no exports')
         with self.lock:
             rid, r = self.ctl(verb, *args, timeout=timeout)
             if not r.startswith('OK'): raise CachyError(f'{verb}: {r}')
@@ -252,6 +259,7 @@ class Supervisor:
         self.ctl('WINSIZE', str(int(req['rows'])), str(int(req['cols']))); return {}
     def op_stop(self, req):
         t = int(req.get('timeout', 60))
+        if self.sealed: self._kill(); return dict(clean=False, reason='throwaway session, nothing to save')
         try:
             with self.lock:
                 rid, r = self.ctl('STOP', timeout=t)

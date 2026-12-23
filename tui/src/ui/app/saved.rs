@@ -1,9 +1,9 @@
 //! Slash commands for what is kept: `/undo`, `/resume`, `/memory` and `/dossier`, and for what goes elsewhere: `/copy` and
 //! `/handoff`.
 
-use super::{Action, App, Block};
+use super::{rules, Action, App, Block};
 use crate::handoff::{self, Draft};
-use crate::turn::ToolScope;
+use crate::memory::Memory;
 
 pub(super) const NO_CHANGES: &str = "No file changes to show or undo in this chat.";
 
@@ -54,34 +54,42 @@ impl App {
             Ok(n) => n.checked_sub(1).and_then(|i| self.listed.get(i)).cloned().unwrap_or(arg.to_string()),
             Err(_) => arg.to_string(),
         };
-        match m.resume(&name) {
-            Ok((turns, left_out)) => {
-                let last = turns.last().cloned();
-                self.undo.clear();
-                self.listed.clear();
-                self.blocks.clear();
-                self.turn_start = 0;
-                self.top = None;
-                self.cfg.load_project();
-                let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
-                self.meta(format!("Resumed the chat {} with {} turns.{} It ended with:", name, turns.len(), old));
-                self.history = turns;
-                if let Some(t) = last {
-                    self.push(Block::User(t.user));
-                    self.push(Block::Answer(t.assistant));
-                }
-            }
-            Err(e) => self.push(Block::Error(e)),
+        if let Err(e) = self.resume_named(&name) {
+            self.push(Block::Error(e));
         }
     }
 
+    /// The caller has checked the mode and the tools.
+    pub(super) fn resume_named(&mut self, name: &str) -> Result<(), String> {
+        let (turns, left_out) = self.cfg.memory.as_mut().ok_or("There is no memory folder to resume from.")?.resume(name)?;
+        self.undo.clear();
+        self.listed.clear();
+        self.clear_blocks();
+        self.begin_chat();
+        self.cfg.load_project();
+        let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
+        let what = format!("Resumed the chat {} with {} turns.{}", name, turns.len(), old);
+        if self.gui {
+            self.show_turns(what, &turns);
+        } else {
+            self.meta(format!("{} It ended with:", what));
+            if let Some(t) = turns.last().cloned() {
+                self.push(Block::User(t.user));
+                self.push(Block::Answer(t.assistant));
+            }
+        }
+        self.history = turns;
+        Ok(())
+    }
+
     pub(super) fn memory(&mut self, arg: &str) {
-        let Some(m) = self.cfg.mem() else {
-            return self.push(Block::Error("Memory works in laptop mode only (/mode chat); VM modes save nothing.".into()));
+        let m = match rules::memory(&self.cfg) {
+            Ok(m) => m,
+            Err(e) => return self.push(Block::Error(e)),
         };
         let res = match arg.split_once(' ').unwrap_or((arg, "")) {
             ("", _) => {
-                let notes = Some(m.list()).filter(|l| !l.is_empty()).unwrap_or("No notes yet.\n".into());
+                let notes = note_list(m);
                 Ok(format!("{}Files (notes and all chats): {}", notes, m.folder().display()))
             }
             ("show", n) => m.show(n),
@@ -120,12 +128,8 @@ impl App {
     /// A short chat is handed over at once; for a long one Qwen writes a summary first.
     pub(super) fn handoff(&mut self, question: &str) -> Action {
         // Text from the VM must not get to a cloud AI, and limited tools are for text that nobody has looked at.
-        if !self.cfg.chat {
-            self.push(Block::Error("/handoff works in laptop mode only (/mode chat).".into()));
-            return Action::None;
-        }
-        if self.cfg.tools != ToolScope::Full {
-            self.push(Block::Error("/handoff does not work with --tools web, readonly or none.".into()));
+        if let Err(e) = rules::laptop_with_all_tools(&self.cfg, "handoff") {
+            self.push(Block::Error(e));
             return Action::None;
         }
         let diff = self.undo.last().map(|s| s.diff(&cwd())).unwrap_or_default();
@@ -143,21 +147,47 @@ impl App {
         Action::None
     }
 
-    /// Laptop mode only (run_slash checks it, and so does `mem()`). Its chat never holds VM research: `/mode chat` starts a new one.
+    /// The last answer as a dossier.
+    pub(super) fn save_dossier(&self, name: &str) -> Result<String, String> {
+        let m = rules::dossiers(&self.cfg)?;
+        let t = self.last_answered().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty());
+        let t = t.ok_or("There is no answer to save in this chat. Ask something first; after /compact, old answers are only a summary.")?;
+        let asked = crate::attach::typed(&t.user);
+        let mut body = format!("## Question\n\n{}\n\n## Answer\n\n{}", asked.trim(), t.assistant.trim());
+        if !self.cfg.chat {
+            // The files of the research are gone by now.
+            add_pages(&mut body, &self.vm_pages);
+        }
+        let q: String = asked.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        m.save_dossier(name, &body, &answer_sources(&t.assistant)).map(|r| format!("{} It holds the answer to: {}", r, q))
+    }
+
+    /// In a VM mode "save this as NAME" keeps the last answer. None: the text asks for something else.
+    pub(super) fn save_by_words(&mut self, text: &str) -> Option<()> {
+        let mut name = asked_to_save(text)?;
+        if name.is_empty() {
+            let q = self.last_answered().map(|t| crate::attach::typed(&t.user).to_string()).unwrap_or_default();
+            name = q.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+        }
+        self.push(Block::User(text.to_string()));
+        match self.save_dossier(if name.is_empty() { "answer" } else { &name }) {
+            Ok(t) => self.meta(t),
+            Err(e) => self.push(Block::Error(e)),
+        }
+        Some(())
+    }
+
+    /// The chat of laptop mode never holds VM research: `/mode chat` starts a new one.
     pub(super) fn dossier(&mut self, arg: &str) {
-        let Some(m) = self.cfg.mem() else { return self.push(Block::Error("There is no memory folder for dossiers.".into())) };
+        let m = match rules::dossiers(&self.cfg) {
+            Ok(m) => m,
+            Err(e) => return self.push(Block::Error(e)),
+        };
         let (cmd, name) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(c, n)| (c, n.trim()));
         let res = match (cmd, name) {
             ("" | "list", "") => Ok(Some(m.dossiers()).filter(|l| !l.is_empty()).unwrap_or("No dossiers yet. Keep the last answer with /dossier save NAME".into())),
             ("show", n) if !n.is_empty() => m.show_dossier(n),
-            ("save", n) if !n.is_empty() => match self.last_answered().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()) {
-                Some(t) => {
-                    let body = format!("## Question\n\n{}\n\n## Answer\n\n{}", crate::attach::typed(&t.user).trim(), t.assistant.trim());
-                    let q: String = crate::attach::typed(&t.user).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-                    m.save_dossier(n, &body, &answer_sources(&t.assistant)).map(|r| format!("{} It holds the answer to: {}", r, q))
-                }
-                None => Err("There is no answer to save in this chat. Ask something first; after /compact, old answers are only a summary.".into()),
-            },
+            ("save", n) if !n.is_empty() => self.save_dossier(n),
             _ => Err("Usage: /dossier, /dossier save NAME, /dossier show NAME".into()),
         };
         match res {
@@ -165,6 +195,60 @@ impl App {
             Err(e) => self.push(Block::Error(e)),
         }
     }
+}
+
+/// Bytes of page text that a saved answer from a VM mode takes along.
+const PAGES_CAP: usize = 150_000;
+
+fn add_pages(body: &mut String, pages: &[crate::turn::Page]) {
+    let mut left = PAGES_CAP;
+    let mut out = 0;
+    for (url, text, _, title) in pages {
+        if text.len() > left {
+            out += 1;
+            continue;
+        }
+        left -= text.len();
+        let head = if title.trim().is_empty() { url } else { title };
+        body.push_str(&format!("\n\n## Page: {}\n\n{}\n\n{}", head.trim(), url, text.trim()));
+    }
+    if out > 0 {
+        body.push_str(&format!("\n\n(Too long to keep: {} more page{}.)", out, if out == 1 { "" } else { "s" }));
+    }
+}
+
+/// "save this", "Please save the results as pi zero": the name, empty without one. None when the text is anything else,
+/// so that a question that only begins with "save" still goes to Qwen.
+fn asked_to_save(text: &str) -> Option<String> {
+    const BEFORE: [&str; 11] = ["ok", "okay", "yes", "and", "now", "hey", "qwen", "please", "pls", "can", "you"];
+    const WHAT: [&str; 25] = [
+        "this", "it", "that", "these", "those", "the", "my", "all", "last", "answer", "answers", "result", "results", "research", "page", "pages", "finding", "findings", "notes", "of", "for", "me", "please",
+        "to", "disk",
+    ];
+    let mut words = text.trim().trim_end_matches(['.', '!', '?']).split_whitespace().peekable();
+    let plain = |w: &str| w.trim_matches([',', ':']).to_lowercase();
+    while words.next_if(|w| BEFORE.contains(&plain(w).as_str())).is_some() {}
+    if !matches!(plain(words.next()?).as_str(), "save" | "keep" | "store") {
+        return None;
+    }
+    let mut what = 0;
+    while words.next_if(|w| WHAT.contains(&plain(w).as_str())).is_some() {
+        what += 1;
+    }
+    match words.next() {
+        None if what > 0 => Some(String::new()),
+        Some(w) if what > 0 && matches!(plain(w).as_str(), "as" | "under" | "named" | "called") => {
+            let name = words.collect::<Vec<_>>().join(" ");
+            let name = name.trim_matches(['"', '\'', '`', ' ']).to_string();
+            (!name.is_empty() && name.len() <= 80).then_some(name)
+        }
+        _ => None,
+    }
+}
+
+/// The notes as `/memory` shows them.
+pub(crate) fn note_list(m: &Memory) -> String {
+    Some(m.list()).filter(|l| !l.is_empty()).unwrap_or("No notes yet.\n".into())
 }
 
 /// The links of the "Sources:" list of an answer, or all its links without such a list. Pages that Qwen did not open
@@ -192,7 +276,7 @@ mod tests {
     use super::*;
     use crate::clipboard::testutil::FakeClip;
     use crate::harness::Turn;
-    use crate::turn::{Config, TurnEvent};
+    use crate::turn::{Config, ToolScope, TurnEvent};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
@@ -405,16 +489,45 @@ mod tests {
     }
 
     #[test]
-    fn dossier_never_takes_vm_research() {
+    fn vm_modes_keep_only_what_the_user_saves_and_apart_from_the_laptop() {
         for abliterated in [false, true] {
             let mut a = app(abliterated, false, "dossiervm");
-            for c in ["/dossier", "/dossier list", "/dossier save x", "/dossier show x"] {
-                enter(&mut a, c);
-                assert!(is_error(&a) && last(&a).contains("/dossier works in laptop mode only"), "{}", last(&a));
-            }
+            a.cfg.memory.as_ref().unwrap().save_dossier("private", "of the laptop", &[]).unwrap();
+            a.history = vec![Turn { user: "Which radios?".into(), assistant: "Two [1].\n\nSources:\n1. http://a.onion/x".into() }];
+            a.apply(TurnEvent::Pages(vec![("http://a.onion/x".into(), "All about radios.".into(), vec![], "Radios".into())]));
+            enter(&mut a, "/dossier");
+            assert!(last(&a).contains("No dossiers yet"), "{}", last(&a));
+            enter(&mut a, "/dossier show private");
+            assert!(is_error(&a), "{}", last(&a));
+            assert_eq!(enter(&mut a, "Save this as old radios."), Action::None);
+            assert!(!is_error(&a) && last(&a).contains("old-radios with 1 source."), "{}", last(&a));
+            enter(&mut a, "please save the results");
+            assert!(last(&a).contains("which-radios"), "{}", last(&a));
+            enter(&mut a, "/dossier show old radios");
+            assert!(last(&a).contains("Two [1].") && last(&a).contains("## Page: Radios") && last(&a).contains("All about radios."), "{}", last(&a));
+            assert_eq!(a.history.len(), 1, "Qwen sees nothing of it");
+            assert!(matches!(enter(&mut a, "save energy at home, how?"), Action::Submit(_)));
+            let m = a.cfg.memory.clone().unwrap();
+            assert!(!m.dossiers().contains("radios") && !m.recall("radios").contains("radios."), "{}", m.dossiers());
             enter(&mut a, "/mode chat");
+            enter(&mut a, "/dossier");
+            assert!(last(&a).contains("private") && !last(&a).contains("radios"), "{}", last(&a));
             enter(&mut a, "/dossier save x");
-            assert!(is_error(&a) && a.cfg.memory.as_ref().unwrap().dossiers().is_empty(), "the VM chat did not come along");
+            assert!(is_error(&a) && a.vm_pages.is_empty(), "the VM chat did not come along");
+            assert!(matches!(enter(&mut a, "save this as x"), Action::Submit(_)), "laptop mode has Qwen for that");
+        }
+    }
+
+    #[test]
+    fn asking_to_save_is_told_from_a_question() {
+        for (t, name) in [
+            ("save this", ""), ("Save it!", ""), ("ok qwen, please save these results for me", ""), ("can you save the last answer?", ""), ("keep that as Radio 2", "Radio 2"),
+            ("save the pages of this research under \"my radios\"", "my radios"), ("Store this, named x", "x"),
+        ] {
+            assert_eq!(asked_to_save(t).as_deref(), Some(name), "{}", t);
+        }
+        for t in ["save", "save as x", "don't save this", "do not save it", "save this as", "save the whales", "how do I save this", "save this page to my laptop and run it", "keep this in mind: x", ""] {
+            assert_eq!(asked_to_save(t), None, "{}", t);
         }
     }
 

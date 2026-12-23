@@ -24,10 +24,10 @@ def _model(v):
     if v not in allowed: raise ValueError(f'model not allowed: {str(v)[:60]}')
     return v
 TOOL_PROFILES = {
-    'pi': ('read', 'bash', 'edit', 'write'),
+    'coding': ('read', 'bash', 'edit', 'write'),
     'scout': ('search', 'open', 'read', 'find', 'note', 'verify', 'track', 'status', 'finish'),
 }
-TOOL_NAMES = TOOL_PROFILES['pi']                     # default profile: Pi coding sessions
+TOOL_NAMES = TOOL_PROFILES['coding']                 # default profile: a coding agent in the guest
 MAX_TEXT = 1 * 2**20                                 # one text field
 SCHEMA_KEYS = {'type', 'properties', 'required', 'items', 'description', 'enum', 'default', 'additionalProperties', 'anyOf', 'oneOf',
                'allOf', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'const', 'title', 'format'}
@@ -160,7 +160,7 @@ FIELDS = {'model': _model, 'messages': _messages, 'tools': _tools, 'tool_choice'
           'presence_penalty': _num(-2, 2), 'frequency_penalty': _num(-2, 2), 'repetition_penalty': _num(0.5, 2),
           'stop': _stop, 'chat_template_kwargs': _ctk, 'reasoning_effort': _effort, 'parallel_tool_calls': _bool}
 
-def check_request(method, path, body, tool_profile='pi'):
+def check_request(method, path, body, tool_profile='coding'):
     """Returns (ok, cleaned_body_bytes_or_None, info). Rebuilds the body from the allowlist; never forwards raw guest JSON."""
     if tool_profile not in TOOL_PROFILES: return False, None, {'method': method, 'path': path, 'dropped': [], 'denied': f'unknown tool_profile: {tool_profile}'}
     if not isinstance(method, str) or not isinstance(path, str):
@@ -198,7 +198,7 @@ class HostRelay(threading.Thread):
     Legacy (serial):       REQ <n>\\n<json>           -> RSP <status> <ctype>\\n [CHUNK <n>\\n<bytes>]* END\\n
     Multiplexed (parallel): REQ <id> <n>\\n<json>     -> RSP <id> <status> <ctype>\\n [CHUNK <id> <n>\\n<bytes>]* END <id>\\n"""
     MAX_CONCURRENT = 4
-    def __init__(self, sock_path, backend_port, log, tool_profile='pi'):
+    def __init__(self, sock_path, backend_port, log, tool_profile='coding'):
         super().__init__(daemon=True)
         if tool_profile not in TOOL_PROFILES: raise ValueError(f'unknown tool_profile: {tool_profile}')
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.srv.bind(str(sock_path)); self.srv.listen(1)

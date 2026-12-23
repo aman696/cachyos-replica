@@ -27,9 +27,9 @@ pub(super) fn start_time(pid: u32) -> Option<u64> {
     stat(pid)?.get(19)?.parse().ok()
 }
 
-/// A zombie has ended: it only waits for its parent.
+/// A zombie (Z) has ended: it only waits for its parent. X is the moment in which the kernel clears it away.
 pub(super) fn alive((pid, start): Proc) -> bool {
-    start_time(pid) == Some(start) && stat(pid).is_some_and(|f| f[0] != "Z")
+    start_time(pid) == Some(start) && stat(pid).is_some_and(|f| !matches!(f[0].as_str(), "Z" | "X"))
 }
 
 /// A process and all below it.

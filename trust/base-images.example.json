@@ -11,7 +11,13 @@
   "source": "EXAMPLE ONLY \u2014 format reference for tests; real records are machine-specific",
   "recorded": "1970-01-01T00:00:00+0000"
  },
- "pi-0.73.1": {
+ "bge-m3-int8": {
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bytes": 0,
+  "source": "EXAMPLE ONLY \u2014 format reference for tests; real records are machine-specific",
+  "recorded": "1970-01-01T00:00:00+0000"
+ },
+ "base-tor-16.0.4": {
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "bytes": 0,
   "source": "EXAMPLE ONLY \u2014 format reference for tests; real records are machine-specific",

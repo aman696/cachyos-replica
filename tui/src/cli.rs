@@ -1,4 +1,4 @@
-//! The command line: help text, commands (`deep`, `dark`, `abl`, `models`, `watch`, `schedule`) and options, read into a `Config`.
+//! The command line: help text, commands (`gui`, `deep`, `dark`, `abl`, `models`, `watch`, `schedule`) and options, read into a `Config`.
 
 use crate::engine::Model;
 use crate::turn::{self, Config, ToolScope};
@@ -25,12 +25,16 @@ Usage: kestrel [COMMAND] [OPTIONS] [PROMPT...]
 
 Every day:
   kestrel                Laptop mode: full access to this laptop and the web
+  kestrel gui            Laptop mode in a browser page, with a panel for what Qwen makes
   kestrel deep           The same, with deep web research
   kestrel dark           Dark web research in the VM, abliterated Qwen, no laptop access
-  kestrel abl            Abliterated Qwen in laptop mode
+  kestrel abl            Abliterated Qwen in laptop mode; the dark web from there: /mode dark
+  kestrel abl gui        That in the browser page; also: kestrel dark gui, kestrel deep gui
   kestrel models         List the models (also --models)
   kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
   kestrel schedule       Tasks that Qwen runs by itself at set times (kestrel schedule --help)
+  kestrel engine         Only the engine, for other programs (--model NAME, --abliterated)
+  kestrel stop           Stop an engine that kestrel engine started
 A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
 
 Options:
@@ -40,6 +44,7 @@ Options:
   --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
   --no-computer-use                 Laptop mode without desktop windows (they are on by default)
   --tools full|readonly|web|none    Limit laptop mode; readonly = web and reading files
+  --no-open                         With kestrel gui: only print the address of the page
   --low-ram                         Start Qwen with less RAM (no effect on llama-server models)
   --restart                         When another model runs already: stop it first
   --abliterated                     Abliterated Qwen in the VM; with --chat in laptop mode
@@ -131,6 +136,8 @@ fn default_config() -> Config {
         low_ram: false,
         tools: Default::default(),
         cwd: None,
+        gui: false,
+        no_open: false,
     }
 }
 
@@ -195,6 +202,7 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
             "--strict-confirm" => cfg.strict_confirm = true,
             "--dry-route" => cfg.dry_route = true,
             "--plain" => cfg.plain = true,
+            "--no-open" => cfg.no_open = true,
             "--no-minicheck" => cfg.use_minicheck = false,
             "--check-engine" => {
                 cfg.check_engine = true;
@@ -271,6 +279,16 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
     Ok(())
 }
 
+/// The page is for a chat, so it takes no question here.
+fn check_gui(cfg: &Config) -> Result<(), String> {
+    match (cfg.gui, cfg.prompt.first()) {
+        (true, Some(_)) => Err("kestrel gui takes no other words; ask in the page. For a prompt that starts with gui: kestrel -- gui ...".into()),
+        (true, _) if cfg.plain => Err("--plain is for the terminal; leave it out with kestrel gui".into()),
+        (false, _) if cfg.no_open => Err("--no-open works with kestrel gui only".into()),
+        _ => Ok(()),
+    }
+}
+
 /// Options that contradict the command.
 fn check_command(command: Option<&str>, cfg: &Config, asked: &Asked) -> Result<(), String> {
     match command {
@@ -333,17 +351,25 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
 
 fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>, default: &dyn Fn() -> Result<Model, String>) -> Result<Config, String> {
     // Only the very first argument can be a command; later the same word is part of the prompt.
-    let command = args.first().map(String::as_str).filter(|a| matches!(*a, "deep" | "dark" | "abl" | "models"));
-    let mut cfg = default_config();
+    let word = |i: usize| args.get(i).map(String::as_str);
+    let mode = |i: usize| word(i).filter(|a| matches!(*a, "deep" | "dark" | "abl"));
+    // `gui` is no mode: the page takes every option that the screen takes, and stands before or after a mode.
+    let (command, gui) = match (word(0), word(1)) {
+        (Some("models"), _) => (Some("models"), false),
+        (Some("gui"), _) => (mode(1), true),
+        (_, second) => (mode(0), mode(0).is_some() && second == Some("gui")),
+    };
+    let mut cfg = Config { gui, ..default_config() };
     let mut asked = Asked::default();
     apply_command(command, &mut cfg, &mut asked);
-    read_options(args, usize::from(command.is_some()), &mut cfg, &mut asked)?;
+    read_options(args, usize::from(command.is_some()) + usize::from(gui), &mut cfg, &mut asked)?;
     if cfg.list_models {
         return match cfg.prompt.first() {
             Some(_) => Err("the list of models takes no other words. For a prompt that starts with models: kestrel -- models ...".into()),
             None => Ok(cfg),
         };
     }
+    check_gui(&cfg)?;
     check_command(command, &cfg, &asked)?;
     // Laptop mode (bash, files, memory) and VM research never mix, whichever model runs.
     if asked.mode == Some(true) && cfg.force_net.as_deref() == Some("tor") {

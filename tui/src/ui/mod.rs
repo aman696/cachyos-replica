@@ -4,13 +4,16 @@
 pub mod app;
 mod catchup;
 pub mod view;
+mod work;
 
-use crate::engine::{self, Model, SwitchFailed};
-use crate::handoff::Draft;
-use crate::model::{self, Switched, Switcher};
-use crate::turn::{self, Config, TurnEvent};
+pub(crate) use catchup::CatchUp;
+pub(crate) use work::{act, Work, FRAME};
+
+#[cfg(test)]
+use crate::engine;
+use crate::model::Switcher;
+use crate::turn::Config;
 use app::{Action, App};
-use catchup::{CatchUp, World};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, MouseEventKind};
 use crossterm::execute;
 use crossterm::style::Print;
@@ -18,219 +21,20 @@ use ratatui::backend::Backend;
 use ratatui::Terminal;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, Scope, ScopedJoinHandle};
+#[cfg(test)]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(test)]
+use work::Job;
 
 /// Clicks and the wheel, without the moves of the mouse (crossterm's own command asks for those, too).
 const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
-
-const FRAME: Duration = Duration::from_millis(33);
-
-/// What the user started and needs the engine for.
-enum Job {
-    Turn(String),
-    /// The line the user typed, and what it means.
-    See(String, Box<turn::See>),
-    Compact,
-    Handoff(Box<Draft>),
-    Switch(Model),
-}
-
-/// What the threads beside the screen do.
-struct Work<'scope, 'env, S> {
-    sc: &'scope Scope<'scope, 'env>,
-    /// Locked while the model is switched: never lock it on the thread of the screen.
-    engine: &'env Mutex<S>,
-    tx: Sender<TurnEvent>,
-    rx: Receiver<TurnEvent>,
-    /// Stops the present turn or switch.
-    cancel: Option<Arc<AtomicBool>>,
-    switch: Option<ScopedJoinHandle<'scope, Switched>>,
-    quit_after_stop: bool,
-    catchup: CatchUp,
-    /// Starts when the scheduled task has let go of the engine. `App::busy` is set already, so there is never a second one.
-    waiting: Option<Job>,
-}
-
-impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
-    fn new(sc: &'scope Scope<'scope, 'env>, engine: &'env Mutex<S>, catchup: CatchUp) -> Self {
-        let (tx, rx) = mpsc::channel();
-        Work { sc, engine, tx, rx, cancel: None, switch: None, quit_after_stop: false, catchup, waiting: None }
-    }
-
-    fn new_cancel(&mut self) -> Arc<AtomicBool> {
-        let c = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(c.clone());
-        c
-    }
-
-    fn stop(&self) {
-        if let Some(c) = &self.cancel {
-            c.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// Shows the job as running; it really starts as soon as the engine is free.
-    fn begin(&mut self, app: &mut App, job: Job) {
-        match &job {
-            Job::Turn(p) | Job::See(p, _) => app.start_turn(p),
-            Job::Compact | Job::Handoff(_) => app.start_job(),
-            Job::Switch(m) => app.start_switch(m),
-        }
-        self.catchup.pause();
-        self.waiting = Some(job);
-        self.start_waiting(app);
-    }
-
-    fn start_waiting(&mut self, app: &mut App) {
-        if self.catchup.running() {
-            return;
-        }
-        match self.waiting.take() {
-            Some(Job::Turn(p)) => self.start_turn(app, p),
-            Some(Job::See(_, s)) => self.start_see(app, s),
-            Some(Job::Compact) => self.start_compact(app),
-            Some(Job::Handoff(d)) => self.start_handoff(app, d),
-            Some(Job::Switch(m)) => self.start_switch(app, m),
-            None => {}
-        }
-    }
-
-    /// Esc before the job has started. True: there was one.
-    fn drop_waiting(&mut self, app: &mut App) -> bool {
-        match self.waiting.take() {
-            None => return false,
-            Some(Job::Switch(want)) => {
-                let now = (!app.cfg.no_model).then(|| app.cfg.engine.clone());
-                let res = Err(SwitchFailed { why: "Cancelled".into(), running: now.clone().map(Box::new) });
-                app.end_switch(&Switched { want, res, now });
-            }
-            Some(_) => app.apply(TurnEvent::Error("stopped".into())),
-        }
-        true
-    }
-
-    /// Stop everything, then leave.
-    fn quit(&mut self, app: &mut App) {
-        self.quit_after_stop = true;
-        self.catchup.leave();
-        if !self.drop_waiting(app) {
-            self.stop();
-            app.begin_stop();
-        }
-    }
-
-    fn start_turn(&mut self, app: &mut App, prompt: String) {
-        let (cfg, hist, tx, c) = (app.cfg.clone(), app.history.clone(), self.tx.clone(), self.new_cancel());
-        if let (Some(n), false) = (engine::battery_note(), cfg!(test)) {
-            app.apply(TurnEvent::Activity(n.into()));
-        }
-        thread::spawn(move || {
-            // Only for what the user has typed here: other callers of a turn pass on text from elsewhere.
-            let full = if cfg.chat && cfg.tools == turn::ToolScope::Full { crate::attach::expand(&prompt, &cfg.work_dir(), &c) } else { None };
-            let prompt = full.map_or(prompt, |(full, notes)| {
-                notes.into_iter().for_each(|n| drop(tx.send(TurnEvent::Activity(n))));
-                let _ = tx.send(TurnEvent::Attached(full.clone()));
-                full
-            });
-            turn::execute_turn(&cfg, &prompt, &hist, &c, &tx)
-        });
-    }
-
-    fn start_see(&mut self, app: &App, see: Box<turn::See>) {
-        let (cfg, hist, clip, tx, c) = (app.cfg.clone(), app.history.clone(), app.clipboard.clone(), self.tx.clone(), self.new_cancel());
-        thread::spawn(move || turn::see_now(&cfg, &see, &hist, &clip, &crate::vision::Tools::find(), &c, &tx));
-    }
-
-    fn start_compact(&mut self, app: &App) {
-        let (cfg, hist, tx, c) = (app.cfg.clone(), app.history.clone(), self.tx.clone(), self.new_cancel());
-        thread::spawn(move || turn::compact_now(&cfg, &hist, &c, &tx));
-    }
-
-    fn start_handoff(&mut self, app: &App, draft: Box<Draft>) {
-        let (cfg, hist, clip, tx, c) = (app.cfg.clone(), app.history.clone(), app.clipboard.clone(), self.tx.clone(), self.new_cancel());
-        thread::spawn(move || turn::handoff_now(&cfg, &hist, &draft, &clip, &c, &tx));
-    }
-
-    fn start_switch(&mut self, app: &App, want: Model) {
-        let (engine, low_ram, tx, c) = (self.engine, app.cfg.low_ram, self.tx.clone(), self.new_cancel());
-        self.switch = Some(self.sc.spawn(move || {
-            model::switch(engine, want, low_ram, &c, &mut |s| {
-                let _ = tx.send(TurnEvent::Log(s.to_string()));
-            })
-        }));
-    }
-
-    /// The result of a switch that has just ended.
-    fn switched(&mut self) -> Option<Switched> {
-        let h = self.switch.take_if(|h| h.is_finished())?;
-        Some(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-    }
-
-    /// However the screen ended: do not leave the engine in the middle of a switch. It sets the flag back to start the
-    /// previous model, which is not wanted now.
-    fn end_switch(&mut self) {
-        while self.switch.as_ref().is_some_and(|h| !h.is_finished()) {
-            self.stop();
-            thread::sleep(FRAME);
-        }
-    }
-
-    /// Give a scheduled task the time to stop, but not for ever.
-    fn end_catchup(&mut self) {
-        self.catchup.leave();
-        while !self.catchup.gone() {
-            thread::sleep(FRAME);
-        }
-    }
-}
-
-/// Do what a key asked for. True: leave now.
-fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
-    match action {
-        // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
-        Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
-        Action::Submit(p) => w.begin(app, Job::Turn(p)),
-        Action::Cancel => {
-            if !w.drop_waiting(app) {
-                w.stop();
-                app.begin_stop();
-            }
-        }
-        Action::Quit => {
-            if !app.busy && !w.catchup.running() {
-                return true;
-            }
-            w.quit(app);
-            app.meta(match (app.switching.is_some(), app.busy) {
-                (true, _) => "Stopping the model before exit…",
-                (_, true) => "Stopping the current turn before exit…",
-                _ => "Stopping the scheduled task before exit…",
-            });
-        }
-        Action::OpenLast => {
-            // in the background: a server may need seconds to start
-            let tx = w.tx.clone();
-            thread::spawn(move || {
-                let _ = tx.send(TurnEvent::Activity(crate::opener::open_last()));
-            });
-        }
-        Action::See(s) => {
-            let line = app.input_hist.last().cloned().unwrap_or_else(|| "/see".into());
-            w.begin(app, Job::See(line, s));
-        }
-        Action::Compact => w.begin(app, Job::Compact),
-        Action::Handoff(d) => w.begin(app, Job::Handoff(d)),
-        Action::Switch(m) => w.begin(app, Job::Switch(*m)),
-        Action::RunTask(name) => w.catchup.run_task(app, name),
-        Action::Confirm(_) | Action::None => {}
-    }
-    app.quit && !app.busy && !w.catchup.running()
-}
 
 /// Run the TUI until the user quits. `stop` is set by SIGTERM/SIGHUP. No switch of the model runs any more afterwards.
 pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool) -> io::Result<()> {
@@ -247,8 +51,8 @@ pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool) -> io
     // must still stop Qwen and everything else it started.
     let (key_tx, keys) = mpsc::channel();
     thread::spawn(move || while event::read().is_ok_and(|e| key_tx.send(e).is_ok()) {});
-    let world = cfg.memory.as_ref().map(|m| Arc::new(catchup::Real::new(m)) as Arc<dyn World>);
-    let res = run_on(&mut term, &mut App::new(cfg), engine, CatchUp::new(world), &keys, stop);
+    let catchup = CatchUp::of(&cfg);
+    let res = run_on(&mut term, &mut App::new(cfg), engine, catchup, &keys, stop);
     let _ = execute!(io::stdout(), DisableBracketedPaste, Print(MOUSE_OFF));
     let _ = ratatui::try_restore(); // restore() would panic on a closed window
     res
@@ -258,8 +62,7 @@ fn run_on<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, engine
     thread::scope(|sc| {
         let mut w = Work::new(sc, engine, catchup);
         let res = event_loop(term, app, keys, &mut w, stop);
-        w.end_switch();
-        w.end_catchup();
+        w.end();
         res
     })
 }
@@ -269,15 +72,10 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
     let mut dirty = true;
     let mut last_draw = Instant::now() - FRAME;
     loop {
-        if stop.load(Ordering::SeqCst) && !w.quit_after_stop {
-            w.quit(app);
-            dirty = true;
-        }
-        if w.quit_after_stop && !app.busy && w.catchup.gone() {
+        let r = w.leaving(app, stop);
+        dirty |= r.changed;
+        if r.leave {
             return Ok(());
-        }
-        if w.quit_after_stop && app.switching.is_some() {
-            w.stop(); // again and again, see end_switch
         }
         let key = keys.recv_timeout(FRAME);
         if key == Err(RecvTimeoutError::Disconnected) {
@@ -307,31 +105,12 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
                 _ => {}
             }
         }
-        // Asked before the events are read: then its last status lines come first.
-        let switched = w.switched();
-        while let Ok(ev) = w.rx.try_recv() {
-            let ends = matches!(ev, TurnEvent::Finished { .. } | TurnEvent::Idle | TurnEvent::Error(_));
-            app.apply(ev);
-            dirty = true;
-            if ends {
-                w.cancel = None;
-                if w.quit_after_stop {
-                    return Ok(());
-                }
-            }
+        let r = w.round(app);
+        dirty |= r.changed;
+        if r.leave {
+            return Ok(());
         }
-        if let Some(done) = switched {
-            w.cancel = None;
-            app.end_switch(&done);
-            dirty = true;
-            if w.quit_after_stop {
-                return Ok(());
-            }
-        }
-        let idle = !app.busy && !w.quit_after_stop;
-        dirty |= w.catchup.tick(app, idle);
         dirty |= app.tick_picker();
-        w.start_waiting(app);
         // redraw on change, and ~10 fps while busy for spinners/timers
         if dirty || (app.busy && last_draw.elapsed() >= Duration::from_millis(100)) {
             if let Err(e) = term.draw(|f| view::draw(f, app)) {

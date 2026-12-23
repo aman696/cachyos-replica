@@ -1,11 +1,11 @@
 //! Slash commands: which one runs, and those that change the mode or the settings of the session.
 
 use super::saved::{cwd, NO_CHANGES};
-use super::{App, Block};
+use super::{rules, App, Block};
 use crate::think::Think;
 use crate::turn::ToolScope;
 
-const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /copy     copy the last answer to the clipboard; /copy code only its last code block (laptop mode)\n  /handoff  this chat as one text for a cloud AI, copied and saved, without what looks like a password; /handoff QUESTION sets what to ask (laptop mode)\n  /see      show Qwen the image on the clipboard; /see FILE QUESTION, /see QUESTION. A small model on the CPU describes it (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume WORDS searches all, /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nFiles: @path puts a file into the question (choose with Up/Down, insert with Tab or Enter), @path:10-20 only these lines (laptop mode)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · mouse wheel or PgUp/PgDn scroll · Shift-drag selects text · Up/Down line, then history · Ctrl-A/Ctrl-E start/end of the line · Ctrl-Left/Ctrl-Right by word · Ctrl-W delete a word · Ctrl-U clear · Ctrl-D quit";
+const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access; nothing is kept but answers you save\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /copy     copy the last answer to the clipboard; /copy code only its last code block (laptop mode)\n  /handoff  this chat as one text for a cloud AI, copied and saved, without what looks like a password; /handoff QUESTION sets what to ask (laptop mode)\n  /see      show Qwen the image on the clipboard; /see FILE QUESTION, /see QUESTION. A small model on the CPU describes it (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume WORDS searches all, /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME. VM modes have a list of their own, and there \"save this as NAME\" does the same\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nFiles: @path puts a file into the question (choose with Up/Down, insert with Tab or Enter), @path:10-20 only these lines (laptop mode)\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · mouse wheel or PgUp/PgDn scroll · Shift-drag selects text · Up/Down line, then history · Ctrl-A/Ctrl-E start/end of the line · Ctrl-Left/Ctrl-Right by word · Ctrl-W delete a word · Ctrl-U clear · Ctrl-D quit";
 
 impl App {
     pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
@@ -15,7 +15,7 @@ impl App {
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
-            "diff" | "undo" | "resume" | "dossier" | "copy" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" | "undo" | "resume" | "copy" if !self.cfg.chat => self.push(Block::Error(rules::laptop_only(cmd))),
             "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
                 None => self.meta(NO_CHANGES),
                 Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
@@ -23,7 +23,7 @@ impl App {
             },
             "undo" => self.undo(arg),
             // An old chat can hold private text that a session with fewer tools was not meant to have.
-            "resume" | "copy" if self.cfg.tools != ToolScope::Full => self.push(Block::Error(format!("/{} does not work with --tools web, readonly or none.", cmd))),
+            "resume" | "copy" if self.cfg.tools != ToolScope::Full => self.push(Block::Error(rules::all_tools_only(cmd))),
             "resume" => {
                 self.drop_listed_runs();
                 self.resume(arg);
@@ -32,9 +32,7 @@ impl App {
             "copy" => self.copy(arg),
             "clear" => {
                 self.new_chat();
-                self.blocks.clear();
-                self.turn_start = 0;
-                self.top = None;
+                self.clear_blocks();
                 self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
             }
             "mode" => self.set_mode(arg),
@@ -68,10 +66,6 @@ impl App {
         if self.cfg.engine.is_llama_server() && !self.cfg.no_model && matches!(arg, "auto" | "direct" | "dark") {
             let other = if arg == "dark" { "abliterated" } else { "qwen" };
             return self.push(Block::Error(format!("{}. Switch the model first: /model {}, then /mode {}.", crate::model::laptop_only(&self.cfg.engine), other, arg)));
-        }
-        if arg == "dark" && self.cfg.chat {
-            self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
-            return;
         }
         if arg == "web" && self.cfg.chat {
             self.meta("Laptop mode already searches the web; /profile deep makes it thorough.");
@@ -134,6 +128,11 @@ impl App {
     }
 
     fn show_status(&mut self) {
+        self.meta(self.status());
+    }
+
+    /// The line of `/status`.
+    pub fn status(&self) -> String {
         let mut s = format!(
             "model={} (id {}) | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
             self.model_label(),
@@ -161,13 +160,15 @@ impl App {
         if self.cfg.low_ram && self.cfg.engine.is_llama_server() {
             s.push_str(" (no effect on this model)");
         }
-        self.meta(s);
+        s
     }
 
     /// Empty history, a new chat file, and the notes and the project as they are now.
     fn new_chat(&mut self) {
         self.history.clear();
+        self.vm_pages.clear();
         self.undo.clear();
+        self.begin_chat();
         if let Some(m) = &mut self.cfg.memory {
             m.new_chat();
         }
@@ -193,10 +194,10 @@ mod tests {
 
     #[test]
     fn laptop_chat_does_not_go_into_the_vm() {
-        for mode in ["auto", "direct", "dark-from-auto"] {
+        for mode in ["auto", "direct", "dark"] {
             let mut a = app(false, true, &format!("leave{}", mode));
             a.history.push(Turn { user: "read my notes".into(), assistant: "PRIVATE".into() });
-            enter(&mut a, if mode == "direct" { "/mode direct" } else { "/mode auto" });
+            enter(&mut a, &format!("/mode {}", mode));
             assert!(a.history.is_empty() && !a.cfg.chat, "{}", mode);
             // between VM modes the chat goes on
             a.history.push(Turn { user: "q".into(), assistant: "a".into() });
@@ -217,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn laptop_mode_has_every_command_but_the_dark_web() {
+    fn laptop_mode_has_every_command_and_the_dark_web_is_in_the_vm() {
         for abliterated in [false, true] {
             let mut a = app(abliterated, true, "laptop");
             assert_eq!(enter(&mut a, "/open"), Action::OpenLast);
@@ -225,7 +226,7 @@ mod tests {
             enter(&mut a, "/memory");
             assert!(!is_error(&a), "{:?}", a.blocks.last());
             enter(&mut a, "/mode dark");
-            assert!(is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none(), "{:?}", a.blocks.last());
+            assert!(!is_error(&a) && !a.cfg.chat && a.cfg.force_net.as_deref() == Some("tor") && a.history.is_empty(), "{:?}", a.blocks.last());
         }
     }
 
@@ -260,9 +261,7 @@ mod tests {
         for wanted in [true, false] {
             let mut a = app(true, true, "gui");
             (a.cfg.computer_use, a.cfg.gui_in_chat) = (wanted, wanted);
-            enter(&mut a, "/mode dark");
-            assert!(is_error(&a) && a.cfg.chat && a.cfg.computer_use == wanted, "not from laptop mode: {}", last(&a));
-            for m in ["auto", "dark", "direct", "web"] {
+            for m in ["dark", "auto", "direct", "web"] {
                 enter(&mut a, &format!("/mode {}", m));
                 assert!(!is_error(&a) && !a.cfg.chat && !a.cfg.computer_use, "{}", m);
             }

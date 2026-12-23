@@ -7,7 +7,8 @@ from .settings import NAME_RE, TRUST, VM_ROOT, CachyError
 
 MANIFEST_KEYS = {'name', 'base', 'disks', 'cpus', 'memory', 'storage', 'os_overlay', 'model', 'tool_profile', 'network', 'serve', 'services', 'import', 'env', 'setup'}
 NETWORK_MODES = ('none', 'internet', 'tor')
-TOOL_PROFILE_MODES = ('pi', 'scout')
+TOOL_PROFILE_MODES = ('coding', 'scout', 'tor-window')
+SEALED_PROFILE = 'tor-window'      # nothing but the served port leaves the guest: no exports, no history, no logs of addresses
 PROXY_VARS = {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'}
 
 def trusted():
@@ -47,9 +48,8 @@ def load_manifest(path, name_override=None):
     if not 64 * 2**20 <= ob <= 4 * 2**30: raise CachyError('manifest: os_overlay must be 64M..4G')
     out['model'] = m.get('model', False)
     if not isinstance(out['model'], bool): raise CachyError('manifest: model must be true or false')
-    out['tool_profile'] = m.get('tool_profile', 'pi')
-    if out['tool_profile'] not in TOOL_PROFILE_MODES: raise CachyError('manifest: tool_profile must be "pi" or "scout"')
-    if out['model'] and out['tool_profile'] == 'pi' and not any(d.startswith('pi-') for d in out['disks']): raise CachyError('manifest: model = true needs a pi-* disk')
+    out['tool_profile'] = m.get('tool_profile', 'coding')
+    if out['tool_profile'] not in TOOL_PROFILE_MODES: raise CachyError('manifest: tool_profile must be "coding", "scout" or "tor-window"')
     out['network'] = m.get('network', 'none')
     if out['network'] not in NETWORK_MODES: raise CachyError('manifest: network must be "none", "internet" (Cloudflare WARP) or "tor"')
     out['serve'] = m.get('serve', 0)       # one guest port the host (and listed sessions) may reach, e.g. SearXNG 8888
@@ -75,4 +75,6 @@ def load_manifest(path, name_override=None):
     setup = m.get('setup', [])
     if not isinstance(setup, list) or len(setup) > 64 or not all(isinstance(x, str) and len(x) <= 4096 for x in setup): raise CachyError('manifest: setup must be a list of shell commands')
     out['setup'] = setup
+    if out['tool_profile'] == SEALED_PROFILE and (out['network'] != 'tor' or out['model'] or out['disks'] or out['services'] or out['import_files']):
+        raise CachyError('manifest: tool_profile "tor-window" needs network = "tor" and allows no model, disks, services or imports')
     return out

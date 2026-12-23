@@ -1,7 +1,7 @@
 //! `/see [FILE] [QUESTION]`: which image, and what the user asks about it.
 
-use super::{Action, App, Block};
-use crate::turn::{See, ToolScope};
+use super::{rules, Action, App, Block};
+use crate::turn::See;
 use std::path::{Path, PathBuf};
 
 /// A path at the start of `arg`, and the rest. A path has a slash or the ending of an image; with spaces it needs quotes.
@@ -13,8 +13,11 @@ fn parse(arg: &str) -> See {
     let low = first.to_lowercase();
     let is_path = first.starts_with(['/', '~', '.']) || [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"].iter().any(|e| low.ends_with(e));
     let (path, question) = if is_path { (Some(expand(first)), rest) } else { (None, arg) };
-    let question = question.trim();
-    See { path, question: if question.is_empty() { "What is in this image?" } else { question }.into() }
+    See { path, question: question_or_default(question) }
+}
+
+pub(super) fn question_or_default(q: &str) -> String {
+    if q.trim().is_empty() { "What is in this image?" } else { q.trim() }.into()
 }
 
 fn expand(p: &str) -> PathBuf {
@@ -26,15 +29,13 @@ fn expand(p: &str) -> PathBuf {
 
 impl App {
     pub(super) fn see(&mut self, arg: &str) -> Action {
-        let why = if !self.cfg.chat {
-            "/see works in laptop mode only (/mode chat)."
-        } else if self.cfg.tools != ToolScope::Full {
-            "/see does not work with --tools web, readonly or none."
-        } else {
-            return Action::See(Box::new(parse(arg)));
-        };
-        self.push(Block::Error(why.into()));
-        Action::None
+        match rules::laptop_with_all_tools(&self.cfg, "see") {
+            Ok(()) => Action::See(Box::new(parse(arg))),
+            Err(why) => {
+                self.push(Block::Error(why));
+                Action::None
+            }
+        }
     }
 }
 
@@ -42,6 +43,7 @@ impl App {
 mod tests {
     use super::super::testutil::{app, enter, is_error};
     use super::*;
+    use crate::turn::ToolScope;
 
     #[test]
     fn see_takes_a_file_or_the_clipboard() {

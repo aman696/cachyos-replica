@@ -92,6 +92,10 @@ pub struct Config {
     pub tools: ToolScope,
     /// Where file tools start, for a scheduled task with its own folder; None: the present folder.
     pub cwd: Option<PathBuf>,
+    /// `kestrel gui`: a page in the browser instead of the screen.
+    pub gui: bool,
+    /// Print the address of the page only.
+    pub no_open: bool,
 }
 
 impl Config {
@@ -130,6 +134,9 @@ pub enum StageState {
     Stopped,
 }
 
+/// Address and text of a page, the quotes that the notes took from it, and its title (may be empty). Untrusted text.
+pub type Page = (String, String, Vec<String>, String);
+
 #[derive(Debug)]
 pub enum TurnEvent {
     Stage { id: &'static str, label: String, state: StageState },
@@ -150,6 +157,8 @@ pub enum TurnEvent {
     Idle,
     /// The prompt with the files that it names, or with what `/see` saw, for the history.
     Attached(String),
+    /// What the research VM has read, after the gate and the user's yes. Only for the panel of `kestrel gui`.
+    Pages(Vec<Page>),
     /// What the step reported next has changed in a file.
     Diff(String),
     /// What the laptop tools changed in this turn, for `/diff` and `/undo`.

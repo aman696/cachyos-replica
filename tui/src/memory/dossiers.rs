@@ -1,7 +1,7 @@
 //! Dossiers: research the user chose to keep in `dossiers/`. Web text, so it stays out of the notes index and `recall`.
 
 use super::secrets::{redact, secret_like};
-use super::store::slug;
+use super::store::{slug, Note};
 use super::{cut, Memory};
 use crate::harness::iso_utc;
 use crate::sanitize;
@@ -15,6 +15,11 @@ const DOSSIER_CAP: usize = 200_000;
 const SOURCES_CAP: usize = 200;
 
 impl Memory {
+    /// The answers that the user keeps from the VM modes: a place of its own, which laptop mode does not list or search.
+    pub fn of_vm(&self) -> Memory {
+        Memory { root: self.root.join("vm"), chat: String::new(), index: String::new(), recent: String::new(), db: Default::default() }
+    }
+
     /// Keep a piece of research as `dossiers/<slug>.md`. An older one of the same name moves to `dossiers/old/`.
     pub fn save_dossier(&self, name: &str, body: &str, sources: &[String]) -> Result<String, String> {
         let file = self.dossier_path(name)?;
@@ -70,7 +75,12 @@ impl Memory {
 
     /// For `/dossier`: date, name and title, newest first; empty when there are none.
     pub fn dossiers(&self) -> String {
-        self.md_files("dossiers").iter().map(|n| format!("{}  {}  {}\n", n.date, n.name, cut(n.text.lines().next().unwrap_or("").trim_start_matches(['#', ' ']), 100))).collect()
+        self.md_files("dossiers").iter().map(|n| format!("{}  {}  {}\n", n.date, n.name, title(n))).collect()
+    }
+
+    /// Name and title of each dossier, newest first.
+    pub fn dossier_names(&self) -> Vec<(String, String)> {
+        self.md_files("dossiers").iter().map(|n| (n.name.clone(), title(n))).collect()
     }
 
     /// The text comes from the web: show it to the user, or give it to Qwen only as untrusted data.
@@ -85,6 +95,10 @@ impl Memory {
             s => Ok(self.root.join("dossiers").join(format!("{}.md", s))),
         }
     }
+}
+
+fn title(n: &Note) -> String {
+    cut(n.text.lines().next().unwrap_or("").trim_start_matches(['#', ' ']), 100)
 }
 
 /// An http(s) address that can stand between `<` and `>` in Markdown.

@@ -1,4 +1,4 @@
 #!/usr/bin/bash
-# Deep search: scout VM (no execution power) -> host gate -> your approval -> no-network builder VM.
+# Deep search: scout VM (no execution power) -> host gate -> your approval.
 here=$(dirname "$(readlink -f "$0")")
 exec python3 -I -B "$here/../search/research.py" "$@"

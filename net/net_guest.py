@@ -11,7 +11,9 @@ M = importlib.util.module_from_spec(_s); _s.loader.exec_module(M)
 
 MAX_HEAD = 65536
 OPEN_TIMEOUT = 40
-DROP = {b'proxy-connection', b'proxy-authorization', b'connection', b'keep-alive'}
+ISOLATED_OPEN_TIMEOUT = 100      # Tor Browser waits for slow onion sites; the host filter gives up after 90 s
+ISOLATION = b'x-cachy-isolation'   # network = "tor": connections with another tag get another Tor circuit
+DROP = {b'proxy-connection', b'proxy-authorization', b'connection', b'keep-alive', ISOLATION}
 
 
 def find_port(name='net0'):
@@ -51,6 +53,14 @@ def parse_head(head):
     return host, u.port or 80, prefix, False
 
 
+def isolation_tag(head):
+    """The isolation tag of a request (32 hex digits), or ''. Anything else in that header is ignored."""
+    for line in head.split(b'\r\n')[1:]:
+        k, _, v = line.partition(b':'); v = v.strip()
+        if k.strip().lower() == ISOLATION and len(v) == 32 and not v.strip(b'0123456789abcdef'): return v.decode()
+    return ''
+
+
 class GuestNet:
     def __init__(self, mux):
         self.mux, self.lock = mux, threading.Lock()
@@ -82,16 +92,16 @@ class GuestNet:
                 if not d or len(head) > MAX_HEAD: raise ValueError('incomplete request head')
                 head += d
             head, _, rest = head.partition(b'\r\n\r\n')
-            host, port, prefix, is_connect = parse_head(head)
+            host, port, prefix, is_connect = parse_head(head); tag = isolation_tag(head)
         except (ValueError, UnicodeDecodeError, OSError) as e:
             self._reply(c, 400, f'cachy proxy: {e}'); return
         with self.lock:
             sid = self.next_sid; self.next_sid += 1
             w = self.pending[sid] = [threading.Event(), None]
-            try: self.mux.send(M.OPEN, sid, f'{host} {port}'.encode('ascii'))
+            try: self.mux.send(M.OPEN, sid, f'{host} {port}{" " + tag if tag else ""}'.encode('ascii'))
             except (OSError, M.ProtocolError, UnicodeEncodeError) as e:
                 self.pending.pop(sid, None); self._reply(c, 502, f'cachy proxy: {e}'); return
-        ok = w[0].wait(OPEN_TIMEOUT); self.pending.pop(sid, None)
+        ok = w[0].wait(ISOLATED_OPEN_TIMEOUT if tag else OPEN_TIMEOUT); self.pending.pop(sid, None)
         if not ok:
             try: self.mux.send(M.RST, sid)
             except OSError: pass

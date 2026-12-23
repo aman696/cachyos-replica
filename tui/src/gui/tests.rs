@@ -1,0 +1,591 @@
+//! The loop with a fake engine: a page that asks through `Api` and reads the messages. The last test uses the servers, too.
+
+use super::http::Request;
+use super::wire::tests::Page;
+use super::*;
+use crate::engine::testutil::{mock_server_log, sse_delta};
+use crate::json::{self, Val};
+use crate::memory::Memory;
+use crate::model::testutil::Fake;
+use crate::turn::TurnEvent;
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpStream;
+use std::path::PathBuf;
+
+struct Client<'a> {
+    api: &'a Api,
+    desk: &'a Mutex<Desk>,
+    messages: Receiver<String>,
+    page: Page,
+    /// Everything but `state` and `blocks`.
+    other: Vec<String>,
+}
+
+fn req(method: &str, path: &str, query: &[(&str, &str)], body: &[u8]) -> Request {
+    Request { method: method.into(), path: path.into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.into() }
+}
+
+impl Client<'_> {
+    fn call(&self, r: Request) -> (u16, Val) {
+        let a = self.api.answer(&r);
+        (a.status, json::parse(std::str::from_utf8(&a.body).unwrap()).unwrap())
+    }
+    fn act(&self, body: &str) -> (u16, Val) {
+        self.call(req("POST", "/api/do", &[], body.as_bytes()))
+    }
+    fn send(&self, text: &str) -> (u16, Val) {
+        self.act(&format!(r#"{{"do":"send","text":{}}}"#, escape_str(text)))
+    }
+    fn get(&self, what: &str, more: &[(&str, &str)]) -> (u16, Val) {
+        self.call(req("GET", "/api/get", &[&[("what", what)], more].concat(), b""))
+    }
+    fn read(&mut self, m: String) {
+        if !matches!(self.page.take(&m).0.as_str(), "state" | "blocks") {
+            self.other.push(m);
+        }
+    }
+    /// Reads until the page looks like this.
+    fn until(&mut self, what: &str, ok: impl Fn(&Page) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok(&self.page) {
+            match self.messages.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(m) => self.read(m),
+                Err(_) => panic!("{}: {:?} {:?}", what, self.page.state, self.page.blocks),
+            }
+        }
+    }
+    fn until_idle(&mut self) {
+        self.until("idle", |p| p.state.get("busy") == Some(&Val::Bool(false)));
+    }
+    /// All that has been sent up to now.
+    fn catch_up(&mut self) {
+        while let Ok(m) = self.messages.try_recv() {
+            self.read(m);
+        }
+    }
+    fn last(&self) -> &Val {
+        self.page.blocks.last().unwrap()
+    }
+}
+
+/// Runs the loop until `user` is done, then quits. Returns the desk, the engine and the messages that `user` did not read.
+fn session(cfg: Config, fake: Fake, stop: &AtomicBool, user: impl FnOnce(&mut Client) + Send) -> (Desk, Fake, Vec<String>) {
+    let artifacts = Artifacts::default();
+    let desk = Mutex::new(Desk::new(App::for_tests(cfg).for_page(), artifacts.clone()));
+    let (tx, calls) = mpsc::channel();
+    let (out, messages) = mpsc::channel();
+    let (api, engine) = (Api::new(tx, artifacts), Mutex::new(fake));
+    let messages = thread::scope(|sc| {
+        let (api, desk) = (&api, &desk);
+        let page = sc.spawn(move || {
+            let mut c = Client { api, desk, messages, page: Page::default(), other: Vec::new() };
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| user(&mut c)));
+            stop.store(true, Ordering::SeqCst);
+            if let Err(e) = res {
+                lock(desk).app.busy = false; // a turn without a worker would never end
+                std::panic::resume_unwind(e);
+            }
+            c.messages
+        });
+        serve_with(desk, &calls, &engine, CatchUp::new(None), stop, &|m| drop(out.send(m.to_string())));
+        page.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    });
+    api.uploads.close();
+    drop(out);
+    (desk.into_inner().unwrap(), engine.into_inner().unwrap(), messages.into_iter().collect())
+}
+
+fn laptop(tag: &str) -> Config {
+    let d = std::env::temp_dir().join(format!("kestrel-gui-test-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    Config { chat: true, model: "m".into(), memory: Some(Memory::open(d)), ..Default::default() }
+}
+
+fn reply(parts: &[&str], pause: u64) -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = parts.iter().map(|t| (sse_delta(None, Some(t)), pause)).collect();
+    v.push(("data: [DONE]\n\n".into(), 0));
+    v
+}
+
+fn error(r: &(u16, Val)) -> &str {
+    r.1.get_str("error").unwrap_or("")
+}
+
+const OK: (u16, bool) = (200, true);
+fn ok(r: (u16, Val)) -> (u16, bool) {
+    (r.0, r.1.get("ok") == Some(&Val::Bool(true)))
+}
+
+#[test]
+fn an_answer_streams_to_the_page() {
+    let (port, log) = mock_server_log(vec![reply(&["Hel", "lo **", "you**"], 200)]);
+    let t0 = Instant::now();
+    let (desk, _, rest) = session(Config { port, ..laptop("stream") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        assert_eq!(ok(c.send("hi\r\n\x1b[31mthere")), OK);
+        c.catch_up();
+        assert_eq!((c.page.texts("user"), c.page.state["busy"].as_bool()), (vec!["hi\nthere"], Some(true)), "before the reply");
+        let busy = c.send("more");
+        assert!(busy.0 == 409 && error(&busy).contains("still working"), "{:?}", busy);
+        assert_eq!(c.act(r#"{"do":"new"}"#).0, 409);
+        c.until("a part", |p| p.texts("answer") == ["…"]);
+        c.until_idle();
+        assert_eq!(c.page.texts("answer"), ["Hello **you**"]);
+        assert!(c.last().get_str("html").unwrap().contains("<strong>you</strong>"));
+        assert_eq!(c.page.state["turns"].as_u64(), Some(1));
+        // a page that comes now gets the same
+        let mut fresh = Page::default();
+        fresh.take(&lock(c.desk).first());
+        assert_eq!(fresh.blocks, c.page.blocks);
+    });
+    assert!(log.lock().unwrap()[0].contains("hi\\nthere") && desk.app.history.len() == 1);
+    assert_eq!(rest.last().map(String::as_str), Some(r#"{"t":"bye"}"#));
+    assert!(rest.iter().any(|m| m.contains(r#""stopping":true"#)), "{:?}", rest);
+    assert!(rest.len() < 5 + (t0.elapsed().as_millis() / 85) as usize);
+}
+
+#[test]
+fn slash_commands_work_as_typed() {
+    session(laptop("slash"), Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        c.send("/think high");
+        c.send("/nonsense x");
+        c.catch_up();
+        assert_eq!(c.page.state["think"].as_str(), Some("high"));
+        assert!(c.last().get_str("k") == Some("error") && c.last().get_str("text").unwrap().contains("Unknown command"));
+        assert_eq!(ok(c.send("/model miro")), OK);
+        c.until("the model", |p| p.state["model"].as_str() == Some("miro") && p.state["switching"] == Val::Null);
+        let (s, v) = c.get("status", &[]);
+        assert!(s == 200 && v.get_str("text").unwrap().contains("miro"), "{:?}", v);
+        for bad in ["", "{", "[]", r#"{"do":"fly"}"#, r#"{"do":"send"}"#, r#"{"do":"send","text":" "}"#, r#"{"do":"confirm","id":1}"#, r#"{"do":"schedule","cmd":"add","name":"x"}"#] {
+            assert_eq!(c.act(bad).0, 400, "{}", bad);
+        }
+        assert_eq!(c.act(r#"{"do":"see","image":"nope"}"#).0, 404);
+        assert_eq!((c.call(req("GET", "/api/do", &[], b"")).0, c.call(req("GET", "/api/x", &[], b"")).0, c.get("x", &[]).0), (405, 404, 400));
+        assert_eq!(ok(c.act(r#"{"do":"new"}"#)), OK);
+        c.catch_up();
+        assert!(c.page.blocks.len() == 1 && c.last().get_str("text").unwrap().contains("new chat"), "{:?}", c.page.blocks);
+    });
+}
+
+#[test]
+fn a_question_is_answered_by_number_and_not_too_early() {
+    session(laptop("confirm"), Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let ask = |c: &mut Client, n: u64| {
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut d = lock(c.desk);
+                d.app.start_turn("q");
+                d.app.apply(TurnEvent::Confirm(format!("question {}", n), tx));
+            }
+            c.get("status", &[]); // any request sends what is new
+            c.until("the question", |p| p.state.get("confirm").and_then(|q| q.get("id")).and_then(Val::as_u64) == Some(n));
+            rx
+        };
+        let answer = |c: &Client, id: u64, yes: bool| c.act(&format!(r#"{{"do":"confirm","id":{},"yes":{}}}"#, id, yes)).0;
+        let first = ask(c, 1);
+        assert_eq!((answer(c, 1, true), c.send("y").0), (409, 409));
+        assert!(first.try_recv().is_err());
+        thread::sleep(Duration::from_millis(750));
+        assert_eq!((answer(c, 0, true), answer(c, 1, true), answer(c, 1, true)), (409, 200, 409));
+        assert_eq!(first.try_recv(), Ok(true));
+        let second = ask(c, 2);
+        // the pause also counts for a page that comes later
+        thread::sleep(Duration::from_millis(750));
+        lock(c.desk).first();
+        assert_eq!((answer(c, 2, true), second.try_recv().is_err()), (409, true));
+        assert_eq!((answer(c, 1, false), second.try_recv().is_err()), (409, true));
+        assert_eq!((answer(c, 2, false), second.try_recv()), (200, Ok(false)));
+        // stopping says no
+        let third = ask(c, 3);
+        assert_eq!((ok(c.act(r#"{"do":"stop"}"#)), third.try_recv()), (OK, Ok(false)));
+        lock(c.desk).app.apply(TurnEvent::Error("stopped".into()));
+    });
+}
+
+#[test]
+fn another_chat_drops_the_artifacts() {
+    let mut cfg = laptop("mode");
+    let m = cfg.memory.as_mut().unwrap();
+    m.save_turn("old", "chat", &[]).unwrap();
+    m.new_chat();
+    let mut desk = Desk::new(App::for_tests(cfg).for_page(), Artifacts::default());
+    let engine = Mutex::new(Fake::new("qwen"));
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, &engine, CatchUp::new(None));
+        for (line, new) in [("/think low", false), ("/mode auto", true), ("/mode dark", false), ("/mode chat", true), ("/mode chat", false), ("/clear", true), ("/resume 1", true)] {
+            // of a kind that every mode may show
+            desk.artifacts.pages(vec![("http://a.org/".into(), "text".into(), vec![], String::new())]);
+            desk.look_at_artifacts();
+            assert!(desk.handle(Ask::Send(line.into()), &mut w).0.is_ok());
+            desk.look_at_artifacts();
+            assert_eq!(desk.artifacts.list().as_arr().unwrap().is_empty(), new, "{}", line);
+        }
+        assert_eq!(desk.app.history.len(), 1, "resumed");
+    });
+}
+
+#[test]
+fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
+    for limited in [None, Some(ToolScope::Web), Some(ToolScope::Readonly), Some(ToolScope::None)] {
+        let mut cfg = laptop("refused");
+        let m = cfg.memory.as_mut().unwrap();
+        m.remember("plan", "Private.").unwrap();
+        m.save_turn("old question", "old answer", &[]).unwrap();
+        m.save_dossier("kernel", "text", &[]).unwrap();
+        m.new_chat();
+        let old = m.newest_chats(1)[0].name.clone();
+        (cfg.chat, cfg.tools) = (limited.is_some(), limited.unwrap_or_default());
+        let (desk, ..) = session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+            c.get("status", &[]);
+            c.catch_up();
+            let before = c.page.blocks.len();
+            let mut refused = vec![
+                c.get("files", &[("q", "Cargo")]),
+                c.get("chats", &[]),
+                c.get("schedule", &[]),
+                c.get("run", &[("name", "2026-01-01_0000_x.md")]),
+                c.call(req("POST", "/api/upload", &[("name", "a.png")], b"x")),
+                c.act(&format!(r#"{{"do":"resume","name":"{}"}}"#, old)),
+                c.act(r#"{"do":"schedule","cmd":"run","name":"x"}"#),
+                c.act(r#"{"do":"schedule","cmd":"delete","name":"x"}"#),
+                c.send("what is in @Cargo.toml"),
+            ];
+            if limited.is_none() {
+                refused.extend([
+                    c.get("notes", &[]),
+                    c.get("note", &[("name", "plan")]),
+                    c.act(r#"{"do":"note_forget","name":"plan"}"#),
+                    c.act(r#"{"do":"snippet","lang":"html","text":"<b>"}"#),
+                ]);
+            }
+            // the VM modes have their own list; the laptop's is not in it
+            if limited.is_none() {
+                assert_eq!(c.get("dossiers", &[]).1.get("dossiers").and_then(Val::as_arr).map(|a| a.len()), Some(0));
+                assert_eq!(c.get("dossier", &[("name", "kernel")]).0, 404);
+                assert_eq!(c.act(r#"{"do":"dossier_save","name":"x"}"#).0, 400, "no answer yet");
+            }
+            for r in &refused {
+                assert!(r.0 == 403 && !error(r).is_empty(), "{:?}: {:?}", limited, r);
+            }
+            c.catch_up();
+            assert_eq!(c.page.blocks.len(), before, "panels do not write into the chat");
+            // the slash commands say the same
+            c.send(&format!("/resume {}", old));
+            c.send("/see x.png");
+            c.catch_up();
+            assert_eq!(c.page.texts("error").len(), 2, "{:?}", c.page.blocks);
+        });
+        assert!(desk.app.history.is_empty() && desk.app.cfg.memory.unwrap().show("plan").is_ok());
+    }
+}
+
+#[test]
+fn panels_show_the_notes_files_and_schedules() {
+    let cfg = laptop("panels");
+    let m = cfg.memory.as_ref().unwrap().clone();
+    m.remember("editor", "Uses helix.").unwrap();
+    m.save_dossier("kernel", "text", &[]).unwrap();
+    let root = m.folder().to_path_buf();
+    std::fs::write(root.join("schedules.toml"), "[[task]]\nname = \"news\"\nschedule = \"daily 09:00\"\nprompt = \"p\"\n").unwrap();
+    std::fs::create_dir_all(root.join("schedules/runs")).unwrap();
+    let file = "2026-12-21_0100_news.md";
+    std::fs::write(root.join("schedules/runs").join(file), "# news\n\nresult\n").unwrap();
+    std::fs::write(root.join("schedules/inbox.json"), format!(r#"{{"version":1,"runs":[{{"file":"{}","name":"news","time":1797811200,"read":false}}]}}"#, file)).unwrap();
+    let (desk, ..) = session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        c.get("status", &[]);
+        c.catch_up();
+        let before = c.page.blocks.len();
+        let first = |v: &(u16, Val), k: &str| v.1.get(k).and_then(Val::as_arr).and_then(|a| a.first()).cloned().unwrap_or_else(|| panic!("{}: {:?}", k, v));
+        let v = c.get("notes", &[]);
+        assert_eq!((first(&v, "notes").get_str("name"), first(&v, "notes").get_str("about")), (Some("editor"), Some("Uses helix.")));
+        assert!(v.1.get_str("text").unwrap().contains("editor") && v.1.get_str("folder") == root.to_str());
+        assert_eq!((c.get("note", &[("name", "editor")]).0, c.get("note", &[("name", "nope")]).0), (200, 404));
+        assert_eq!(first(&c.get("dossiers", &[]), "dossiers").get_str("name"), Some("kernel"));
+        assert_eq!((c.get("dossier", &[("name", "kernel")]).0, c.get("dossier", &[("name", "../x")]).0), (200, 404));
+        let v = c.get("schedule", &[]);
+        assert_eq!((first(&v, "tasks").get_str("name"), first(&v, "tasks").get_str("tools")), (Some("news"), Some("web")));
+        assert_eq!((first(&v, "inbox").get_str("file"), first(&v, "inbox").get("time").and_then(Val::as_u64)), (Some(file), Some(1_797_811_200)));
+        assert_eq!((c.get("run", &[("name", "1")]).0, c.get("run", &[("name", "../x.md")]).0), (400, 400));
+        assert!(c.get("run", &[("name", file)]).1.get_str("html").unwrap().contains("result"));
+        assert!(c.get("schedule", &[]).1.get("inbox").unwrap().as_arr().unwrap().is_empty(), "read");
+        assert_eq!(ok(c.act(r#"{"do":"schedule","cmd":"pause","name":"news"}"#)), OK);
+        assert_eq!(first(&c.get("schedule", &[]), "tasks").get("paused"), Some(&Val::Bool(true)));
+        assert_eq!(c.act(r#"{"do":"schedule","cmd":"pause","name":"nope"}"#).0, 404);
+        // tests run in tui/
+        let v = c.get("files", &[("q", "Cargo.toml")]);
+        assert_eq!((first(&v, "files").get_str("path"), first(&v, "files").get_str("token")), (Some("Cargo.toml"), Some("@Cargo.toml")));
+        assert_eq!(ok(c.act(r#"{"do":"note_forget","name":"editor"}"#)), OK);
+        assert_eq!(c.act(r#"{"do":"note_forget","name":"editor"}"#).0, 404);
+        assert_eq!(c.act(r#"{"do":"dossier_save","name":"x"}"#).0, 400, "no answer yet");
+        assert_eq!(c.act(r#"{"do":"snippet","lang":"html","text":"<b>"}"#).0, 403, "not from this chat");
+        let v = c.get("models", &[]);
+        assert!(v.0 == 200 && first(&v, "models").get("ctx").is_some());
+        assert_eq!(c.get("source", &[("artifact", "nope")]).0, 404);
+        c.catch_up();
+        assert_eq!(c.page.blocks.len(), before, "panels do not write into the chat");
+    });
+    assert!(desk.app.history.is_empty());
+}
+
+#[test]
+fn a_resumed_chat_shows_all_its_turns() {
+    let mut cfg = laptop("resume");
+    let m = cfg.memory.as_mut().unwrap();
+    for i in 0..150 {
+        m.save_turn(&format!("question {}", i), &format!("answer {}", i), &[]).unwrap();
+    }
+    m.new_chat();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let v = c.get("chats", &[]).1;
+        let chat = &v.get("chats").unwrap().as_arr().unwrap()[0];
+        let name = chat.get_str("name").unwrap().to_string();
+        assert_eq!(chat.get("turns").and_then(Val::as_u64), Some(150));
+        assert_eq!(c.get("chats", &[("q", "zebra")]).1.get("chats").unwrap().as_arr().unwrap().len(), 0);
+        let all = |c: &mut Client| {
+            c.catch_up();
+            let (u, a) = (c.page.texts("user"), c.page.texts("answer"));
+            assert!(u.len() == 150 && a.len() == 150 && u[0] == "question 0" && a[149] == "answer 149", "{} {}", u.len(), a.len());
+        };
+        assert_eq!(ok(c.act(&format!(r#"{{"do":"resume","name":"{}"}}"#, name))), OK);
+        all(c);
+        c.send("/status");
+        all(c); // the next lines do not push them out
+        assert_eq!(c.act(r#"{"do":"resume","name":"nope"}"#).0, 404);
+        c.send("/clear");
+        c.send("/resume 1");
+        all(c);
+    });
+}
+
+#[test]
+fn uploads_are_kept_apart_and_removed() {
+    let mut kept = PathBuf::new();
+    let slot = &mut kept;
+    session(laptop("upload"), Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let (s, v) = c.call(req("POST", "/api/upload", &[("name", "../my shot.png")], b"\x89PNG\r\n\x1a\nx"));
+        let token = v.get_str("token").unwrap();
+        assert!(s == 200 && v.get("image") == Some(&Val::Bool(true)) && token.starts_with("@\"/") && token.ends_with("/my shot.png\""), "{}", token);
+        *slot = c.api.uploads.find(v.get_str("upload").unwrap()).unwrap().0;
+        assert!(slot.exists());
+        let (_, v) = c.call(req("POST", "/api/upload", &[("name", "a.txt")], b"secret word"));
+        assert_eq!(v.get("image"), Some(&Val::Bool(false)));
+    });
+    assert!(!kept.as_os_str().is_empty() && !kept.exists());
+}
+
+#[test]
+fn leaving_during_a_turn_stops_it_first() {
+    for how in ["quit", "signal"] {
+        let (port, _) = mock_server_log(vec![reply(&["a"; 100], 100)]);
+        let t0 = Instant::now();
+        let (desk, _, rest) = session(Config { port, ..laptop("quit") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+            c.send("count");
+            c.until("a part", |p| p.texts("answer") == ["…"]);
+            if how == "quit" {
+                assert_eq!(ok(c.act(r#"{"do":"quit"}"#)), OK);
+                let late = c.send("more");
+                assert!(matches!(late.0, 409 | 503), "{:?}", late);
+            }
+        });
+        assert!(t0.elapsed() < Duration::from_secs(8) && !desk.app.busy, "{}", how);
+        assert_eq!(rest.iter().filter(|m| m.contains(r#""t":"bye""#)).count(), 1);
+        assert_eq!(rest.last().map(String::as_str), Some(r#"{"t":"bye"}"#));
+    }
+}
+
+#[test]
+fn leaving_during_a_switch_waits_for_its_end() {
+    let fake = Fake { slow: vec!["miro", "qwen"], ..Fake::new("qwen") };
+    let (_, engine, _) = session(laptop("switch"), fake, &AtomicBool::new(false), |c| {
+        c.send("/model miro");
+        c.until("the switch", |p| p.state.get("switching").and_then(Val::as_str) == Some("miro"));
+        let busy = c.send("hello");
+        assert!(busy.0 == 409 && error(&busy).contains("miro"), "{:?}", busy);
+        assert_eq!(ok(c.send("/quit")), OK);
+    });
+    assert!(engine.now.is_none());
+}
+
+#[test]
+fn a_call_that_nobody_waits_for_is_not_done() {
+    let (tx, calls) = mpsc::channel();
+    let mut api = Api::new(tx.clone(), Artifacts::default());
+    api.limit = Duration::from_millis(50);
+    let late = api.answer(&req("POST", "/api/do", &[], br#"{"do":"send","text":"/think high"}"#));
+    assert_eq!(late.status, 503);
+    let desk = Mutex::new(Desk::new(App::for_tests(laptop("late")).for_page(), Artifacts::default()));
+    let think = lock(&desk).app.cfg.think.name();
+    tx.send(Call { ask: Ask::Quit, reply: mpsc::channel().0, until: Instant::now() + Duration::from_secs(5) }).unwrap();
+    serve_with(&desk, &calls, &Mutex::new(Fake::new("qwen")), CatchUp::new(None), &AtomicBool::new(false), &|_| {});
+    assert_eq!(lock(&desk).app.cfg.think.name(), think);
+    drop(calls);
+    assert_eq!(api.answer(&req("GET", "/api/get", &[("what", "status")], b"")).status, 503, "after the end");
+}
+
+#[test]
+fn pages_of_the_vm_are_listed_without_opening() {
+    let mut desk = Desk::new(App::for_tests(Config::default()).for_page(), Artifacts::default());
+    desk.artifacts.pages(vec![("http://a.onion/".into(), "Title\n\ntext".into(), vec![], String::new())]);
+    assert!(desk.look_at_artifacts());
+    let id = desk.artifacts.list().as_arr().unwrap()[0].get_str("id").unwrap().to_string();
+    let m = desk.messages().concat();
+    assert!(m.contains(&id) && m.contains("webpage") && !m.contains(r#""t":"open""#), "{}", m);
+    // /open is for laptop mode, as on the screen
+    let engine = Mutex::new(Fake::new("qwen"));
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, &engine, CatchUp::new(None));
+        assert!(desk.handle(Ask::Send("/open".into()), &mut w).0.is_ok());
+        assert!(!desk.messages().concat().contains(r#""t":"open""#));
+        // in laptop mode it opens the panel again
+        desk.handle(Ask::Send("/mode chat".into()), &mut w).0.map(drop).unwrap();
+        desk.look_at_artifacts();
+        let id = desk.artifacts.snippet("html", "<b>").unwrap();
+        desk.handle(Ask::Send("/open".into()), &mut w).0.map(drop).unwrap();
+        assert_eq!(desk.messages().last(), Some(&format!(r#"{{"t":"open","artifact":"{}"}}"#, id)));
+    });
+}
+
+/// The whole program without its terminal: servers, loop, answer, preview, end.
+#[test]
+fn a_chat_over_tcp() {
+    let (port, _) = mock_server_log(vec![reply(&["```html\n", "<b>x</b>\n```"], 50)]);
+    let gui = Gui::start(Config { port, ..laptop("tcp") }).unwrap();
+    let (app, preview, key) = (gui.server.app, gui.server.preview, gui.server.key.clone());
+    let http = |port: u16, line: &str, headers: &str, body: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(s, "{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n{}", line, port, headers, body).unwrap();
+        s
+    };
+    let whole = |mut s: TcpStream| {
+        let mut t = String::new();
+        s.read_to_string(&mut t).unwrap();
+        t
+    };
+    let act = |body: &str| {
+        let h = format!("X-Kestrel-Key: {}\r\nOrigin: http://127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", key, app, body.len());
+        whole(http(app, "POST /api/do", &h, body))
+    };
+    let (engine, stop) = (Mutex::new(Fake::new("qwen")), AtomicBool::new(false));
+    thread::scope(|sc| {
+        sc.spawn(|| gui.serve_until_quit(&engine, &stop, false));
+        // the loop must end, whatever fails here
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(whole(http(app, "GET /", "", "")).starts_with("HTTP/1.1 200"));
+            assert!(whole(http(app, "GET /api/events", "", "")).starts_with("HTTP/1.1 401"));
+            let events = http(app, "GET /api/events", &format!("X-Kestrel-Key: {}\r\n", key), "");
+            let mut lines = BufReader::new(events).lines().map_while(Result::ok).filter_map(|l| l.strip_prefix("data: ").map(str::to_string));
+            let mut page = Page::default();
+            page.take(&lines.next().unwrap());
+            assert_eq!(page.state["preview"].as_str(), Some(format!("http://127.0.0.1:{}", preview).as_str()));
+            assert!(act(r#"{"do":"send","text":"hi"}"#).starts_with("HTTP/1.1 200"));
+            while !(page.texts("answer") == ["```html\n<b>x</b>\n```"] && page.state["busy"] == Val::Bool(false)) {
+                page.take(&lines.next().expect("the stream ended"));
+            }
+            let made = act(r#"{"do":"snippet","lang":"html","text":"<b>x</b>\n"}"#);
+            let made = json::parse(made.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let line = format!("GET /{}/1/", made.get_str("id").unwrap());
+            let shown = whole(http(preview, &line, "Sec-Fetch-Dest: iframe\r\n", ""));
+            assert!(shown.starts_with("HTTP/1.1 200") && shown.ends_with("<b>x</b>\n") && shown.contains("sandbox"), "{}", shown);
+            assert!(whole(http(preview, &line, "Sec-Fetch-Dest: document\r\n", "")).starts_with("HTTP/1.1 403"));
+            assert!(act(r#"{"do":"quit"}"#).starts_with("HTTP/1.1 200"));
+            assert_eq!(lines.last().as_deref(), Some(r#"{"t":"bye"}"#));
+        }));
+        stop.store(true, Ordering::SeqCst);
+        if let Err(e) = res {
+            std::panic::resume_unwind(e);
+        }
+    });
+    // the thread that accepts closes its socket a moment after the end
+    let ended = (0..200).any(|_| TcpStream::connect(("127.0.0.1", app)).is_err() || { thread::sleep(Duration::from_millis(10)); false });
+    assert!(ended, "the servers have ended");
+}
+
+#[test]
+fn a_late_open_of_the_laptop_does_not_show_in_a_vm_mode() {
+    use crate::opener::Panel;
+    let mut desk = Desk::new(App::for_tests(laptop("late-open")).for_page(), Artifacts::default());
+    let engine = Mutex::new(Fake::new("qwen"));
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, &engine, CatchUp::new(None));
+        assert!(desk.handle(Ask::Send("/mode auto".into()), &mut w).0.is_ok());
+        desk.look_at_artifacts();
+        // the thread of /open runs beside the loop, and a server needs some seconds
+        desk.artifacts.show_server("http://127.0.0.1:8000/", "x");
+        desk.artifacts.pages(vec![("http://a.onion/".into(), "text".into(), vec![], String::new())]);
+        assert!(desk.look_at_artifacts());
+        let list = desk.artifacts.list();
+        let kinds: Vec<_> = list.as_arr().unwrap().iter().filter_map(|a| a.get_str("kind")).collect();
+        assert_eq!(kinds, ["webpage"]);
+    });
+}
+
+#[test]
+fn the_start_file_is_private_and_goes_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Doorway::new("http://127.0.0.1:1/#c=ab").unwrap();
+    let path = d.0.clone();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("0;url=http://127.0.0.1:1/#c=ab\""));
+    drop(d);
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_tor_window_belongs_to_the_vm_modes() {
+    let dir = super::tor::tests::folder("loop", "good");
+    let done = |what: &str| super::tor::tests::until(what, || std::fs::read_to_string(dir.join("log")).ok().filter(|l| l.lines().filter(|l| *l == what).count() > 0));
+    let open = r#"{"do":"tor_open","url":"http://a.onion/secret","pictures":true}"#;
+    let state = |p: &Page| p.state.get("tor").and_then(|t| t.get_str("state")).unwrap_or("none").to_string();
+    let vm = Config { repo_root: dir.clone(), chat: false, ..laptop("tor") };
+    let (desk, _, rest) = session(vm, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        assert_eq!((c.act(r#"{"do":"tor_open","url":"javascript:alert(1)"}"#).0, c.act(r#"{"do":"tor_open"}"#).0, c.act(r#"{"do":"tor_set"}"#).0), (400, 400, 409));
+        assert_eq!((c.act(r#"{"do":"tor_input","events":[]}"#).0, c.call(req("GET", "/api/tor", &[], b"")).0, c.call(req("POST", "/api/tor", &[], b"{}")).0), (409, 409, 405));
+        for end in [r#"{"do":"tor_close"}"#, r#"{"do":"new"}"#, r#"{"do":"send","text":"/mode chat"}"#] {
+            assert_eq!(ok(c.act(open)), OK);
+            c.until("the window", |p| state(p) == "ready");
+            assert!(c.page.blocks.iter().all(|b| !b.to_json().contains("secret")), "not in the chat");
+            assert_eq!(ok(c.act(end)), OK, "{}", end);
+            c.until("no window", |p| state(p) == "none");
+            done("end");
+            std::fs::remove_file(dir.join("log")).unwrap();
+        }
+        let no = c.act(open);
+        assert!(no.0 == 403 && error(&no).contains("VM modes"), "{:?}", no);
+        c.send("/mode auto");
+        c.act(open);
+        c.until("the window", |p| state(p) == "ready");
+    });
+    assert!(desk.app.history.is_empty() && !desk.app.input_hist.iter().any(|l| l.contains("secret")));
+    assert!(rest.iter().any(|m| m.contains(r#""tor":null"#)), "closed as soon as kestrel ends: {:?}", rest);
+    desk.tor.end();
+    done("end");
+    assert!(!desk.tor.news());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The real page and server with a painted screen, to look at in a browser: prints the address, ends when `stop` is in the
+/// folder. With FILM=1 the whole screen changes all the time. cargo test --offline look_at_the_page -- --ignored --nocapture
+#[test]
+#[ignore]
+fn look_at_the_page() {
+    let dir = super::tor::tests::folder("look", "good");
+    let screen = std::os::unix::net::UnixListener::bind(dir.join("s.sock")).unwrap();
+    match std::env::var_os("FILM") {
+        Some(_) => drop(super::tor::tests::film(screen, 1280, 800)),
+        None => super::tor::tests::picture(screen, 1000, 700),
+    }
+    let gui = Gui::start(Config { repo_root: dir.clone(), chat: false, ..laptop("look") }).unwrap();
+    lock(&gui.desk).artifacts.pages(vec![("http://a.onion/page".into(), "A page\n\nSome text.".into(), vec![], "A page".into())]);
+    println!("http://127.0.0.1:{}/#k={}\n{}", gui.server.app, gui.server.key, dir.display());
+    let (stop, end) = (Arc::new(AtomicBool::new(false)), dir.join("stop"));
+    let s = stop.clone();
+    thread::spawn(move || {
+        while !end.exists() {
+            thread::sleep(Duration::from_millis(200));
+        }
+        s.store(true, Ordering::SeqCst);
+    });
+    gui.serve_until_quit(&Mutex::new(Fake::new("qwen")), &stop, false);
+    println!("{}", std::fs::read_to_string(dir.join("log")).unwrap_or_default());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

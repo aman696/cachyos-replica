@@ -18,7 +18,7 @@ Older pages use the old folder names: `m5/` is now `vm/`, and the relay and engi
 | `vm/cachy.py` | VM launcher and supervisor; `vm/init.c` and `vm/agent.sh` run in the guest |
 | `vm/relay/` | Model relay (`relay.py` on the host, `relay_guest.py` in the guest) and engine check (`engine_gate.py`) |
 | `net/` | Host network filter (WARP or Tor), guest proxy, service channel |
-| `search/` | Deep search: scout, host gate (`gate.py`), builder |
+| `search/` | Deep search: scout, host gate (`gate.py`) |
 
 ## The VM launcher at a glance
 
@@ -33,7 +33,7 @@ cachy CLI ── sup.sock ── supervisor                   static init (PID 1
                             │ TasksMax, swap 0          agent.sh: ctl / xfer / relay0 ports
   qemu -sandbox -nic none ──┘ -nodefaults               hvc0: interactive shell
      virtio-serial: ctl, xfer, relay0, console
-host relay (optional) ◄──── relay0 ──── guest 127.0.0.1:8095 (Pi / agents)
+host relay (optional) ◄──── relay0 ──── guest 127.0.0.1:8095 (agents)
   allowlist + schema checks + engine MCP gate
 ```
 

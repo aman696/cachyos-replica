@@ -5,6 +5,7 @@
 //! - `model.rs`: the list of models, which one fits which mode, switching
 //! - `turn/`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
 //! - `harness/`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
+//! - `gui/`: `kestrel gui`, the same chat in a browser page
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
 //! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
@@ -36,6 +37,7 @@ mod agent;
 mod attach;
 mod web;
 mod ui;
+mod gui;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -105,8 +107,18 @@ fn load_session_data(cfg: &mut Config) {
     cfg.load_project();
 }
 
-/// One prompt, the full screen, or plain mode. Returns the exit code.
+/// The browser page, one prompt, the full screen, or plain mode. Returns the exit code.
 fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
+    if cfg.gui {
+        let open = !cfg.no_open;
+        return match gui::run(cfg, qwen, &STOP_REQUESTED, open) {
+            Ok(()) => 0,
+            Err(e) => {
+                note(&format!("the page could not start: {}", e));
+                1
+            }
+        };
+    }
     if !cfg.prompt.is_empty() {
         plain::run_prompt(&cfg, &STOP_REQUESTED)
     } else if !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
@@ -144,6 +156,11 @@ fn main() {
     if let Some(mut c) = cli::script_command(&cli::find_repo_root(), &args) {
         let e = c.exec(); // comes back only when it failed
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
+        std::process::exit(1);
+    }
+    if let Some(by_hand) = engine::by_hand(&args, &|n| n.map_or_else(engine::default_model, engine::find_model)) {
+        let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", c.exec()));
+        note(&sanitize::clean(&e));
         std::process::exit(1);
     }
     let mut cfg = match cli::parse_args(&args) {

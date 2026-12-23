@@ -16,6 +16,7 @@ Paths, images and the model launcher are set up for the owner's laptop. On anoth
 | `kestrel` | Laptop mode: normal Qwen, full access to the laptop, normal web |
 | `kestrel deep` | The same, with deep web research (at least 5 searches and 8 pages asked for) |
 | `kestrel dark` | Dark web research over Tor, in the VM. Always the abliterated model |
+| `kestrel gui` | The same chat in a browser page, with a side panel for what Qwen makes ([guide](docs/usage/gui.md)) |
 | `kestrel abl` | Abliterated Qwen in laptop mode |
 | `kestrel watch` | Digest of new feed items, releases and search results ([guide](docs/usage/watch.md)) |
 | `kestrel schedule` | Prompts that run by themselves at set times, read-only ([guide](docs/usage/schedules.md)) |
@@ -50,13 +51,13 @@ Inside kestrel:
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
 | `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
-| `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one (L) |
+| `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one. VM modes have a list of their own, and there "save this as NAME" does the same |
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
 (L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. `@path` puts a file into the question: a list opens while you type, Up/Down choose, Tab or Enter insert, Esc closes it; `@path:10-20` takes only these lines (L, `--tools full`). Pasted text, also with several lines, waits in the input line until you press Enter. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
 
-Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`.
+Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`. VM modes keep only the answers you save (in `vm/dossiers/` there); their research files are deleted after each answer.
 
 ## Install
 
