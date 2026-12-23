@@ -163,7 +163,7 @@ fn print_events(
                     wrote_tokens = true;
                 }
             }
-            TurnEvent::Usage { .. } | TurnEvent::Idle | TurnEvent::Files(_) => {}
+            TurnEvent::Usage { .. } | TurnEvent::Note(_) | TurnEvent::Idle | TurnEvent::Files(_) => {}
             TurnEvent::Retract if final_only => {} // nothing of it was printed
             TurnEvent::Retract => {
                 let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass the check (unread sources or a broken tool call)]\n");

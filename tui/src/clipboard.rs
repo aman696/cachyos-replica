@@ -1,0 +1,184 @@
+//! Puts text on the clipboard with the desktop's own program. The text goes in over stdin only: arguments can be read by
+//! every program of the user.
+
+use crate::web::Group;
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Tried in this order.
+const TOOLS: [(&str, &[&str]); 3] = [("wl-copy", &["--type", "text/plain"]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])];
+pub const NO_TOOL: &str = "no clipboard program found (wl-copy, xclip or xsel)";
+/// For all programs together.
+const LIMIT: Duration = Duration::from_secs(3);
+
+/// Where to look for the programs.
+#[derive(Clone, Default)]
+pub struct Clipboard {
+    /// Instead of PATH. Without it the unit tests find no program, so they never touch the real clipboard.
+    pub path: Option<OsString>,
+}
+
+impl Clipboard {
+    fn tools(&self) -> Vec<(PathBuf, &'static [&'static str])> {
+        let path = self.path.clone().or_else(|| if cfg!(test) { None } else { std::env::var_os("PATH") }).unwrap_or_default();
+        TOOLS.iter().filter_map(|(name, args)| Some((crate::mcp::on_path_in(&path, name)?, *args))).collect()
+    }
+
+    pub fn copy(&self, text: &str) -> Result<(), String> {
+        let end = Instant::now() + LIMIT;
+        let mut why = NO_TOOL.to_string();
+        for (prog, args) in self.tools() {
+            match pipe(&prog, args, text, end) {
+                Ok(()) => return Ok(()),
+                Err(e) => why = e,
+            }
+        }
+        Err(why)
+    }
+}
+
+fn pipe(prog: &Path, args: &[&str], text: &str, end: Instant) -> Result<(), String> {
+    let name = prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // These programs leave a process behind that holds the clipboard. It keeps the outputs open, so they are not read,
+    // and it gets its own group, so that it outlives kestrel.
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {}", name, e))?;
+    let (mut to, data) = (child.stdin.take().unwrap(), text.as_bytes().to_vec());
+    let (tx, written) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = to.write_all(&data);
+        drop(to); // the end of the text
+        let _ = tx.send(res);
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => {
+                let all = written.recv_timeout(end.saturating_duration_since(Instant::now())).is_ok_and(|r| r.is_ok());
+                return if all { Ok(()) } else { Err(format!("{} did not take the whole text", name)) };
+            }
+            Ok(Some(s)) => return Err(format!("{} failed ({})", name, s)),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            res => {
+                drop(Group(child)); // kills it
+                return Err(res.err().map_or(format!("{} did not finish within {} s", name, LIMIT.as_secs()), |e| e.to_string()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Folder for fake clipboard programs; removed on drop.
+    pub(crate) struct FakeClip(pub(crate) PathBuf);
+
+    impl FakeClip {
+        /// `tag` must be unique among the tests.
+        pub(crate) fn new(tag: &str) -> FakeClip {
+            let d = std::env::temp_dir().join(format!("kestrel-clip-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            FakeClip(d)
+        }
+        /// A bash script as program `name`; $D is the folder.
+        pub(crate) fn add(self, name: &str, script: &str) -> FakeClip {
+            let p = self.0.join(name);
+            // Written by a child process: a write handle inherited by another test's fork would give "text file busy".
+            let mut c = Command::new("tee").arg(&p).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            write!(c.stdin.take().unwrap(), "#!/usr/bin/env bash\nD='{}'\n{}\n", self.0.display(), script).unwrap();
+            assert!(c.wait().unwrap().success());
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            self
+        }
+        /// One that keeps what it gets in the file `got`.
+        pub(crate) fn working(tag: &str) -> FakeClip {
+            Self::new(tag).add("wl-copy", "printf '%s\\n' \"$@\" > $D/args; cat > $D/got")
+        }
+        pub(crate) fn clipboard(&self) -> Clipboard {
+            Clipboard { path: Some(self.0.clone().into()) }
+        }
+        pub(crate) fn got(&self) -> String {
+            self.file("got")
+        }
+        pub(crate) fn file(&self, f: &str) -> String {
+            std::fs::read_to_string(self.0.join(f)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for FakeClip {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::FakeClip;
+    use super::*;
+
+    #[test]
+    fn text_goes_over_stdin_only() {
+        let f = FakeClip::working("stdin");
+        let text = "-n $(touch x) \"quoted\"\n".to_string() + &"grün ".repeat(100_000);
+        f.clipboard().copy(&text).unwrap();
+        assert!(f.got() == text);
+        assert_eq!(f.file("args"), "--type\ntext/plain\n");
+    }
+
+    #[test]
+    fn programs_are_tried_in_order() {
+        let log = |n: &str, code: u32| format!("cat > $D/got; echo {} \"$@\" >> $D/ran; exit {}", n, code);
+        let f = FakeClip::new("order").add("xsel", &log("xsel", 0)).add("xclip", &log("xclip", 1)).add("wl-copy", &log("wl-copy", 1));
+        f.clipboard().copy("x").unwrap();
+        assert_eq!(f.file("ran"), "wl-copy --type text/plain\nxclip -selection clipboard\nxsel --clipboard --input\n");
+        let f = f.add("xsel", &log("xsel", 3));
+        assert!(f.clipboard().copy("x").unwrap_err().starts_with("xsel failed (exit status: 3"));
+    }
+
+    #[test]
+    fn only_absolute_folders_count() {
+        assert_eq!(Clipboard::default().copy("x").unwrap_err(), NO_TOOL);
+        // the way from here to the fake, as a relative path
+        let f = FakeClip::working("relative");
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let rel = PathBuf::from(format!("{}{}", up, f.0.strip_prefix("/").unwrap().display()));
+        assert!(rel.join("wl-copy").exists());
+        assert_eq!(Clipboard { path: Some(rel.into()) }.copy("x").unwrap_err(), NO_TOOL);
+        assert_eq!(f.got(), "");
+    }
+
+    #[test]
+    fn the_process_that_holds_the_clipboard_lives_on() {
+        let f = FakeClip::new("daemon").add("wl-copy", "cat > $D/got; sleep 20 & echo $! > $D/pid");
+        let t0 = Instant::now();
+        f.clipboard().copy("x").unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        let pid = f.file("pid").trim().to_string();
+        assert!(Path::new("/proc").join(&pid).exists());
+        let _ = Command::new("kill").arg(&pid).status();
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_stopped() {
+        let f = FakeClip::new("hang").add("wl-copy", "echo $$ > $D/pid; exec sleep 30");
+        let t0 = Instant::now();
+        // more than a pipe holds, so writing hangs too
+        let e = f.clipboard().copy(&"x".repeat(1 << 20)).unwrap_err();
+        assert!(e.contains("within 3 s") && t0.elapsed() < Duration::from_secs(6), "{} {:?}", e, t0.elapsed());
+        assert!(!Path::new("/proc").join(f.file("pid").trim()).exists() || f.file("pid").is_empty());
+    }
+}

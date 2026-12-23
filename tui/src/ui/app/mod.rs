@@ -10,6 +10,8 @@ mod saved;
 mod schedule;
 
 use crate::engine::{self, Model};
+use crate::clipboard::Clipboard;
+use crate::handoff::Draft;
 use crate::harness::Turn;
 use crate::markdown::Theme;
 use crate::turn::{Config, StageState, TurnEvent};
@@ -43,6 +45,8 @@ pub enum Action {
     Quit,
     OpenLast,
     Compact,
+    /// `/handoff` in a long chat: Qwen has to write a summary first.
+    Handoff(Box<Draft>),
     Switch(Box<Model>),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
@@ -83,6 +87,7 @@ pub struct App {
     listed: Vec<String>,
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
+    pub clipboard: Clipboard,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -116,6 +121,7 @@ impl App {
             undo: Vec::new(),
             listed: Vec::new(),
             switching: None,
+            clipboard: Clipboard::default(),
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -268,6 +274,7 @@ impl App {
                     self.blocks.pop();
                 }
             }
+            TurnEvent::Note(t) => self.meta(t),
             TurnEvent::Idle => {
                 self.end_running_stages(StageState::Done);
                 self.busy = false;
@@ -282,7 +289,7 @@ impl App {
         }
     }
 
-    /// `/compact` and `/model NAME`: busy without a question.
+    /// `/compact`, `/handoff` and `/model NAME`: busy without a question.
     pub fn start_job(&mut self) {
         self.turn_start = self.blocks.len();
         self.busy = true;

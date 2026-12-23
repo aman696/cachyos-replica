@@ -5,7 +5,7 @@ use super::{App, Block};
 use crate::think::Think;
 use crate::turn::ToolScope;
 
-const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
+const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access, nothing saved to memory\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /copy     copy the last answer to the clipboard; /copy code only its last code block (laptop mode)\n  /handoff  this chat as one text for a cloud AI, copied and saved, without what looks like a password; /handoff QUESTION sets what to ask (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME (laptop mode)\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · PgUp/PgDn scroll · Up/Down history · Ctrl-D quit";
 
 impl App {
     pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
@@ -15,7 +15,7 @@ impl App {
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
-            "diff" | "undo" | "resume" | "dossier" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" | "undo" | "resume" | "dossier" | "copy" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
             "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
                 None => self.meta(NO_CHANGES),
                 Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
@@ -23,12 +23,13 @@ impl App {
             },
             "undo" => self.undo(arg),
             // An old chat can hold private text that a session with fewer tools was not meant to have.
-            "resume" if self.cfg.tools != ToolScope::Full => self.push(Block::Error("/resume does not work with --tools web, readonly or none.".into())),
+            "resume" | "copy" if self.cfg.tools != ToolScope::Full => self.push(Block::Error(format!("/{} does not work with --tools web, readonly or none.", cmd))),
             "resume" => {
                 self.drop_listed_runs();
                 self.resume(arg);
             }
             "dossier" => self.dossier(arg),
+            "copy" => self.copy(arg),
             "clear" => {
                 self.new_chat();
                 self.blocks.clear();

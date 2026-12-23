@@ -1,6 +1,9 @@
-//! Slash commands for what is kept: `/undo`, `/resume`, `/memory` and `/dossier`.
+//! Slash commands for what is kept: `/undo`, `/resume`, `/memory` and `/dossier`, and for what goes elsewhere: `/copy` and
+//! `/handoff`.
 
-use super::{App, Block};
+use super::{Action, App, Block};
+use crate::handoff::{self, Draft};
+use crate::turn::ToolScope;
 
 pub(super) const NO_CHANGES: &str = "No file changes to show or undo in this chat.";
 
@@ -87,6 +90,50 @@ impl App {
         }
     }
 
+    /// Laptop mode only, checked by run_slash.
+    pub(super) fn copy(&mut self, arg: &str) {
+        let answer = self.history.last().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()).map(|t| crate::sanitize::clean(&t.assistant));
+        let (what, text) = match (arg, answer) {
+            ("" | "code", None) => return self.push(Block::Error("There is no answer to copy in this chat.".into())),
+            ("", Some(a)) => ("the last answer", a),
+            ("code", Some(a)) => match handoff::last_code(&a) {
+                Some(c) => ("the last code block", c),
+                None => return self.push(Block::Error("The last answer has no code block.".into())),
+            },
+            _ => return self.push(Block::Error("Usage: /copy, /copy code".into())),
+        };
+        match self.clipboard.copy(&text) {
+            Ok(()) => self.meta(format!("Copied {} ({} characters).", what, text.chars().count())),
+            Err(e) => self.push(Block::Error(format!("Not copied: {}.", e))),
+        }
+    }
+
+    /// A short chat is handed over at once; for a long one Qwen writes a summary first.
+    pub(super) fn handoff(&mut self, question: &str) -> Action {
+        // Text from the VM must not get to a cloud AI, and limited tools are for text that nobody has looked at.
+        if !self.cfg.chat {
+            self.push(Block::Error("/handoff works in laptop mode only (/mode chat).".into()));
+            return Action::None;
+        }
+        if self.cfg.tools != ToolScope::Full {
+            self.push(Block::Error("/handoff does not work with --tools web, readonly or none.".into()));
+            return Action::None;
+        }
+        let diff = self.undo.last().map(|s| s.diff(&cwd())).unwrap_or_default();
+        let Some(draft) = Draft::new(question, diff, &self.history) else {
+            self.push(Block::Error("There is nothing to hand over in this chat yet.".into()));
+            return Action::None;
+        };
+        if handoff::needs_summary(&self.history) {
+            return Action::Handoff(Box::new(draft));
+        }
+        match handoff::finish(&handoff::turns(&self.history), &draft, self.cfg.mem(), &self.clipboard) {
+            Ok(s) => self.meta(s),
+            Err(e) => self.push(Block::Error(e)),
+        }
+        Action::None
+    }
+
     /// Laptop mode only (run_slash checks it, and so does `mem()`). Its chat never holds VM research: `/mode chat` starts a new one.
     pub(super) fn dossier(&mut self, arg: &str) {
         let Some(m) = self.cfg.mem() else { return self.push(Block::Error("There is no memory folder for dossiers.".into())) };
@@ -133,8 +180,8 @@ fn answer_sources(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::super::testutil::{app, enter, is_error, last};
-    use super::super::Action;
     use super::*;
+    use crate::clipboard::testutil::FakeClip;
     use crate::harness::Turn;
     use crate::turn::{Config, TurnEvent};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -238,6 +285,74 @@ mod tests {
         enter(&mut a, "/mode auto");
         enter(&mut a, "/resume 1");
         assert!(is_error(&a), "laptop mode only");
+    }
+
+    #[test]
+    fn copy_takes_the_last_answer_or_its_code() {
+        let f = FakeClip::working("copy");
+        let mut a = app(false, true, "copy");
+        a.clipboard = f.clipboard();
+        a.history.push(Turn { user: "q".into(), assistant: "Run\n```sh\nls -l\n```\nnow".into() });
+        enter(&mut a, "/copy");
+        assert!(f.got() == "Run\n```sh\nls -l\n```\nnow" && last(&a).contains("the last answer (23 characters)"), "{}", last(&a));
+        enter(&mut a, "/COPY code");
+        assert!(f.got() == "ls -l" && !is_error(&a), "{}", last(&a));
+        a.history.push(Turn { user: "q".into(), assistant: "plain".into() });
+        for (c, why) in [("/copy code", "no code block"), ("/copy all", "Usage")] {
+            enter(&mut a, c);
+            assert!(is_error(&a) && last(&a).contains(why), "{}", last(&a));
+        }
+        assert_eq!(f.got(), "ls -l");
+        a.clipboard = Default::default();
+        enter(&mut a, "/copy");
+        assert!(is_error(&a) && last(&a).contains("no clipboard program"), "{}", last(&a));
+        a.history.clear();
+        enter(&mut a, "/copy");
+        assert!(is_error(&a) && last(&a).contains("no answer"));
+    }
+
+    #[test]
+    fn a_short_handoff_is_made_at_once_and_a_long_one_by_qwen() {
+        let f = FakeClip::working("handoffcmd");
+        let mut a = app(false, true, "handoffcmd");
+        a.clipboard = f.clipboard();
+        change(&mut a, &f.0.join("x.txt"), "new\n");
+        assert_eq!(enter(&mut a, "/handoff Why  is it slow?"), Action::None);
+        assert!(!is_error(&a) && last(&a).contains("0 lines removed"), "{}", last(&a));
+        assert!(f.got().contains("+new") && f.got().ends_with("Why  is it slow?"), "{}", f.got());
+        assert_eq!(a.history.len(), 3, "Qwen does not see it");
+        a.history.push(Turn { user: "the last one".into(), assistant: "a".repeat(13_000) });
+        let Action::Handoff(d) = enter(&mut a, "/handoff") else { panic!("{}", last(&a)) };
+        assert!(d.question == "the last one" && d.diff.contains("+new"));
+        a.history.clear();
+        assert_eq!(enter(&mut a, "/handoff x"), Action::None);
+        assert!(is_error(&a));
+    }
+
+    #[test]
+    fn nothing_of_the_vm_or_a_limited_session_is_copied() {
+        let f = FakeClip::working("refused");
+        for long in [false, true] {
+            for mode in ["auto", "direct", "web", "dark", "tools"] {
+                let mut a = app(false, false, "refused");
+                if mode == "tools" {
+                    (a.cfg.chat, a.cfg.tools) = (true, if long { ToolScope::Web } else { ToolScope::None });
+                } else {
+                    enter(&mut a, &format!("/mode {}", mode));
+                    assert!(!is_error(&a) && a.mode_label() == mode);
+                }
+                a.clipboard = f.clipboard();
+                a.history = vec![Turn { user: "q".into(), assistant: "```\nVM\n```".repeat(if long { 2000 } else { 1 }) }];
+                for tools in [a.cfg.tools, if mode == "tools" { ToolScope::Readonly } else { ToolScope::Full }] {
+                    a.cfg.tools = tools;
+                    for c in ["/copy", "/copy code", "/Copy", "/handoff", "/HANDOFF why?"] {
+                        assert_eq!(enter(&mut a, c), Action::None);
+                        assert!(is_error(&a), "{} {}: {}", mode, c, last(&a));
+                    }
+                }
+                assert!(f.got().is_empty() && !a.cfg.memory.as_ref().unwrap().folder().join("handoffs").exists());
+            }
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ mod restricted;
 #[cfg(test)]
 mod testutil;
 
-pub use context::compact_now;
+pub use context::{compact_now, handoff_now};
 pub use gui::stop_mcp;
 #[cfg(test)]
 pub use research::answer_inline;
@@ -137,7 +137,9 @@ pub enum TurnEvent {
     Compacted { turns: usize, summary: String },
     /// The text just written is wrong and comes again.
     Retract,
-    /// Work without an answer (`/compact`) is over.
+    /// A remark of kestrel for the user, not for Qwen.
+    Note(String),
+    /// Work without an answer (`/compact`, `/handoff`) is over.
     Idle,
     /// What the laptop tools changed in this turn, for `/diff` and `/undo`.
     Files(crate::undo::Snapshot),

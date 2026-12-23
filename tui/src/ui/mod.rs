@@ -6,6 +6,7 @@ mod catchup;
 pub mod view;
 
 use crate::engine::{self, Model, SwitchFailed};
+use crate::handoff::Draft;
 use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Config, TurnEvent};
 use app::{Action, App};
@@ -26,6 +27,7 @@ const FRAME: Duration = Duration::from_millis(33);
 enum Job {
     Turn(String),
     Compact,
+    Handoff(Box<Draft>),
     Switch(Model),
 }
 
@@ -67,7 +69,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     fn begin(&mut self, app: &mut App, job: Job) {
         match &job {
             Job::Turn(p) => app.start_turn(p),
-            Job::Compact => app.start_job(),
+            Job::Compact | Job::Handoff(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
         }
         self.catchup.pause();
@@ -82,6 +84,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         match self.waiting.take() {
             Some(Job::Turn(p)) => self.start_turn(app, p),
             Some(Job::Compact) => self.start_compact(app),
+            Some(Job::Handoff(d)) => self.start_handoff(app, d),
             Some(Job::Switch(m)) => self.start_switch(app, m),
             None => {}
         }
@@ -124,6 +127,11 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         thread::spawn(move || turn::compact_now(&cfg, &hist, &c, &tx));
     }
 
+    fn start_handoff(&mut self, app: &App, draft: Box<Draft>) {
+        let (cfg, hist, clip, tx, c) = (app.cfg.clone(), app.history.clone(), app.clipboard.clone(), self.tx.clone(), self.new_cancel());
+        thread::spawn(move || turn::handoff_now(&cfg, &hist, &draft, &clip, &c, &tx));
+    }
+
     fn start_switch(&mut self, app: &App, want: Model) {
         let (engine, low_ram, tx, c) = (self.engine, app.cfg.low_ram, self.tx.clone(), self.new_cancel());
         self.switch = Some(self.sc.spawn(move || {
@@ -162,7 +170,7 @@ fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
     match action {
         // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
         Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::Compact | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
+        Action::Submit(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
         Action::Cancel => {
             if !w.drop_waiting(app) {
@@ -189,6 +197,7 @@ fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
             });
         }
         Action::Compact => w.begin(app, Job::Compact),
+        Action::Handoff(d) => w.begin(app, Job::Handoff(d)),
         Action::Switch(m) => w.begin(app, Job::Switch(*m)),
         Action::RunTask(name) => w.catchup.run_task(app, name),
         Action::Confirm(_) | Action::None => {}
@@ -407,6 +416,29 @@ mod tests {
             assert_eq!(*engine.log.lock().unwrap(), ["miro", "qwen"], "{}", how);
             assert!(engine.now.is_none());
         }
+    }
+
+    #[test]
+    fn a_long_handoff_runs_beside_the_screen() {
+        let f = crate::clipboard::testutil::FakeClip::working("screen");
+        let text = "Goal: build the rover. The motor pin is 17, and it does not turn.";
+        let port = engine::testutil::mock_server(vec![vec![(engine::testutil::sse_delta(None, Some(text)), 0), ("data: [DONE]\n\n".into(), 0)]]);
+        let mut app = App::for_tests(Config { chat: true, port, model: "m".into(), memory: Some(crate::memory::Memory::open(f.0.join("data"))), ..Default::default() });
+        app.clipboard = f.clipboard();
+        app.history = vec![Turn { user: "q".into(), assistant: "a".repeat(13_000) }];
+        let engine = Mutex::new(Fake::new("qwen"));
+        thread::scope(|sc| {
+            let mut w = Work::new(sc, &engine, CatchUp::new(None));
+            app.input = "/handoff why?".into();
+            let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            act(&mut app, action, &mut w);
+            assert!(app.busy);
+            while app.busy {
+                app.apply(w.rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            }
+        });
+        assert!(matches!(app.blocks.last(), Some(Block::Meta(m)) if m.contains("Copied to the clipboard")), "{:?}", app.blocks);
+        assert!(f.got().contains(text) && f.got().ends_with("why?") && app.history.len() == 1);
     }
 
     #[test]
