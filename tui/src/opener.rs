@@ -9,13 +9,48 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// One for the whole session, so servers and `/open` outlive a turn. Set up at start: it remembers when kestrel started.
 pub static OPENER: LazyLock<Mutex<Opener>> = LazyLock::new(|| Mutex::new(Opener::new()));
 /// Set on exit, so a server still starting up is given up at once.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// The window of `kestrel gui`, which shows results instead of the desktop. Called while an `Opener` is locked, so it must
+/// not use OPENER.
+pub trait Panel: Send + Sync {
+    /// A file, or the index.html of a folder. `label` is the line in the chat. Returns what the model should also know;
+    /// None: it cannot show this one.
+    fn show_file(&self, file: &Path, folder: bool, label: &str) -> Option<&'static str>;
+    fn show_server(&self, url: &str, label: &str);
+    /// `write` or `edit` changed this file. `new`: it was not there before.
+    fn wrote(&self, file: &Path, new: bool, label: &str);
+    /// kestrel ends.
+    fn close(&self);
+}
+
+static PANEL: Mutex<Option<Arc<dyn Panel>>> = Mutex::new(None);
+
+pub fn set_panel(p: Arc<dyn Panel>) {
+    *PANEL.lock().unwrap_or_else(PoisonError::into_inner) = Some(p.clone());
+    OPENER.lock().unwrap_or_else(PoisonError::into_inner).panel = Some(p);
+}
+
+/// None without `kestrel gui`.
+pub fn panel() -> Option<Arc<dyn Panel>> {
+    PANEL.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// When kestrel started.
+pub fn started() -> SystemTime {
+    OPENER.lock().unwrap_or_else(PoisonError::into_inner).started
+}
+
+/// ctime: last written on this disk, also for copied files. File clocks run a little behind.
+pub fn made_since(m: &std::fs::Metadata, started: SystemTime) -> bool {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(m.ctime().max(0) as u64) + Duration::from_secs(2) >= started
+}
 
 const POLL: Duration = Duration::from_millis(50);
 const OUT_TAIL: u64 = 3000;
@@ -69,11 +104,12 @@ pub struct Opener {
     wait: Duration,
     running: Vec<Running>,
     last: Option<Target>,
+    panel: Option<Arc<dyn Panel>>,
 }
 
 impl Opener {
     fn new() -> Self {
-        Opener { started: SystemTime::now(), launcher: vec!["xdg-open".into()], wait: Duration::from_secs(20), running: Vec::new(), last: None }
+        Opener { started: SystemTime::now(), launcher: vec!["xdg-open".into()], wait: Duration::from_secs(20), running: Vec::new(), last: None, panel: None }
     }
 
     /// Open it and remember it for `/open`. Returns a line for the model.
@@ -103,31 +139,38 @@ impl Opener {
             return Err(format!("{} has no index.html; give the file to open", full.display()));
         }
         let meta = std::fs::metadata(if is_dir { &index } else { &full }).map_err(|e| format!("{}: {}", full.display(), e))?;
-        // ctime: last written on this disk, also for copied files. File clocks run a little behind.
-        let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(meta.ctime().max(0) as u64);
-        if changed + Duration::from_secs(2) < self.started {
+        if !made_since(&meta, self.started) {
             return Err(format!("{} was not made in this session", full.display()));
+        }
+        let line = label(&Target::Path(p.to_path_buf()));
+        if let Some(more) = self.panel.as_ref().and_then(|w| w.show_file(if is_dir { &index } else { &full }, is_dir, &line)) {
+            return Ok(format!("{} is shown in the kestrel window.{}", full.display(), more));
         }
         if !is_dir {
             self.show(&full.to_string_lossy())?;
             return Ok(format!("Opened {} on the user's screen.", full.display()));
         }
-        serve_allowed(&full)?;
+        let url = self.serve_folder(&full, cancel)?;
+        self.show(&url)?;
+        Ok(format!("Opened {} in the user's browser, served from {}. The server stops when kestrel exits.", url, full.display()))
+    }
+
+    /// The address of a server for this folder, the running one if there is one.
+    fn serve_folder(&mut self, full: &Path, cancel: &AtomicBool) -> Result<String, String> {
+        serve_allowed(full)?;
         let key = full.to_string_lossy().into_owned();
         let alive = self.running.iter_mut().find_map(|r| (r.key == key && matches!(r.child.try_wait(), Ok(None))).then(|| r.url.clone()));
-        let url = match alive.flatten() {
-            Some(url) => url,
+        match alive.flatten() {
+            Some(url) => Ok(url),
             None => {
                 let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| format!("no free port: {}", e))?.port();
                 let url = format!("http://127.0.0.1:{}/", port);
                 let mut server = Command::new("python3");
                 server.args(["-I", "-m", "http.server", "--bind", "127.0.0.1", "--directory", &key, &port.to_string()]);
                 self.start(server, key, Some(&url), cancel)?;
-                url
+                Ok(url)
             }
-        };
-        self.show(&url)?;
-        Ok(format!("Opened {} in the user's browser, served from {}. The server stops when kestrel exits.", url, full.display()))
+        }
     }
 
     fn run(&mut self, command: &str, url: Option<&str>, cwd: &Path, cancel: &AtomicBool) -> Result<String, String> {
@@ -139,6 +182,10 @@ impl Opener {
         self.start(bash, url.unwrap_or(command).to_string(), url, cancel)?;
         match url {
             Some(u) => {
+                if let Some(w) = &self.panel {
+                    w.show_server(u, &label(&Target::Command { command: command.into(), url: Some(u.into()), cwd: cwd.into() }));
+                    return Ok(format!("The server is running and {} is shown in the kestrel window. It stops when kestrel exits.", u));
+                }
                 self.show(u)?;
                 Ok(format!("The server is running and {} is open in the user's browser. It stops when kestrel exits.", u))
             }
@@ -219,9 +266,20 @@ pub fn open_last() -> String {
     }
 }
 
+/// With the user's own app, also when there is a panel. A folder gets its server first.
+pub fn desktop(what: &str, folder: bool) -> Result<(), String> {
+    // not lock(): it can be taken for as long as a server needs to start
+    let mut o = OPENER.try_lock().map_err(|_| "something else is being opened; try again in a moment")?;
+    let url = if folder { Some(o.serve_folder(Path::new(what), &CLOSING)?) } else { None };
+    o.show(url.as_deref().unwrap_or(what))
+}
+
 /// Stop everything started here; for kestrel's exit.
 pub fn close() {
     CLOSING.store(true, Ordering::SeqCst);
+    if let Some(p) = panel() {
+        p.close();
+    }
     OPENER.lock().unwrap().stop();
 }
 
@@ -332,6 +390,54 @@ mod tests {
         assert_eq!(opened(&d), [url.clone(), url], "the same server is used again");
         o.stop();
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "server must be gone");
+    }
+
+    /// Writes down what it is asked to show; cannot show .zip.
+    struct FakePanel(Mutex<Vec<String>>);
+    impl Panel for FakePanel {
+        fn show_file(&self, file: &Path, folder: bool, label: &str) -> Option<&'static str> {
+            let name = file.file_name()?.to_str()?;
+            self.0.lock().unwrap().push(format!("{} {} {}", name, folder, label));
+            (!name.ends_with(".zip")).then_some(" More.")
+        }
+        fn show_server(&self, url: &str, label: &str) {
+            self.0.lock().unwrap().push(format!("{} {}", url, label));
+        }
+        fn wrote(&self, _: &Path, _: bool, _: &str) {}
+        fn close(&self) {}
+    }
+
+    #[test]
+    fn the_panel_gets_results_instead_of_the_desktop() {
+        let (d, mut o) = setup("panel");
+        let w = Arc::new(FakePanel(Mutex::new(Vec::new())));
+        o.panel = Some(w.clone());
+        let said = |w: &FakePanel| std::mem::take(&mut *w.0.lock().unwrap());
+        std::fs::write(d.join("index.html"), "x").unwrap();
+        let msg = go(&mut o, Target::Path(d.join("index.html"))).unwrap();
+        assert!(msg.ends_with("index.html is shown in the kestrel window. More."), "{}", msg);
+        go(&mut o, Target::Path(d.clone())).unwrap();
+        assert_eq!(said(&w), [format!("index.html false ▶ open {}/index.html", d.display()), format!("index.html true ▶ open {}", d.display())]);
+        assert!(o.running.is_empty() && opened(&d).is_empty(), "no server for a folder, no app");
+        assert_eq!(o.last, Some(Target::Path(d.clone())));
+
+        let url = format!("http://127.0.0.1:{}/", free_port());
+        let port = local_port(&url).unwrap();
+        let msg = go(&mut o, cmd(&d, format!("python3 -m http.server --bind 127.0.0.1 {}", port), Some(url.clone()))).unwrap();
+        assert!(msg.contains("kestrel window") && TcpStream::connect(("127.0.0.1", port)).is_ok(), "{}", msg);
+        assert_eq!(said(&w), [format!("{} ▶ open {}", url, url)]);
+        assert!(opened(&d).is_empty());
+        o.stop();
+
+        // what it cannot show goes to the desktop as before
+        std::fs::write(d.join("a.zip"), "x").unwrap();
+        assert!(go(&mut o, Target::Path(d.join("a.zip"))).unwrap().starts_with("Opened "));
+        assert_eq!(opened(&d).len(), 1);
+        // the check for the session stays
+        said(&w);
+        o.started = SystemTime::now() + Duration::from_secs(60);
+        assert!(go(&mut o, Target::Path(d.join("index.html"))).unwrap_err().contains("not made in this session"));
+        assert!(said(&w).is_empty());
     }
 
     #[test]
