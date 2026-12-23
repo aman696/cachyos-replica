@@ -153,6 +153,9 @@ impl Mcp {
             Err(e) => return Err(e.into()),
         };
         self.did(at, target.is_none());
+        if let Some(t) = args.word("value").or(args.word("text")) {
+            self.desk.typed = Some((id, t));
+        }
         if reply.get("verified").and_then(Val::as_bool) == Some(false) {
             // it is in the field or not: nothing may be sent off that nobody has seen
             let said = clip(reply.get_str("message").unwrap_or(""), 300);

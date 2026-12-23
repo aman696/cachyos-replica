@@ -1,7 +1,7 @@
 //! For the tests of all parts of a turn: replies of a fake engine, whole turns, and a fake computer-use server.
 
 use super::{execute_turn, Config, TurnEvent};
-use crate::engine::testutil::sse_delta;
+use crate::engine::testutil::{mock_server_log, sse_delta};
 use crate::harness::Turn;
 use crate::{engine, json};
 use std::fs;
@@ -150,3 +150,11 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 log("end " + sys.argv[1])
 "##;
+
+/// Runs in `isolated`: the calls of one turn in a new chat; returns the questions, all requests and the clicks so far.
+pub(super) fn desktop_turn(d: &std::path::Path, replies: Vec<Vec<(String, u64)>>, answer: bool) -> (Vec<String>, String, usize) {
+    let (port, reqs) = mock_server_log(replies.into_iter().chain([done("a", 0)]).collect());
+    let (_, asked) = talk(&gui_cfg(port), "one", &[], Some(answer));
+    let reqs = reqs.lock().unwrap().last().cloned().unwrap_or_default();
+    (asked, reqs, fs::read_to_string(d.join("log")).unwrap().matches("click\n").count())
+}

@@ -32,8 +32,11 @@ impl Clipboard {
     pub fn copy(&self, text: &str) -> Result<(), String> {
         let end = Instant::now() + LIMIT;
         let mut why = NO_TOOL.to_string();
-        for (prog, args) in self.tools() {
-            match pipe(&prog, args, text, end) {
+        let tools = self.tools();
+        for (i, (prog, args)) in tools.iter().enumerate() {
+            // An equal share of what is left: one that hangs must not use up the time of the next.
+            let share = end.saturating_duration_since(Instant::now()) / (tools.len() - i) as u32;
+            match pipe(prog, args, text, share) {
                 Ok(()) => return Ok(()),
                 Err(e) => why = e,
             }
@@ -42,7 +45,8 @@ impl Clipboard {
     }
 }
 
-fn pipe(prog: &Path, args: &[&str], text: &str, end: Instant) -> Result<(), String> {
+fn pipe(prog: &Path, args: &[&str], text: &str, limit: Duration) -> Result<(), String> {
+    let end = Instant::now() + limit;
     let name = prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
     // These programs leave a process behind that holds the clipboard. It keeps the outputs open, so they are not read,
     // and it gets its own group, so that it outlives kestrel.
@@ -71,7 +75,7 @@ fn pipe(prog: &Path, args: &[&str], text: &str, end: Instant) -> Result<(), Stri
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
             res => {
                 drop(Group(child)); // kills it
-                return Err(res.err().map_or(format!("{} did not finish within {} s", name, LIMIT.as_secs()), |e| e.to_string()));
+                return Err(res.err().map_or(format!("{} did not finish within {:.1} s", name, limit.as_secs_f32()), |e| e.to_string()));
             }
         }
     }
@@ -173,12 +177,25 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_hangs_leaves_time_for_the_next() {
+        // the second one is not instant either
+        let f = FakeClip::new("hang-next").add("wl-copy", "exec sleep 30").add("xclip", "sleep 0.3; cat > $D/got");
+        let t0 = Instant::now();
+        f.clipboard().copy("x").unwrap();
+        assert!(f.got() == "x" && t0.elapsed() < LIMIT, "{:?}", t0.elapsed());
+        let f = FakeClip::new("hang-all").add("wl-copy", "exec sleep 30").add("xclip", "exec sleep 30").add("xsel", "exec sleep 30");
+        let t0 = Instant::now();
+        assert!(f.clipboard().copy("x").unwrap_err().starts_with("xsel did not finish"));
+        assert!(t0.elapsed() < LIMIT + Duration::from_secs(2), "{:?}", t0.elapsed());
+    }
+
+    #[test]
     fn a_program_that_hangs_is_stopped() {
         let f = FakeClip::new("hang").add("wl-copy", "echo $$ > $D/pid; exec sleep 30");
         let t0 = Instant::now();
         // more than a pipe holds, so writing hangs too
         let e = f.clipboard().copy(&"x".repeat(1 << 20)).unwrap_err();
-        assert!(e.contains("within 3 s") && t0.elapsed() < Duration::from_secs(6), "{} {:?}", e, t0.elapsed());
+        assert!(e.contains("within 3.0 s") && t0.elapsed() < Duration::from_secs(6), "{} {:?}", e, t0.elapsed());
         assert!(!Path::new("/proc").join(f.file("pid").trim()).exists() || f.file("pid").is_empty());
     }
 }

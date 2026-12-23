@@ -139,7 +139,7 @@ mod tests {
     use super::super::testutil::*;
     use super::super::execute_turn;
     use super::*;
-    use crate::engine::testutil::{mock_server, mock_server_log, sse_delta};
+    use crate::engine::testutil::{mock_server, sse_delta};
     use std::fs;
     use std::sync::mpsc;
 
@@ -294,14 +294,6 @@ mod tests {
         talk(&cfg, "one", &[], Some(false));
         let (_, asked) = talk(&cfg, "thanks, go on", &past(&["one"]), Some(false));
         assert!(asked.len() == 1 && !cfg.memory.unwrap().folder().join("schedules.toml").exists(), "{:?}", asked);
-    }
-
-    /// Runs in `isolated`: the calls of one turn in a new chat; returns the questions, all requests and the clicks so far.
-    fn desktop_turn(d: &std::path::Path, replies: Vec<Vec<(String, u64)>>, answer: bool) -> (Vec<String>, String, usize) {
-        let (port, reqs) = mock_server_log(replies.into_iter().chain([done("a", 0)]).collect());
-        let (_, asked) = talk(&gui_cfg(port), "one", &[], Some(answer));
-        let reqs = reqs.lock().unwrap().last().cloned().unwrap_or_default();
-        (asked, reqs, fs::read_to_string(d.join("log")).unwrap().matches("click\n").count())
     }
 
     const PLAN: &str = r#"{"steps":["Press Go"],"apps":["files","zen","discord","thunderbird"]}"#;

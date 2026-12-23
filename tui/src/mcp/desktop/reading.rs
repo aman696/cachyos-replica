@@ -1,6 +1,6 @@
 //! Reading a window: what is in it now, what changed after an action, and waiting for a text.
 
-use super::super::screen::{changes, items, matching, Item};
+use super::super::screen::{changes, is_echo, items, matching, Item};
 use super::super::tools::{clip, obj, result_text, text};
 use super::super::{Mcp, SHOT_ON};
 use super::{failed, raw_text, Fault, RAW_CAP};
@@ -197,7 +197,13 @@ impl Mcp {
             self.desk.raw.clear(); // only the last reading gets into the result
             let trouble = match self.read_window(server, id, cancel) {
                 Ok(now) => {
-                    let mut hits = matching(&now.items, want);
+                    // a search word stands in its field at once, long before the page with the results is there
+                    let typed = self.desk.typed.as_ref().filter(|t| t.0 == id).map_or("", |t| t.1.as_str());
+                    let mut hits = matching(now.items.iter().filter(|i| !is_echo(i, typed)), want);
+                    if hits.is_empty() && Instant::now() + WAIT_STEP >= end {
+                        hits = matching(&now.items, want);
+                        hits.extend((!hits.is_empty()).then(|| "(only in the field you typed into)".to_string()));
+                    }
                     self.desk.last = Some(now);
                     if !hits.is_empty() {
                         let more = hits.len().saturating_sub(WAIT_LINES);
