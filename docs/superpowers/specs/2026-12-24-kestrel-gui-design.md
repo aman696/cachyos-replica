@@ -185,3 +185,12 @@ GET /api/tor  binary stream, one reader (a new one ends the old one): messages o
 state message: "tor": null | {"state":"starting|ready|error","text":"…","url":"…","pictures":false,"scripts":false}, "tor_ready": true if `cachy-tor check` passed
 ```
 Backpressure: ask the guest for the next update only when the last one has been written to the page. Hidden panel: no updates. Leaving the VM modes, `/clear`, quit and a closed kestrel stop the VM.
+
+### How the page uses it
+
+- Load `/screen.js` before `app.js`. The page needs one `<canvas tabindex="0">` in a box with a size of its own (`#stage`); the canvas is scaled to fit the box, one pixel for one where it can.
+- `end = startScreen(canvas, key, onState)` while `tor.state` is `ready` and the canvas is seen; `end()` when it is not (another tab, hidden panel, any other state). `end()` stops the updates and lets go of all keys; the VM stays, and a new `startScreen` gets the full picture. It may also be called while the VM starts: the stream then waits. Behind it is `TorScreen` with `start`, `stop`, `pause`, `resume`.
+- `onState` gets `{screen:'connecting'|'on'|'off', why}`, `{size:[w,h]}` and `{focus, keys}`. `why`: `closed` (no VM), `key`, `lost` (8 tries failed), `elsewhere` (another tab has it, kestrel gives out one stream only). A click on the canvas tries again. `keys` is true when Esc twice left the canvas: the page then moves the focus to its bar.
+- The canvas takes every key but those the user's browser needs (Ctrl+Shift+…, Ctrl+T/N/W/Q/Tab/digits, F11, F12, the Super key). It never uses the clipboard.
+- Host names in other alphabets are refused; `new URL(address).href` gives the `xn--` form. `width` and `height` are brought into 640x480 to 2560x1600. `tor_open` while a VM runs opens the address in that VM. `tor_set` answers 409 when there is none, `tor_input` 409 without a stream and 429 when a part was too much.
+- `state: "error"` keeps `url` and the switches, so "Try again" is the same `tor_open` once more. `tor_close` takes the error away.

@@ -488,3 +488,63 @@ fn a_chat_over_tcp() {
     });
     assert!(TcpStream::connect(("127.0.0.1", app)).is_err(), "the servers have ended");
 }
+
+#[test]
+fn the_tor_window_belongs_to_the_vm_modes() {
+    let dir = super::tor::tests::folder("loop", "good");
+    let done = |what: &str| super::tor::tests::until(what, || std::fs::read_to_string(dir.join("log")).ok().filter(|l| l.lines().filter(|l| *l == what).count() > 0));
+    let open = r#"{"do":"tor_open","url":"http://a.onion/secret","pictures":true}"#;
+    let state = |p: &Page| p.state.get("tor").and_then(|t| t.get_str("state")).unwrap_or("none").to_string();
+    let vm = Config { repo_root: dir.clone(), chat: false, ..laptop("tor") };
+    let (desk, _, rest) = session(vm, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        assert_eq!((c.act(r#"{"do":"tor_open","url":"javascript:alert(1)"}"#).0, c.act(r#"{"do":"tor_open"}"#).0, c.act(r#"{"do":"tor_set"}"#).0), (400, 400, 409));
+        assert_eq!((c.act(r#"{"do":"tor_input","events":[]}"#).0, c.call(req("GET", "/api/tor", &[], b"")).0, c.call(req("POST", "/api/tor", &[], b"{}")).0), (409, 409, 405));
+        for end in [r#"{"do":"tor_close"}"#, r#"{"do":"new"}"#, r#"{"do":"send","text":"/mode chat"}"#] {
+            assert_eq!(ok(c.act(open)), OK);
+            c.until("the window", |p| state(p) == "ready");
+            assert!(c.page.blocks.iter().all(|b| !b.to_json().contains("secret")), "not in the chat");
+            assert_eq!(ok(c.act(end)), OK, "{}", end);
+            c.until("no window", |p| state(p) == "none");
+            done("end");
+            std::fs::remove_file(dir.join("log")).unwrap();
+        }
+        let no = c.act(open);
+        assert!(no.0 == 403 && error(&no).contains("VM modes"), "{:?}", no);
+        c.send("/mode auto");
+        c.act(open);
+        c.until("the window", |p| state(p) == "ready");
+    });
+    assert!(desk.app.history.is_empty() && !desk.app.input_hist.iter().any(|l| l.contains("secret")));
+    assert!(rest.iter().any(|m| m.contains(r#""tor":null"#)), "closed as soon as kestrel ends: {:?}", rest);
+    desk.tor.end();
+    done("end");
+    assert!(!desk.tor.news());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The real page and server with a painted screen, to look at in a browser: prints the address, ends when `stop` is in the
+/// folder. With FILM=1 the whole screen changes all the time. cargo test --offline look_at_the_page -- --ignored --nocapture
+#[test]
+#[ignore]
+fn look_at_the_page() {
+    let dir = super::tor::tests::folder("look", "good");
+    let screen = std::os::unix::net::UnixListener::bind(dir.join("s.sock")).unwrap();
+    match std::env::var_os("FILM") {
+        Some(_) => drop(super::tor::tests::film(screen, 1280, 800)),
+        None => super::tor::tests::picture(screen, 1000, 700),
+    }
+    let gui = Gui::start(Config { repo_root: dir.clone(), chat: false, ..laptop("look") }).unwrap();
+    lock(&gui.desk).artifacts.pages(vec![("http://a.onion/page".into(), "A page\n\nSome text.".into(), vec![])]);
+    println!("http://127.0.0.1:{}/#k={}\n{}", gui.server.app, gui.server.key, dir.display());
+    let (stop, end) = (Arc::new(AtomicBool::new(false)), dir.join("stop"));
+    let s = stop.clone();
+    thread::spawn(move || {
+        while !end.exists() {
+            thread::sleep(Duration::from_millis(200));
+        }
+        s.store(true, Ordering::SeqCst);
+    });
+    gui.serve_until_quit(&Mutex::new(Fake::new("qwen")), &stop);
+    println!("{}", std::fs::read_to_string(dir.join("log")).unwrap_or_default());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -502,9 +502,12 @@ function showTor() { if (wantTor && S.tor) { wantTor = false; art = 'tor'; showP
 async function openInTor(url) {
   if (!await question('Open in Tor?', `${url}\n\nThis opens the real page in a Tor Browser in its own throwaway VM. It starts without pictures and scripts. If you turn pictures on, nothing filters them. Qwen does not see this window, and nothing of it is saved.`, 'Open in Tor')) return;
   showPanel(true);                  // for its size
-  const st = $('stage');
-  wantTor = !!await act({ do: 'tor_open', url, pictures: false, scripts: false, width: Math.max(640, st.clientWidth), height: Math.max(480, st.clientHeight) });
+  wantTor = !!await torOpen(url, false, false);
   showTor();
+}
+function torOpen(url, pictures, scripts) {
+  const st = $('stage');
+  return act({ do: 'tor_open', url, pictures, scripts, width: Math.max(640, st.clientWidth - 16), height: Math.max(480, st.clientHeight - 16) });
 }
 
 let allThinking = false;
@@ -1200,7 +1203,7 @@ function renderPanel() {
   const version = a ? Math.min(oldVersion.get(a.id) || a.versions, a.versions) : 0;
   const code = !!a && !BINARY.has(a.kind) && (codeView || PLAIN.has(a.kind));
   const inTor = art === 'tor' && tor;
-  const bar = JSON.stringify([art, a?.versions, version, code, pages.length, a?.path, torReady(), inTor && [tor.url, tor.pictures, tor.scripts]]);
+  const bar = JSON.stringify([art, a?.versions, version, code, pages.length, a?.path, torReady(), inTor && [tor.url, tor.pictures, tor.scripts, tor.state === 'error']]);
   if (bar !== barKey) {
     barKey = bar;
     const f = document.activeElement, had = $('art-bar').contains(f) && (f.getAttribute('aria-label') || f.textContent);
@@ -1208,7 +1211,7 @@ function renderPanel() {
     if (had) [...$('art-bar').querySelectorAll('button')].find(b => !b.disabled && (b.getAttribute('aria-label') || b.textContent) === had)?.focus();
   }
 
-  const hint = inPages && pages.length ? 'Text of the page as the VM read it. No pictures, scripts or links. Marked: used in the answer.'
+  const hint = inTor ? (tor.state === 'ready' ? torNote || 'Click the screen to type there. Press Esc twice to leave it.' : '') : inPages && pages.length ? 'Text of the page as the VM read it. No pictures, scripts or links. Marked: used in the answer.'
     : a?.net && !code ? 'This page loads things from the internet; the preview has none. Open in browser to see it whole.' : '';
   $('art-hint').hidden = !hint;
   $('art-hint').textContent = hint;
@@ -1219,21 +1222,35 @@ function renderPanel() {
 
 // The Tor window. screen.js draws it: `startScreen(canvas, key)` begins to read /api/tor and gives back what ends it.
 // The canvas exists only while it is seen, so a hidden panel asks for no pictures.
-let endScreen = null;
+let endScreen = null, torNote = '';
+const SCREEN_OFF = {
+  lost: 'The screen of the Tor VM is not connected. Click it to try again.',
+  elsewhere: 'Another tab shows the Tor window now. Click the screen to bring it back here.',
+  key: 'The key of this page is not valid any more. Open the address that kestrel printed in the terminal.',
+};
+function onScreen(s) {
+  if (s.keys) $('art-bar').querySelector('button')?.focus();     // Esc twice
+  const note = s.screen ? SCREEN_OFF[s.why] || '' : torNote;
+  if (note !== torNote) { torNote = note; renderPanel(); }
+}
 function leaveScreen() { endScreen?.(); endScreen = null; }
 function torBar(tor) {
-  const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', checked: !!tor[k], onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
+  const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', checked: !!tor[k], disabled: tor.state === 'error', onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
   return [h('span.where', { title: tor.url }, tor.url || ''), h('span.gap'), flip('Pictures', 'pictures'), flip('Scripts', 'scripts'),
     h('button.btn', { onclick: () => act({ do: 'tor_close' }) }, 'Close the Tor window')];
 }
 function torStage(tor) {
   const st = $('stage');
   st.className = 'tor';
+  torNote = '';
   if (tor.state === 'ready' && window.startScreen) {
-    const c = h('canvas', { id: 'tor-screen', tabIndex: 0, 'aria-label': 'Screen of the Tor Browser' });
+    const c = h('canvas', { id: 'tor-screen', tabIndex: 0, 'aria-label': 'Screen of the Tor Browser', 'aria-describedby': 'art-hint' });
     st.replaceChildren(c);
-    endScreen = window.startScreen(c, key) || null;
-  } else st.replaceChildren(h('p.empty' + (tor.state === 'error' ? '.bad' : ''), { role: 'status' }, tor.text || (tor.state === 'starting' ? 'Starting the Tor VM. This takes a while.' : tor.state === 'error' ? 'The Tor window does not work.' : 'The Tor window is ready.')));
+    endScreen = window.startScreen(c, key, onScreen) || null;
+  } else if (tor.state === 'error') {
+    st.replaceChildren(h('p.error', { role: 'alert' }, tor.text || 'The Tor window does not work.'),
+      h('button.btn', { onclick: () => torOpen(tor.url, tor.pictures, tor.scripts) }, 'Try again'));
+  } else st.replaceChildren(h('p.empty', { role: 'status' }, tor.text || (tor.state === 'starting' ? 'Starting the Tor VM. This takes a while.' : 'The Tor window is ready.')));
 }
 
 function barOf(a, version, code, pages) {
