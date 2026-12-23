@@ -164,6 +164,7 @@ fn main() {
     load_session_data(&mut cfg);
     LazyLock::force(&opener::OPENER); // the session starts now
     let exit_code = run(cfg, &qwen);
+    agent::clean_up();
     clean_up(qwen.into_inner().unwrap_or_else(PoisonError::into_inner));
     std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }

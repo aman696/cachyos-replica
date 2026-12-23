@@ -40,7 +40,8 @@ pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_to
     if let Some(t) = tools {
         b.insert("tools".to_string(), t.clone());
         b.insert("tool_choice".to_string(), Val::Str("auto".into()));
-        b.insert("parallel_tool_calls".to_string(), Val::Bool(false));
+        // they still run one after another. Strata does not read this, llama-server does
+        b.insert("parallel_tool_calls".to_string(), Val::Bool(true));
     }
     b.insert("stream".to_string(), Val::Bool(true));
     let mut so = BTreeMap::new();

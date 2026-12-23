@@ -10,10 +10,12 @@ mod network_rules;
 mod private;
 mod root;
 mod shell;
+mod spill;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
 pub use private::is_private_call;
+pub use spill::clean_up;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::opener::{self, Target};
@@ -93,6 +95,8 @@ pub struct Agent {
     pub step_diff: Option<String>,
     /// For scanned PDFs; None (runs without the user): never.
     pub ocr: Option<crate::vision::Tools>,
+    /// Folder for output that is too long to show; None: the middle of it is lost.
+    spill: Option<PathBuf>,
     /// `read` and `edit` work with tagged lines.
     hashline: bool,
 }
@@ -117,7 +121,12 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None, hashline: edits_by_hash() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash() }
+    }
+
+    /// Keep long output in files, for the user's own chat.
+    pub fn keep_long_output(&mut self) {
+        self.spill = spill::folder();
     }
 
     pub(crate) fn path(&self, p: &str) -> PathBuf {

@@ -65,13 +65,14 @@ impl Agent {
         }
         let more = lines.len() > files::GREP_MAX || text.contains(" bytes cut ...]");
         lines.truncate(files::GREP_MAX);
-        let mut out = lines.join("\n");
+        let bad_pattern = code == Ok(2) && lines.iter().all(|l| l.starts_with("rg: "));
+        let mut out = self.fit(lines.join("\n"), false);
         match code {
             Err(why) => Err(format!("{}\n[{}]", out, why)),
             Ok(127) => files::grep(&base, path, pattern, filter, ignore_case, cancel),
             // not by exit code 1: rg also ends with it when head has enough
             Ok(_) if out.is_empty() => Ok("No matches.".into()),
-            Ok(2) if out.contains("regex parse error") || lines.iter().all(|l| l.starts_with("rg: ")) => Err(out),
+            Ok(2) if out.contains("regex parse error") || bad_pattern => Err(out),
             Ok(_) => {
                 if more {
                     out.push_str("\n[more matches; narrow the search]");

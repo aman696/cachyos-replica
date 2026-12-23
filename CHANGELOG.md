@@ -7,6 +7,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel, laptop mode: output of `bash` and `grep` over 8,000 bytes is kept whole (up to 8 MiB) in a file in `~/.cache/kestrel/output` that Qwen can search; the chat gets its start and end. Before, up to 30,000 bytes went into the chat and the middle of anything longer was lost. Only you can read the files, and they are removed when kestrel ends.
+- kestrel allows several tool calls in one reply (`parallel_tool_calls`) for llama-server models too; Strata never limited them.
 - kestrel, laptop mode: hard, unsure and calculated answers get a second look by Qwen without the chat, with at most one correction, within 12 s. `KESTREL_AUTO_VERIFY=off` turns it off. Only the final answer is saved.
 - kestrel: if Qwen changed code and ran nothing after it, it is asked once per turn to run a check before it answers, unless you said not to run anything.
 - kestrel: Qwen computes numbers that take several steps with `python3` instead of in its head.

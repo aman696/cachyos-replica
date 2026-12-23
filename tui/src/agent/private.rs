@@ -46,7 +46,7 @@ const HOME: &[&str] = &[
     ".config/google-chrome*", ".config/chromium*", ".config/BraveSoftware", ".config/microsoft-edge*", ".config/vivaldi*", ".config/opera*",
     ".config/net.imput.helium", ".config/thorium*", ".config/falkon", ".local/share/falkon", ".local/share/epiphany", ".local/share/qutebrowser",
     ".local/share/torbrowser", ".cache/mozilla", ".cache/librewolf", ".cache/zen", ".cache/google-chrome*", ".cache/chromium*",
-    ".cache/BraveSoftware", ".cache/microsoft-edge*", ".cache/vivaldi*", ".cache/thumbnails",
+    ".cache/kestrel", ".cache/BraveSoftware", ".cache/microsoft-edge*", ".cache/vivaldi*", ".cache/thumbnails",
     // mail and chat; programs from flatpak and snap
     ".thunderbird", ".cache/thunderbird", "Mail", "mail", "Maildir", ".mail", ".maildir", ".mutt", ".muttrc", ".config/mutt", ".config/neomutt",
     ".config/aerc", ".mbsyncrc", ".offlineimaprc", ".msmtprc", ".config/msmtp", ".config/evolution", ".local/share/evolution",

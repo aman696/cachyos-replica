@@ -1,7 +1,7 @@
 //! The `bash` tool: run a command, keep a bounded part of its output, and stop it at the time limit or when the user asks.
 
 use super::memory_limit::{ask, fused_bash, fuse_works, memory_note, new_unit, scope_end, ScopeEnd, FUSE};
-use super::{root, Agent, OUT_CAP};
+use super::{root, Agent};
 use crate::sanitize;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Keeps the first and last OUT_CAP/2 bytes of a stream and counts what was cut.
+/// More of one output is not kept, not even for a file.
+const KEEP: usize = 8 * 1024 * 1024;
+
+/// Keeps the first and last KEEP/2 bytes of a stream and counts what was cut.
 #[derive(Default)]
 struct Capped {
     head: Vec<u8>,
@@ -20,7 +23,7 @@ struct Capped {
 impl Capped {
     fn push(&mut self, b: &[u8]) {
         self.total += b.len();
-        let half = OUT_CAP / 2;
+        let half = KEEP / 2;
         let room = half.saturating_sub(self.head.len());
         let (h, t) = b.split_at(room.min(b.len()));
         self.head.extend_from_slice(h);
@@ -32,11 +35,11 @@ impl Capped {
     }
     fn text(&self) -> String {
         let mut s = String::from_utf8_lossy(&self.head).into_owned();
-        let kept = self.head.len() + self.tail.len().min(OUT_CAP / 2);
+        let kept = self.head.len() + self.tail.len().min(KEEP / 2);
         if self.total > kept {
             s.push_str(&format!("\n[... {} bytes cut ...]\n", self.total - kept));
         }
-        let t = &self.tail[self.tail.len().saturating_sub(OUT_CAP / 2)..];
+        let t = &self.tail[self.tail.len().saturating_sub(KEEP / 2)..];
         s.push_str(&String::from_utf8_lossy(t));
         sanitize::clean(&s)
     }
@@ -59,7 +62,9 @@ impl Agent {
         let (text, code) = self.run_command(c, cancel, fuse.as_ref().map(|f| f.1.as_str()));
         let silent = text.is_empty();
         let mut text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
-        if start.len() > 1 && root::needed(&text, code == Ok(0)) {
+        let needs_root = start.len() > 1 && root::needed(&text, code == Ok(0));
+        text = self.fit(text, true);
+        if needs_root {
             text.push_str(root::NOTE);
         }
         if let Some((mem, unit)) = &fuse {
@@ -145,7 +150,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use crate::agent::tests::{call, tmpdir};
-    use super::super::BASH_TIMEOUT;
+    use super::super::{BASH_TIMEOUT, OUT_CAP};
     use super::*;
 
     #[test]

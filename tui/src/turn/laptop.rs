@@ -60,6 +60,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mcp_defs = lent.defs();
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
+    agent.keep_long_output();
     // attached files and images must not allow what only the user can
     if !cfg!(test) {
         let ocr = crate::vision::Tools::find();
