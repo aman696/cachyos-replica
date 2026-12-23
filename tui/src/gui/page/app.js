@@ -1002,6 +1002,12 @@ $('ask-yes').onclick = () => answer(true);
 const input = $('input');
 let files = [];                   // {name, image, upload, token, url, state}
 let sent = JSON.parse(sessionStorage.getItem('sent') || '[]');
+let sentHere = [...sent];         // those of laptop mode
+/** A browser can write its session to the disk, so nothing that is typed in a VM mode goes there. */
+function keepDraft(t) {
+  if (S.mode === 'chat') sessionStorage.setItem('draft', t);
+  else if (S.mode) sessionStorage.removeItem('draft');
+}
 let back = -1;                    // place in the earlier questions
 let sending = false;
 
@@ -1015,13 +1021,13 @@ function setInput(t) {
   input.setSelectionRange(t.length, t.length);
   fit();
   input.focus();
-  sessionStorage.setItem('draft', t);
+  keepDraft(t);
 }
 input.addEventListener('input', () => {
   if (input.value === '/') { setInput(''); return openMenu(); }
   back = -1;
   fit();
-  sessionStorage.setItem('draft', input.value);
+  keepDraft(input.value);
   if ($('say').classList.contains('bad') && !offline) say('');
   pick();
 });
@@ -1039,10 +1045,13 @@ async function submit() {
   const pic = files.find(f => f.image), rest = files.filter(f => !f.image).map(f => f.token).join(' ');
   if (pic && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
+  const laptop = S.mode === 'chat';  // before a /mode changes it
   sending = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
-    if (text) { sent = [...sent.filter(t => t !== text), text].slice(-50); sessionStorage.setItem('sent', JSON.stringify(sent)); }
+    const add = list => [...list.filter(t => t !== text), text].slice(-50);
+    if (text) sent = add(sent);
+    if (text && laptop) { sentHere = add(sentHere); sessionStorage.setItem('sent', JSON.stringify(sentHere)); }
     if (input.value.trim() === text) setInput('');
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];
