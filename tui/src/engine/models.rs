@@ -2,7 +2,7 @@
 //! (`models_file.rs`).
 
 use super::launch::qwen_dir;
-use super::models_file::{self, Entry};
+use super::models_file::{self, Entry, File};
 use super::strata_cfg::{same_file, StrataCfg};
 use super::DEFAULT_MODEL;
 use std::env;
@@ -143,6 +143,11 @@ pub fn find_model(name: &str) -> Result<Model, String> {
     Places::from_env().catalog().find(name)
 }
 
+/// The model to start with when no option names one: `default` of models.toml, else normal Qwen.
+pub fn default_model() -> Result<Model, String> {
+    Places::from_env().catalog().default_model()
+}
+
 /// Where to look.
 struct Places {
     qwen: PathBuf,
@@ -153,6 +158,7 @@ struct Places {
 struct Catalog {
     models: Vec<Model>,
     skipped: Vec<(String, String)>,
+    default: Option<String>,
 }
 
 impl Places {
@@ -167,26 +173,28 @@ impl Places {
     }
 
     fn catalog(&self) -> Catalog {
-        let mut c = Catalog { models: vec![Model::default(), Model::abliterated_qwen()], skipped: Vec::new() };
+        let mut c = Catalog { models: vec![Model::default(), Model::abliterated_qwen()], skipped: Vec::new(), default: None };
         let miro = Model::mirothinker(&self.models);
         c.add("mirothinker", miro.check_files(&self.qwen).map(|()| miro));
-        for e in self.user_entries(&mut c.skipped) {
+        let file = self.user_models(&mut c.skipped);
+        c.default = file.default;
+        for e in file.entries {
             c.add(&e.name, self.user_model(&e));
         }
         self.add_found(&mut c);
         c
     }
 
-    fn user_entries(&self, skipped: &mut Vec<(String, String)>) -> Vec<Entry> {
-        let Some(path) = &self.user_file else { return Vec::new() };
+    fn user_models(&self, skipped: &mut Vec<(String, String)>) -> File {
+        let Some(path) = &self.user_file else { return File::default() };
         let read = match fs::read_to_string(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return File::default(),
             Err(e) => Err(e.to_string()),
             Ok(text) => models_file::parse(&text),
         };
         read.unwrap_or_else(|why| {
             skipped.push((path.display().to_string(), why));
-            Vec::new()
+            File::default()
         })
     }
 
@@ -262,6 +270,11 @@ impl Catalog {
             Ok(m) => self.models.push(m),
             Err(why) => self.skipped.push((name.into(), why)),
         }
+    }
+
+    fn default_model(&self) -> Result<Model, String> {
+        let Some(name) = &self.default else { return Ok(Model::default()) };
+        self.find(name).map_err(|e| format!("the default model of models.toml: {}. Start another one with --model, for example --model qwen", e))
     }
 
     fn find(&self, name: &str) -> Result<Model, String> {
@@ -349,6 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn the_default_model() {
+        let p = places("default");
+        write_cfg(&p.qwen, "strata-linux/install/strata-x.json", "x");
+        assert_eq!(p.catalog().default_model(), Ok(Model::default()), "no file");
+        for (text, name) in [("", "qwen"), ("default = \"x\"", "x"), ("default = \"abl\"", "abliterated"), ("default = \"own\"\n[model.own]\nruncfg = \"strata-linux/install/strata-x.json\"", "own")] {
+            fs::write(p.user_file.as_ref().unwrap(), text).unwrap();
+            assert_eq!(p.catalog().default_model().unwrap().name, name, "{}", text);
+        }
+        fs::write(p.user_file.as_ref().unwrap(), "default = \"gone\"").unwrap();
+        let e = p.catalog().default_model().unwrap_err();
+        assert!(e.contains("models.toml") && e.contains("no model \"gone\"") && e.contains("--model qwen"), "{}", e);
+        let _ = fs::remove_dir_all(&p.qwen);
+    }
+
+    #[test]
     fn the_users_own_models() {
         let p = places("user");
         write_cfg(&p.qwen, "strata-linux/install/strata-x.json", "x");
@@ -386,6 +414,7 @@ mod tests {
         fs::write(p.user_file.as_ref().unwrap(), "[model.a]\nfoo = 1\n").unwrap();
         let c = p.catalog();
         assert_eq!(names(&c), ["qwen", "abliterated", "x"], "the others still work");
+        assert_eq!(c.default_model(), Ok(Model::default()));
         assert!(why(&c, "models.toml").starts_with("line 2: "));
         assert!(c.find("nope").unwrap_err().contains("line 2: "));
         let _ = fs::remove_dir_all(&p.qwen);

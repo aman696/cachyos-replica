@@ -157,7 +157,8 @@ fn main() {
         check_engine(cfg.port, &cfg.engine);
     }
     if cfg.list_models {
-        println!("{}\nUse one: kestrel --model NAME, or /model NAME in a chat.", model::list(&engine::models(), &engine::skipped_models(), None));
+        let default = engine::default_model().map_or_else(|e| format!("Problem with {}", e), |m| format!("Default: {}", m.name));
+        println!("{}\n{}\nUse one: kestrel --model NAME, or /model NAME in a chat.", model::list(&engine::models(), &engine::skipped_models(), None), sanitize::clean(&default));
         std::process::exit(0);
     }
     let qwen = Mutex::new(attach_engine(&cfg)); // /model switches it on another thread

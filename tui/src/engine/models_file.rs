@@ -19,6 +19,14 @@ pub(super) struct Entry {
     pub(super) abliterated: bool,
 }
 
+/// The whole file.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct File {
+    /// The model kestrel starts with; None: normal Qwen.
+    pub(super) default: Option<String>,
+    pub(super) entries: Vec<Entry>,
+}
+
 enum Value {
     Text(String),
     Number(u32),
@@ -26,6 +34,7 @@ enum Value {
 }
 
 /// The small part of TOML that models.toml may use, each entry on one line:
+///   default = "NAME"             # first, before the models: the one kestrel starts with, also a built-in or found one
 ///   [model.NAME]
 ///   runcfg = "file.json"         # a Strata run config; a relative path starts in Qwen's folder
 ///   script = "/abs/path.sh"      # or: a bash script that runs llama-server (context as $1, port as $PORT)
@@ -33,7 +42,8 @@ enum Value {
 ///   ctx = 65536
 ///   abliterated = true
 ///   description = "text"
-pub(super) fn parse(src: &str) -> Result<Vec<Entry>, String> {
+pub(super) fn parse(src: &str) -> Result<File, String> {
+    let mut default = None;
     let mut entries: Vec<(usize, Entry)> = Vec::new();
     let mut seen: Vec<String> = Vec::new(); // keys of the current model
     for (i, raw) in src.lines().enumerate() {
@@ -53,6 +63,14 @@ pub(super) fn parse(src: &str) -> Result<Vec<Entry>, String> {
         }
         let (key, value) = line.split_once('=').ok_or_else(|| at("expected key = value".into()))?;
         let key = key.trim().to_string();
+        if key == "default" && entries.is_empty() {
+            match parse_value(value).map_err(at)? {
+                _ if default.is_some() => return Err(at("default is there twice".into())),
+                Value::Text(s) if !s.trim().is_empty() => default = Some(s),
+                _ => return Err(at("default must be a model's name in \"quotes\"".into())),
+            }
+            continue;
+        }
         let (_, entry) = entries.last_mut().ok_or_else(|| at("a [model.NAME] line must come first".into()))?;
         if seen.contains(&key) {
             return Err(at(format!("{} is there twice", key)));
@@ -63,7 +81,7 @@ pub(super) fn parse(src: &str) -> Result<Vec<Entry>, String> {
     for (n, e) in &entries {
         check(e).map_err(|why| format!("line {}: model {} {}", n, e.name, why))?;
     }
-    Ok(entries.into_iter().map(|(_, e)| e).collect())
+    Ok(File { default, entries: entries.into_iter().map(|(_, e)| e).collect() })
 }
 
 fn head(line: &str) -> Result<String, String> {
@@ -153,14 +171,19 @@ mod tests {
         let src = "\u{feff}# mine\n[model.fast] # x\nscript = \"/m/run # 1.sh\" # here\nid='fast'\nctx = 65_536\nabliterated = true\n\n  [model.b_2]\nruncfg = \"own.json\"\ndescription = \"\"\nabliterated=false";
         let fast = Entry { name: "fast".into(), script: Some("/m/run # 1.sh".into()), id: Some("fast".into()), ctx: Some(65_536), abliterated: true, ..Entry::default() };
         let b = Entry { name: "b_2".into(), runcfg: Some("own.json".into()), ..Entry::default() };
-        assert_eq!(parse(src), Ok(vec![fast, b]));
-        assert_eq!(parse("\n# nothing\n"), Ok(vec![]));
+        assert_eq!(parse(src), Ok(File { default: None, entries: vec![fast, b.clone()] }));
+        assert_eq!(parse("\n# nothing\n"), Ok(File::default()));
+        assert_eq!(parse("default = \"b_2\" # mine\n[model.b_2]\nruncfg = \"own.json\""), Ok(File { default: Some("b_2".into()), entries: vec![b] }));
     }
 
     #[test]
     fn bad() {
         for (src, line, why) in [
             ("ctx = 1", 1, "must come first"),
+            ("default = 5", 1, "in \"quotes\""),
+            ("default = \" \"", 1, "in \"quotes\""),
+            ("default = \"a\"\ndefault = \"b\"", 2, "twice"),
+            ("[model.a]\ndefault = \"a\"", 2, "unknown key default"),
             ("[server.a]", 1, "expected [model.NAME]"),
             ("[model.a] x", 1, "expected [model.NAME]"),
             ("[model.a b]", 1, "letters, digits"),

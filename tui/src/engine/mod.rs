@@ -24,7 +24,7 @@ pub use http::{chat_body_msgs, msg};
 #[cfg(test)]
 pub use http::{decode_chunked, decode_chunked_bytes};
 pub use launch::{battery_note, qwen_dir};
-pub use models::{find_model, models, skipped_models, Model, Start};
+pub use models::{default_model, find_model, models, skipped_models, Model, Start};
 #[cfg(test)]
 pub use parse::ToolAcc;
 pub use parse::{StreamEvent, ToolCall};

@@ -35,6 +35,7 @@ A command counts only as the first word. For a prompt that starts with one: kest
 
 Options:
   --model NAME                      Another model, in every mode it fits; in a chat: /model NAME
+                                    (the usual one: default = \"NAME\" in models.toml)
   --profile plain|short|deep        How deep research goes
   --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
   --no-computer-use                 Laptop mode without desktop windows (they are on by default)
@@ -301,11 +302,14 @@ fn check_tools(cfg: &Config, asked: &Asked) -> Result<(), String> {
 }
 
 /// The model of the options; `cfg` has its mode already.
-fn choose_model(command: Option<&str>, cfg: &mut Config, asked: &Asked, find: &dyn Fn(&str) -> Result<Model, String>) -> Result<(), String> {
+fn choose_model(command: Option<&str>, cfg: &mut Config, asked: &Asked, find: &dyn Fn(&str) -> Result<Model, String>, default: &dyn Fn() -> Result<Model, String>) -> Result<(), String> {
     let m = match &asked.model {
         Some(name) => find(name)?,
         None if asked.abliterated => Model::abliterated_qwen(),
-        None => Model::default(),
+        // --check-engine without --model takes any safe Strata, whatever the user's default is.
+        None if cfg.check_engine => Model::default(),
+        // A default that does not fit the VM must not close its modes.
+        None => Some(default()?).filter(|m| cfg.chat || !m.is_llama_server()).unwrap_or_default(),
     };
     if asked.abliterated && !m.abliterated {
         let who = command.map_or("--abliterated".into(), |c| format!("kestrel {}", c));
@@ -324,10 +328,10 @@ fn choose_model(command: Option<&str>, cfg: &mut Config, asked: &Asked, find: &d
 }
 
 pub fn parse_args(args: &[String]) -> Result<Config, String> {
-    parse_with(args, &engine::find_model)
+    parse_with(args, &engine::find_model, &engine::default_model)
 }
 
-fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>) -> Result<Config, String> {
+fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>, default: &dyn Fn() -> Result<Model, String>) -> Result<Config, String> {
     // Only the very first argument can be a command; later the same word is part of the prompt.
     let command = args.first().map(String::as_str).filter(|a| matches!(*a, "deep" | "dark" | "abl" | "models"));
     let mut cfg = default_config();
@@ -358,7 +362,7 @@ fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>) -> 
     // gui_in_chat too: /mode chat turns computer use on again from it.
     cfg.gui_in_chat = cfg.tools == ToolScope::Full && asked.gui.unwrap_or_else(gui_available);
     cfg.computer_use = cfg.chat && cfg.gui_in_chat;
-    choose_model(command, &mut cfg, &asked, find)?;
+    choose_model(command, &mut cfg, &asked, find, default)?;
     Ok(cfg)
 }
 

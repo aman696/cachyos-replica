@@ -192,7 +192,7 @@ fn with_models(v: &[&str]) -> Result<Config, String> {
         "tuned" => Ok(Model { name: n.into(), id: "id-tuned".into(), abliterated: true, ..Model::default() }),
         _ => model::testutil::find(n),
     };
-    parse_with(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &find)
+    parse_with(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &find, &|| Ok(Model::default()))
 }
 
 #[test]
@@ -237,6 +237,20 @@ fn model_and_mode() {
         let e = with_models(v).err().unwrap_or_else(|| panic!("{:?}", v));
         assert!(e.contains(why), "{:?}: {}", v, e);
     }
+}
+
+#[test]
+fn default_model_of_the_user() {
+    let with = |v: &[&str], name: &'static str| parse_with(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &model::testutil::find, &|| model::testutil::find(name));
+    for (v, name, want) in [
+        (&["q"][..], "custom", "custom"), (&["deep", "q"], "miro", "miro"), (&["--auto", "q"], "custom", "custom"), (&["--auto", "q"], "miro", "qwen"), (&["--net=none", "q"], "miro", "qwen"),
+        (&["dark", "q"], "custom", "abliterated"), (&["abl", "q"], "custom", "abliterated"), (&["--model", "qwen", "q"], "custom", "qwen"), (&["--check-engine"], "custom", "qwen"),
+    ] {
+        let c = with(v, name).unwrap();
+        assert_eq!((c.engine.name.as_str(), c.abliterated), (want, want == "abliterated"), "{:?} {}", v, name);
+    }
+    assert!(with(&["q"], "nope").err().unwrap().contains("no model"));
+    assert!(with(&["--model=qwen", "q"], "nope").is_ok() && with(&["dark", "q"], "nope").is_ok());
 }
 
 #[test]

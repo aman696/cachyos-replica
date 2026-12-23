@@ -9,7 +9,7 @@ In a chat, `/model` lists the models and `/model NAME` switches. The start of a 
 
 | Name | What | Where |
 |---|---|---|
-| `qwen` | Qwen4-35B-A3B, the default | everywhere except `kestrel dark` |
+| `qwen` | Qwen4-35B-A3B, the default unless `models.toml` names another | everywhere except `kestrel dark` |
 | `abliterated` | the same model without refusals; easier to fool by web pages ([test](../HANDOFF.md#injection-test-in-kestrel)) | everywhere |
 | `mirothinker` | MiroThinker v1.5 30B, trained for searching, through `llama-server`; 49,152 tokens of context (more does not fit on an 8 GB GPU); writes about 14 tokens/s, qwen about 89 | laptop mode only |
 
@@ -31,6 +31,8 @@ Other Strata run configs in `strata-linux/install/strata-*.json` are found by th
 File: `~/.local/share/kestrel/models.toml` (or `$XDG_DATA_HOME/kestrel/models.toml`).
 
 ```toml
+default = "mine"                                   # optional, first line: the model kestrel starts with
+
 [model.mine]
 runcfg = "strata-linux/install/strata-mine.json"   # Strata; a relative path starts in the Qwen folder
 
@@ -41,6 +43,7 @@ ctx = 32768
 description = "small and fast"
 ```
 
+- `default` takes any name from `kestrel models`. `kestrel dark` and `kestrel abl` keep the abliterated Qwen, and a `llama-server` default is replaced by `qwen` in the VM modes. If the default cannot be used, kestrel says why and does not start; `--model qwen` still works.
 - `abliterated = true` marks a model as such. Names, paths and ids that say so are always treated that way.
 - A script must start `llama-server` with `--host 127.0.0.1 --no-webui --no-webui-mcp-proxy` and without tools. The engine check refuses anything else.
 - One mistake in the file means that none of its models are offered; kestrel names the line.
