@@ -41,7 +41,7 @@ Inside kestrel:
 |---|---|
 | `/mode chat\|auto\|direct\|web\|dark` | `chat` is laptop mode, the others are VM modes. Going from VM to laptop starts a new chat |
 | `/profile auto\|plain\|short\|deep` | Depth of research |
-| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question |
+| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; in a long chat it only rises for proofs and hard maths, and says so if it holds back |
 | `/compact` | Summarises the older part of the chat. Also happens by itself at about 90,000 tokens |
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
@@ -53,7 +53,7 @@ Inside kestrel:
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
-(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line.
+(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, Ctrl-T shows the thinking, Alt-Enter makes a new line. Pasted text, also with several lines, waits in the input line until you press Enter. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
 
 Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`.
 

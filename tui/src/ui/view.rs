@@ -12,6 +12,9 @@ use unicode_width::UnicodeWidthStr;
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// Columns of a tab.
+const TAB: usize = 4;
+
 fn spinner(app: &App) -> &'static str {
     SPIN[(app.busy_t0.elapsed().as_millis() / 100) as usize % SPIN.len()]
 }
@@ -34,6 +37,24 @@ fn truncate(s: &str, w: usize) -> String {
         }
         used += cw;
         out.push(ch);
+    }
+    out
+}
+
+/// What is seen of a line of the draft in `w` columns, after the first `skip` ones. Tabs are drawn as spaces.
+fn part_of(line: &str, skip: usize, w: usize) -> String {
+    let (mut out, mut at) = (String::new(), 0);
+    for ch in line.chars().flat_map(|c| std::iter::repeat_n(if c == '\t' { ' ' } else { c }, if c == '\t' { TAB } else { 1 })) {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if at + cw > skip + w {
+            break;
+        }
+        if at >= skip {
+            out.push(ch);
+        } else if at + cw > skip {
+            out.push(' '); // half of a wide one
+        }
+        at += cw;
     }
     out
 }
@@ -174,16 +195,16 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
     }
     let before = &app.input[..app.cursor];
     let crow = before.matches('\n').count();
-    let ccol = 2 + before.rsplit('\n').next().unwrap_or("").width();
-    let rows: Vec<&str> = app.input.split('\n').collect();
+    let line = before.rsplit('\n').next().unwrap_or("");
+    let tabs = line.matches('\t').count();
+    let ccol = 2 + line.width() - tabs * "\t".width() + tabs * TAB;
     let first = crow.saturating_sub(inner.height.saturating_sub(1) as usize);
     let hshift = ccol.saturating_sub(iw.saturating_sub(1));
     let mut lines = Vec::new();
-    for (r, txt) in rows.iter().enumerate().skip(first).take(inner.height as usize) {
+    for (r, txt) in app.input.split('\n').enumerate().skip(first).take(inner.height as usize) {
         let pre = if r == 0 { "> " } else { "  " };
         let full = format!("{}{}", pre, crate::sanitize::clean(txt));
-        let shown: String = if r == crow { full.chars().skip(hshift).collect() } else { full };
-        lines.push(Line::from(Span::raw(shown)));
+        lines.push(Line::from(Span::raw(part_of(&full, if r == crow { hshift } else { 0 }, iw))));
     }
     f.render_widget(Paragraph::new(lines), inner);
     if app.confirm.is_none() {
@@ -390,6 +411,29 @@ mod tests {
         let s = screen(&t);
         assert!(s.contains("ok") && s.contains("log line"), "{}", s);
         assert!(!s.contains('\x1b') && !s.contains("pwned"));
+    }
+
+    #[test]
+    fn a_long_draft_shows_the_cursor_and_draws_quickly() {
+        let long_line = "x".repeat(300_000) + "END";
+        let wide = "日".repeat(100) + "END";
+        for (draft, last) in [("line\n".repeat(5000) + "END", "  END"), (long_line, "xEND"), (wide, "日 END"), ("\tif x:\n\t\tEND".into(), "          END")] {
+            let mut app = App::new(Config::default());
+            app.on_paste(&draft);
+            let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let t0 = std::time::Instant::now();
+            for _ in 0..10 {
+                t.draw(|f| draw(f, &mut app)).unwrap();
+            }
+            assert!(t0.elapsed().as_millis() < 1000, "{:?}", t0.elapsed());
+            let s = screen(&t);
+            let row = s.lines().find(|l| l.contains("END")).unwrap_or_else(|| panic!("{}", s));
+            assert!(row.contains(last), "{}", row);
+            // right behind the text
+            let (x, y) = (t.get_cursor_position().unwrap().x as usize, t.get_cursor_position().unwrap().y as usize);
+            let cells = &t.backend().buffer().content()[y * 80..][..80];
+            assert_eq!(cells[x - 3..x].iter().map(|c| c.symbol()).collect::<String>(), "END", "{}", s);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Keyboard input: editing the input line, history, scrolling, approvals, and sending prompts or slash commands.
 
-use super::{Action, App};
+use super::{edit, Action, App};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
@@ -11,6 +11,51 @@ impl App {
     pub(super) fn set_input(&mut self, s: String) {
         self.cursor = s.len();
         self.input = s;
+    }
+
+    fn delete_back_to(&mut self, start: usize) {
+        self.input.replace_range(start..self.cursor, "");
+        self.cursor = start;
+    }
+
+    /// Up or Down inside the draft. False: there is no such line.
+    fn by_line(&mut self, to: fn(&str, usize, usize) -> Option<usize>) -> bool {
+        let (at, wished) = self.column;
+        let column = if at == self.cursor { wished.max(edit::column(&self.input, at)) } else { edit::column(&self.input, self.cursor) };
+        let Some(place) = to(&self.input, self.cursor, column) else { return false };
+        self.cursor = place;
+        self.column = (place, column);
+        true
+    }
+
+    /// The entry before this one in the history. The draft is kept, also one made by changing an entry.
+    fn older(&mut self) {
+        if self.hidx.is_none_or(|i| self.input_hist.get(i) != Some(&self.input)) {
+            self.draft = self.input.clone();
+        }
+        if let Some(i) = self.hidx.unwrap_or(self.input_hist.len()).checked_sub(1) {
+            self.recall(i);
+        }
+    }
+
+    /// The entry after this one, or the draft behind the newest.
+    fn newer(&mut self) {
+        let Some(i) = self.hidx else { return };
+        if self.input_hist.get(i) != Some(&self.input) {
+            self.draft = self.input.clone();
+        }
+        if i + 1 < self.input_hist.len() {
+            self.recall(i + 1);
+        } else {
+            self.hidx = None;
+            let draft = std::mem::take(&mut self.draft);
+            self.set_input(draft);
+        }
+    }
+
+    fn recall(&mut self, i: usize) {
+        self.hidx = Some(i);
+        self.set_input(self.input_hist[i].clone());
     }
 
     /// A key while a question is open. Keys that are no answer restart the pause.
@@ -52,8 +97,9 @@ impl App {
         }
         self.hidx = None;
         self.set_input(String::new());
-        if let Some(rest) = text.strip_prefix('/') {
-            let (cmd, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+        // "/usr/lib/foo.py: error" is a pasted path and no command
+        let command = text.strip_prefix('/').map(|rest| rest.split_once(char::is_whitespace).unwrap_or((rest, "")));
+        if let Some((cmd, arg)) = command.filter(|(cmd, _)| !cmd.contains(['/', '.', ':'])) {
             if cmd.eq_ignore_ascii_case("open") && self.cfg.chat {
                 return Action::OpenLast;
             }
@@ -112,42 +158,32 @@ impl App {
                     self.top = Some(t.saturating_add(page)); // view clamps; reaching bottom resumes follow
                 }
             }
-            KeyCode::Up if !self.input.contains('\n') => {
-                if self.input_hist.is_empty() {
-                    return Action::None;
-                }
-                let i = match self.hidx {
-                    None => self.input_hist.len() - 1,
-                    Some(i) => i.saturating_sub(1),
-                };
-                self.hidx = Some(i);
-                self.set_input(self.input_hist[i].clone());
-            }
-            KeyCode::Down if !self.input.contains('\n') => match self.hidx {
-                Some(i) if i + 1 < self.input_hist.len() => {
-                    self.hidx = Some(i + 1);
-                    self.set_input(self.input_hist[i + 1].clone());
-                }
-                Some(_) => {
-                    self.hidx = None;
-                    self.set_input(String::new());
-                }
-                None => {}
-            },
-            KeyCode::Left => self.cursor = prev_boundary(&self.input, self.cursor),
-            KeyCode::Right => self.cursor = next_boundary(&self.input, self.cursor),
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.len(),
-            KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let p = prev_boundary(&self.input, self.cursor);
-                    self.input.replace_range(p..self.cursor, "");
-                    self.cursor = p;
+            KeyCode::Up => {
+                if !self.by_line(edit::line_up) {
+                    self.older();
                 }
             }
+            KeyCode::Down => {
+                if !self.by_line(edit::line_down) {
+                    self.newer();
+                }
+            }
+            KeyCode::Left if ctrl => self.cursor = edit::prev_word(&self.input, self.cursor),
+            KeyCode::Right if ctrl => self.cursor = edit::next_word(&self.input, self.cursor),
+            KeyCode::Left => self.cursor = edit::prev_char(&self.input, self.cursor),
+            KeyCode::Right => self.cursor = edit::next_char(&self.input, self.cursor),
+            KeyCode::Home if ctrl => self.cursor = 0,
+            KeyCode::End if ctrl => self.cursor = self.input.len(),
+            KeyCode::Home => self.cursor = edit::line_start(&self.input, self.cursor),
+            KeyCode::End => self.cursor = edit::line_end(&self.input, self.cursor),
+            KeyCode::Char('a') if ctrl => self.cursor = edit::line_start(&self.input, self.cursor),
+            KeyCode::Char('e') if ctrl => self.cursor = edit::line_end(&self.input, self.cursor),
+            KeyCode::Char('w') if ctrl => self.delete_back_to(edit::prev_space(&self.input, self.cursor)),
+            KeyCode::Backspace if key.modifiers.contains(KeyModifiers::ALT) => self.delete_back_to(edit::prev_word(&self.input, self.cursor)),
+            KeyCode::Backspace => self.delete_back_to(edit::prev_char(&self.input, self.cursor)),
             KeyCode::Delete => {
                 if self.cursor < self.input.len() {
-                    let n = next_boundary(&self.input, self.cursor);
+                    let n = edit::next_char(&self.input, self.cursor);
                     self.input.replace_range(self.cursor..n, "");
                 }
             }
@@ -159,14 +195,6 @@ impl App {
         }
         Action::None
     }
-}
-
-fn prev_boundary(s: &str, i: usize) -> usize {
-    s[..i].char_indices().next_back().map(|(p, _)| p).unwrap_or(0)
-}
-
-fn next_boundary(s: &str, i: usize) -> usize {
-    s[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(i)
 }
 
 #[cfg(test)]
@@ -230,6 +258,97 @@ mod tests {
         a.set_input("/open".into());
         assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::None);
         assert!(matches!(a.blocks.last(), Some(Block::Error(_))));
+    }
+
+    fn with(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, m)
+    }
+    fn draft(text: &str) -> App {
+        let mut a = App::new(Config::default());
+        a.set_input(text.into());
+        a
+    }
+    /// The draft with a | where the cursor is.
+    fn shown(a: &App) -> String {
+        format!("{}|{}", &a.input[..a.cursor], &a.input[a.cursor..])
+    }
+
+    #[test]
+    fn up_and_down_move_by_line_and_keep_the_column() {
+        let mut a = draft("äöü😀five\nab\n\nlonger line");
+        for _ in 0..5 {
+            a.on_key(key(KeyCode::Left)); // column 6
+        }
+        let mut seen = Vec::new();
+        for k in [KeyCode::Up, KeyCode::Up, KeyCode::Up, KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Down] {
+            a.on_key(key(k));
+            seen.push(shown(&a).replace('\n', "/"));
+        }
+        let top = "äöü😀fi|ve/ab//longer line";
+        assert_eq!(seen, ["äöü😀five/ab/|/longer line", "äöü😀five/ab|//longer line", top, "äöü😀five/ab|//longer line", "äöü😀five/ab/|/longer line", "äöü😀five/ab//longer| line", "äöü😀five/ab//longer| line"]);
+        // another key forgets the wished column
+        a.on_key(key(KeyCode::Up));
+        a.on_key(key(KeyCode::Left));
+        a.on_key(key(KeyCode::Up));
+        assert_eq!(shown(&a), "äö|ü😀five\nab\n\nlonger line");
+    }
+
+    #[test]
+    fn the_history_keeps_the_draft_and_entries_with_lines() {
+        let mut a = draft("my\ndraft");
+        a.input_hist = vec!["old".into(), "one\ntwo".into()];
+        let mut press = |k: KeyCode| {
+            a.on_key(key(k));
+            shown(&a)
+        };
+        let seen: Vec<String> = [KeyCode::Up; 5].into_iter().map(&mut press).collect();
+        assert_eq!(seen, ["my|\ndraft", "one\ntwo|", "one|\ntwo", "old|", "old|"], "the oldest one stays");
+        let seen: Vec<String> = [KeyCode::Down; 3].into_iter().map(&mut press).collect();
+        assert_eq!(seen, ["one\ntwo|", "my\ndraft|", "my\ndraft|"]);
+        // a changed entry is the draft from then on
+        press(KeyCode::Up);
+        press(KeyCode::Up);
+        press(KeyCode::Char('!'));
+        let seen = [KeyCode::Up, KeyCode::Up, KeyCode::Down, KeyCode::Down].map(&mut press);
+        assert_eq!(seen, ["one|\ntwo!", "old|", "one\ntwo|", "one\ntwo!|"]);
+        // sent: nothing of it is left
+        assert!(matches!(a.on_key(key(KeyCode::Enter)), Action::Submit(_)));
+        a.on_key(key(KeyCode::Up));
+        a.on_key(key(KeyCode::Down));
+        assert_eq!(shown(&a), "|");
+        let mut a = draft("only");
+        a.on_key(key(KeyCode::Up));
+        assert_eq!(shown(&a), "only|", "no history");
+    }
+
+    #[test]
+    fn line_and_word_keys() {
+        use KeyCode::*;
+        const C: KeyModifiers = KeyModifiers::CONTROL;
+        const N: KeyModifiers = KeyModifiers::NONE;
+        let run = |text: &str, keys: &[(KeyCode, KeyModifiers)]| {
+            let mut a = draft(text);
+            for (k, m) in keys {
+                assert_eq!(a.on_key(with(*k, *m)), Action::None);
+            }
+            shown(&a)
+        };
+        for (home, end) in [((Home, N), (End, N)), ((Char('a'), C), (Char('e'), C))] {
+            assert_eq!(run("ab\ncd", &[home]), "ab\n|cd");
+            assert_eq!(run("ab\ncd", &[home, home, (Left, N), home]), "|ab\ncd");
+            assert_eq!(run("ab\ncd", &[(Home, C), end]), "ab|\ncd");
+        }
+        assert_eq!(run("ab\ncd", &[(Home, C), (End, C)]), "ab\ncd|");
+        assert_eq!(run("cd src/größe 😀", &[(Left, C)]), "cd src/|größe 😀");
+        assert_eq!(run("cd src/größe 😀", &[(Left, C), (Left, C), (Right, C)]), "cd src|/größe 😀");
+        assert_eq!(run("cd src/größe  ", &[(Char('w'), C)]), "cd |");
+        assert_eq!(run("cd src/größe  ", &[(Backspace, KeyModifiers::ALT)]), "cd src/|");
+        assert_eq!(run("ab cd", &[(Left, N), (Char('w'), C)]), "ab |d");
+        for k in [(Up, N), (Down, N), (Left, C), (Right, C), (Home, C), (End, C), (Char('a'), C), (Char('e'), C), (Char('w'), C), (Backspace, KeyModifiers::ALT)] {
+            assert_eq!(run("", &[k]), "|");
+        }
+        assert_eq!(run("😀", &[(Left, C), (Right, C), (Char('w'), C)]), "|");
+        assert_eq!(run("ab", &[(Backspace, KeyModifiers::SHIFT)]), "a|", "a plain one");
     }
 
     #[test]

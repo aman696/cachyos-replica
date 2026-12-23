@@ -13,6 +13,15 @@ pub enum Think {
     High,
 }
 
+/// What auto did in a long chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongChat {
+    /// The question asks for more thinking than it gets.
+    Kept,
+    /// The effort changed, so the engine reads the whole chat again.
+    ReadAgain,
+}
+
 // Started from the words of the Pi effort router (pi-integration/src/effort.ts). A `*` at the end also takes longer words.
 /// Fixing something: low, also when it is about a page or layout, unless a redesign is asked for.
 const BUGFIX: &[&str] = &[
@@ -76,7 +85,7 @@ const DOTFILES: &[&str] = &[".env", ".bashrc", ".zshrc", ".profile", ".gitignore
 /// A short prompt that starts like this goes on with the task before it.
 const FOLLOW_UP: &[&str] = &["continue", "go", "yes", "yeah", "yep", "ok", "okay", "sure", "again", "retry", "proceed", "next", "do", "no"];
 
-/// From this many characters of chat on, auto keeps the level: it stands at the start of the prompt, so a change makes
+/// From this many characters of chat on, auto keeps the effort: it stands at the start of the prompt, so a change makes
 /// the engine read the whole chat again.
 const KEEP_CHARS: usize = 40_000;
 
@@ -215,29 +224,52 @@ impl Think {
         self.row().2
     }
 
-    /// The level for this prompt. Goes through the chat from its start, so nothing has to be remembered between turns.
+    /// The level for this prompt, see `choose`.
+    pub fn resolve(self, prompt: &str, history: &[Turn], deep: bool, never_off: bool) -> Think {
+        self.choose(prompt, history, deep, never_off).0
+    }
+
+    /// The level for this prompt, and what the user should know about it. Goes through the chat from its start, so nothing has to be remembered between turns.
     /// Auto never gives off for a prompt that `needs_thought`, in `deep` research, or with `never_off`: the caller sets
     /// that for the abliterated model with laptop access, which without thinking is more open to prompt injection.
     /// A level the user has set, off too, always stays.
-    pub fn resolve(self, prompt: &str, history: &[Turn], deep: bool, never_off: bool) -> Think {
+    ///
+    /// In a long chat the effort stays, unless a proof or hard maths needs more. Normal and high have the same effort, so
+    /// changing between them costs nothing.
+    pub fn choose(self, prompt: &str, history: &[Turn], deep: bool, never_off: bool) -> (Think, Option<LongChat>) {
         if self != Think::Auto {
-            return self;
+            return (self, None);
         }
-        let (mut level, mut size) = (Think::Low, 0);
+        let lift = |l: Think| if (deep || never_off) && l == Think::Off { Think::Low } else { l };
+        let (mut level, mut size, mut told) = (Think::Low, 0, None);
         for (user, answer) in history.iter().map(|h| (h.user.as_str(), h.assistant.len())).chain([(prompt, 0)]) {
-            if size < KEEP_CHARS && user != compact::MARK {
+            let (long, before, mut kept) = (size >= KEEP_CHARS, level, false);
+            if user != compact::MARK {
                 let new = pick(user);
                 if new != Think::Low || !is_follow_up(user) {
-                    level = new;
+                    level = match new {
+                        Think::High => new,
+                        _ if !long => new,
+                        _ if level.effort() == Think::High.effort() => Think::Normal,
+                        _ => {
+                            kept = new == Think::Normal;
+                            level
+                        }
+                    };
                 }
             }
             // Also for a level from an earlier turn, and in a long chat. It then stays low, so that chat is read again only once.
             if level == Think::Off && user != compact::MARK && needs_thought(user) {
                 level = Think::Low;
             }
+            // the last one, the prompt itself, counts
+            told = match long && lift(before).effort() != lift(level).effort() {
+                true => Some(LongChat::ReadAgain),
+                false => kept.then_some(LongChat::Kept),
+            };
             size += user.len() + answer;
         }
-        if (deep || never_off) && level == Think::Off { Think::Low } else { level }
+        (lift(level), told)
     }
 }
 
@@ -342,9 +374,47 @@ mod tests {
 
     #[test]
     fn a_long_chat_keeps_its_level() {
-        // The level is at the very start of the prompt: a change makes the engine read the whole chat again.
-        let h = [turn("fix the bug", &"x".repeat(100_000)), turn("prove the lemma", "a")];
-        assert_eq!(Think::Auto.resolve("extract the csv", &h, false, false).name(), "low");
+        // The effort is at the very start of the prompt: a change makes the engine read the whole chat again.
+        let long = |first: &str, more: &[&str]| -> Vec<Turn> {
+            [turn(first, &"x".repeat(KEEP_CHARS))].into_iter().chain(more.iter().map(|u| turn(u, "a"))).collect()
+        };
+        let auto = |p: &str, h: &[Turn]| {
+            let (level, told) = Think::Auto.choose(p, h, false, false);
+            assert_eq!(Think::Auto.resolve(p, h, false, false), level);
+            (level.name(), told)
+        };
+        let low = long("fix the bug", &[]);
+        assert_eq!(auto("extract the csv", &low), ("low", None));
+        assert_eq!(auto("now add a test", &low), ("low", None));
+        // held back, and said each time it applies
+        assert_eq!(auto("review the architecture", &low), ("low", Some(LongChat::Kept)));
+        assert_eq!(auto("continue", &long("fix the bug", &["review the architecture"])), ("low", None));
+        assert_eq!(auto("review the architecture", &long("reformat the table", &[])), ("off", Some(LongChat::Kept)));
+        // a proof is worth reading the chat again, once
+        assert_eq!(auto("prove the lemma", &low), ("high", Some(LongChat::ReadAgain)));
+        let high = long("fix the bug", &["prove the lemma"]);
+        assert_eq!(auto("continue", &high), ("high", None));
+        for p in ["now add a test", "extract the csv", "review the architecture"] {
+            assert_eq!(auto(p, &high), ("normal", None), "the same effort: {}", p);
+        }
+        let after = long("fix the bug", &["prove the lemma", "extract the csv"]);
+        assert_eq!(auto("continue", &after), ("normal", None));
+        assert_eq!(auto("prove the lemma", &after), ("high", None), "nothing is read again");
+        // the budget of high is not kept either if the chat began with it
+        assert_eq!(auto("now add a test", &long("prove the lemma", &[])), ("normal", None));
+        // from off to low is a change, too
+        assert_eq!(auto("read /etc/fstab", &long("reformat the table", &[])), ("low", Some(LongChat::ReadAgain)));
+        // not for a level the user has set, nor in a short chat; off that is lifted anyway is no change
+        assert_eq!(Think::Low.choose("prove the lemma", &low, false, false), (Think::Low, None));
+        assert_eq!(auto("prove the lemma", &[turn("fix the bug", "a")]), ("high", None));
+        assert_eq!(Think::Auto.choose("read /etc/fstab", &long("reformat the table", &[]), false, true), (Think::Low, None));
+        assert_eq!(Think::Auto.choose("review the architecture", &long("reformat the table", &[]), true, false), (Think::Low, Some(LongChat::Kept)));
+    }
+
+    /// Only the effort is part of the prompt.
+    #[test]
+    fn normal_and_high_are_one_prompt_for_the_engine() {
+        assert_eq!(Think::Normal.effort(), Think::High.effort());
     }
 
     #[test]

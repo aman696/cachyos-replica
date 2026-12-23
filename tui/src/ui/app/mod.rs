@@ -1,11 +1,14 @@
 //! kestrel UI state: transcript blocks, input line, scroll, confirm prompt. Pure (no terminal I/O).
 //!
-//! Here: the state and what turn events do to it. `keys.rs` keyboard, `commands.rs` slash commands, `saved.rs` the slash
-//! commands for file changes, chats, notes and dossiers, `model.rs` the one that switches the model.
+//! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
+//! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
+//! the one that switches the model.
 
 mod commands;
+mod edit;
 mod keys;
 mod model;
+mod paste;
 mod saved;
 mod schedule;
 
@@ -62,6 +65,10 @@ pub struct App {
     pub cursor: usize,
     pub input_hist: Vec<String>,
     pub hidx: Option<usize>,
+    /// What was being written when the history was opened.
+    draft: String,
+    /// The column that Up and Down try to keep, good only while the cursor is at this place.
+    column: (usize, usize),
     /// None = follow the bottom; Some(top line) = user scrolled.
     pub top: Option<usize>,
     pub view_h: usize,
@@ -103,6 +110,8 @@ impl App {
             cursor: 0,
             input_hist: Vec::new(),
             hidx: None,
+            draft: String::new(),
+            column: (0, 0),
             top: None,
             view_h: 10,
             max_top: 0,

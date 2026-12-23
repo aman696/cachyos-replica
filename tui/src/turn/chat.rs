@@ -9,7 +9,7 @@ use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
-use crate::think::Think;
+use crate::think::{LongChat, Think};
 use crate::{compact, json, sanitize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -224,10 +224,13 @@ pub(super) fn run_chat(
     msgs.push(engine::msg("user", &user_text(cfg, prompt)));
     let defs = chat_tool_defs(cfg, mcp);
     let mcp_tokens = compact::est_tokens(mcp); // can be many, and the engine has not counted them at first
-    let think = cfg.think.resolve(own_words(cfg, prompt), history, deep(cfg), cfg.abliterated && cfg.chat);
-    if cfg.think == Think::Auto && think != Think::Low {
-        let _ = tx.send(TurnEvent::Log(format!("thinking: {}", think.name())));
-    }
+    let (think, long_chat) = cfg.think.choose(own_words(cfg, prompt), history, deep(cfg), cfg.abliterated && cfg.chat);
+    let _ = match long_chat {
+        Some(LongChat::Kept) => tx.send(TurnEvent::Activity(format!("thinking stays {}: a change makes Qwen read this long chat again; /think high raises it", think.name()))),
+        Some(LongChat::ReadAgain) => tx.send(TurnEvent::Activity(format!("thinking: {}; Qwen reads this long chat again for it, once", think.name()))),
+        None if cfg.think == Think::Auto && think != Think::Low => tx.send(TurnEvent::Log(format!("thinking: {}", think.name()))),
+        None => Ok(()),
+    };
     let limit = compact_limit(cfg, think);
     let used = std::cell::Cell::new(0);
     let mut forward = |ev: StreamEvent| {
@@ -363,6 +366,22 @@ mod tests {
         let level = |evs: &[TurnEvent]| evs.iter().any(|e| matches!(e, TurnEvent::Log(l) if l == "thinking: high"));
         assert!(level(&events(&cfg, "prove the lemma", &[])));
         assert!(!level(&events(&cfg, "fix the bug", &[])));
+    }
+
+    #[test]
+    fn a_level_that_a_long_chat_holds_back_is_not_silent() {
+        let h = [Turn { user: "fix the bug".into(), assistant: "x ".repeat(20_000) }];
+        // as activities: a log line is replaced by the next one
+        let lines = |think, q| {
+            let cfg = Config { think, ..mem_cfg("longthink", mock_server(vec![done("ok", 0)])) };
+            let evs = events(&cfg, q, &h);
+            evs.into_iter().filter_map(|e| if let TurnEvent::Activity(a) = e { Some(a) } else { None }).collect::<Vec<_>>()
+        };
+        let kept = lines(Think::Auto, "review the architecture");
+        assert!(kept.len() == 1 && kept[0].contains("thinking stays low") && kept[0].contains("/think high"), "{:?}", kept);
+        let again = lines(Think::Auto, "prove the lemma");
+        assert!(again.len() == 1 && again[0].contains("thinking: high") && again[0].contains("again"), "{:?}", again);
+        assert!(lines(Think::Auto, "now add a test").is_empty() && lines(Think::Low, "prove the lemma").is_empty());
     }
 
     #[test]
