@@ -230,6 +230,7 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
         let m = cfg.memory.as_mut().unwrap();
         m.remember("plan", "Private.").unwrap();
         m.save_turn("old question", "old answer", &[]).unwrap();
+        m.save_dossier("kernel", "text", &[]).unwrap();
         m.new_chat();
         let old = m.newest_chats(1)[0].name.clone();
         (cfg.chat, cfg.tools) = (limited.is_some(), limited.unwrap_or_default());
@@ -252,12 +253,15 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
                 refused.extend([
                     c.get("notes", &[]),
                     c.get("note", &[("name", "plan")]),
-                    c.get("dossiers", &[]),
-                    c.get("dossier", &[("name", "x")]),
                     c.act(r#"{"do":"note_forget","name":"plan"}"#),
-                    c.act(r#"{"do":"dossier_save","name":"x"}"#),
                     c.act(r#"{"do":"snippet","lang":"html","text":"<b>"}"#),
                 ]);
+            }
+            // the VM modes have their own list; the laptop's is not in it
+            if limited.is_none() {
+                assert_eq!(c.get("dossiers", &[]).1.get("dossiers").and_then(Val::as_arr).map(|a| a.len()), Some(0));
+                assert_eq!(c.get("dossier", &[("name", "kernel")]).0, 404);
+                assert_eq!(c.act(r#"{"do":"dossier_save","name":"x"}"#).0, 400, "no answer yet");
             }
             for r in &refused {
                 assert!(r.0 == 403 && !error(r).is_empty(), "{:?}: {:?}", limited, r);

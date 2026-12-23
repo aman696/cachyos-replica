@@ -34,12 +34,10 @@ pub fn memory(cfg: &Config) -> Result<&Memory, String> {
     cfg.mem().ok_or("Memory works in laptop mode only (/mode chat); VM modes save nothing.".into())
 }
 
-/// `/dossier`
-pub fn dossiers(cfg: &Config) -> Result<&Memory, String> {
-    if !cfg.chat {
-        return Err(laptop_only("dossier"));
-    }
-    cfg.mem().ok_or("There is no memory folder for dossiers.".into())
+/// `/dossier`. The VM modes have their own: text from there never gets into the list of laptop mode, nor the other way.
+pub fn dossiers(cfg: &Config) -> Result<Memory, String> {
+    let m = if cfg.chat { cfg.mem().cloned() } else { cfg.memory.as_ref().map(Memory::of_vm) };
+    m.ok_or("There is no memory folder for dossiers.".into())
 }
 
 /// `/resume`: an old chat can hold private text that a session with fewer tools was not meant to have.

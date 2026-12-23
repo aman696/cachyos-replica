@@ -129,6 +129,9 @@ impl App {
             self.set_input(text);
             return Action::None;
         }
+        if !self.cfg.chat && self.save_by_words(&text).is_some() {
+            return Action::None;
+        }
         Action::Submit(text)
     }
 

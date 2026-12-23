@@ -6,6 +6,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ## [Unreleased] — target 1.1.0
 
+### Changed
+- VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
+
 ### Removed
 - The Pi coding agent: its VM image, `vm/examples/pi-agent.toml` and `cachy-research build`. `model = true` needs no extra disk any more; the tool profile `pi` is now `coding`.
 

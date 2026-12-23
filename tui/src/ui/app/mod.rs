@@ -97,6 +97,8 @@ pub struct App {
     pub last_route: String,
     turn_start: usize,
     current_prompt: String,
+    /// The pages of the last answer of a VM mode, only in memory, until the next question.
+    vm_pages: Vec<crate::turn::Page>,
     /// What the last turns changed, newest last.
     undo: Vec<Snapshot>,
     /// The names behind the numbers of the last `/resume` list.
@@ -126,6 +128,7 @@ impl App {
             zones: vec![(0, cfg.chat)],
             cfg,
             theme: Theme::from_env(),
+            vm_pages: Vec::new(),
             blocks: Vec::new(),
             history: Vec::new(),
             input: String::new(),
@@ -249,6 +252,7 @@ impl App {
     /// Record a submitted prompt and mark the app busy (the caller spawns the worker).
     pub fn start_turn(&mut self, prompt: &str) {
         self.push(Block::User(prompt.to_string()));
+        self.vm_pages.clear();
         self.turn_start = self.blocks.len();
         self.current_prompt = prompt.to_string();
         self.busy = true;
@@ -341,7 +345,7 @@ impl App {
                 }
             }
             TurnEvent::Note(t) => self.meta(t),
-            TurnEvent::Pages(_) => {} // Round::pages
+            TurnEvent::Pages(p) => self.vm_pages.extend(p), // and Round::pages
             TurnEvent::Idle => {
                 self.end_running_stages(StageState::Done);
                 self.busy = false;
