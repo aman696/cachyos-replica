@@ -245,12 +245,12 @@ class Kestrel:
         self.content, self.confirm_t0, self.reply = {}, 0, None
         self.tasks = [{"name": "kicad-news", "when": "every day at 08:00", "state": "next run tomorrow 08:00", "tools": "web", "paused": False},
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
-        self.inbox = [{"file": "kicad-news-1.md", "time": "2026-12-24 08:01", "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": "2026-12-23 08:01", "name": "kicad-news"}]
+        self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
         self.notes = [{"name": "editor", "about": "Uses helix, tabs of 4"}, {"name": "esp32-board", "about": "DevKit V1, the ADC pins that are free"}]
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": {"used": 0, "limit": 131072}, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW}
+                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW}
         self.blocks = []
 
     # ---- to the page
@@ -318,7 +318,7 @@ class Kestrel:
             self.play(job, text.lower())
         except InterruptedError:
             return
-        self.set(busy=False, busy_secs=0.0, turns=self.s["turns"] + 1, context={"used": self.s["context"]["used"] + 6400, "limit": 131072}, speed=98.1)
+        self.set(busy=False, busy_secs=0.0, turns=self.s["turns"] + 1, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
 
     def think(self, job, text, secs):
         self.put({"k": "thinking", "text": "", "secs": None})
@@ -484,8 +484,10 @@ class Kestrel:
             self.set(turns=3)
         elif d == "note_forget":
             self.notes = [n for n in self.notes if n["name"] != o["name"]]
+            return 200, {"ok": True, "text": f"Forgot {o['name']}."}
         elif d == "dossier_save":
             self.dossiers.insert(0, {"name": o["name"], "about": "The last answer"})
+            return 200, {"ok": True, "text": f"Saved the dossier {o['name']}."}
         elif d == "schedule":
             t = next(t for t in self.tasks if t["name"] == o["name"])
             if o["cmd"] == "delete":
@@ -519,7 +521,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], turns=0, undo=0, busy=False, context={"used": 0, "limit": 131072})
+        self.set(artifacts=[], turns=0, undo=0, busy=False, context=None, speed=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
@@ -630,6 +632,7 @@ class App(Base):
         q = []
         with K.lock:
             q.append(f"data: {json.dumps(K.full(), ensure_ascii=False)}\n\n".encode())
+            q.append(b'data: {"t":"blocks","from":999,"blocks":[{"k":"note","text":"twice"}]}\n\n')   # as the real server can do
             K.streams.append(q)
         last = time.time()
         try:

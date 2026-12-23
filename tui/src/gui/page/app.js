@@ -57,9 +57,9 @@ async function api(path, opt = {}) {
 const get = (what, args = {}) => api('get?' + new URLSearchParams({ what, ...args }));
 const post = o => api('do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 
-/** One action; a refusal is said above the input. */
+/** One action; a refusal or a remark is said above the input. */
 async function act(o) {
-  try { return await post(o); } catch (e) { say(e.message, true); return null; }
+  try { const r = await post(o); if (r.text) say(r.text); return r; } catch (e) { say(e.message, true); return null; }
 }
 const run = text => act({ do: 'send', text });
 
@@ -213,6 +213,7 @@ const log = $('log');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function setBlocks(from, list) {
+  if (from > slots.length) return;           // right after connecting a change can come twice; the next message repairs it
   if (from === 0 && slots.length && list.length) {
     // The oldest blocks fall away in a long chat: the rest keeps its elements.
     const d = slots.findIndex(s => same(s.b, list[0]));
@@ -828,7 +829,7 @@ async function submit() {
   sending = true;
   $('send').disabled = true;
   try {
-    await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
+    const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
     if (text) { sent = [...sent.filter(t => t !== text), text].slice(-50); sessionStorage.setItem('sent', JSON.stringify(sent)); }
     if (input.value.trim() === text) setInput('');
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
@@ -836,7 +837,7 @@ async function submit() {
     showFiles();
     follow = true;
     toBottom();
-    say('');
+    say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
   $('send').disabled = !!S.busy;
@@ -1100,13 +1101,13 @@ function forgetBtn(name) {
   b.onclick = async () => {
     if (!b.sure) { b.sure = true; b.textContent = 'Really forget it? It cannot come back'; return; }
     $('box').close();
-    if (await act({ do: 'note_forget', name })) { say(`Forgot ${name}.`); refreshSide(); }
+    if (await act({ do: 'note_forget', name })) refreshSide();
   };
   return b;
 }
 async function saveDossier() {
   const name = await question('Save the last answer', 'It is kept as a dossier, with its question and sources.', 'Save', { ask: 'Name, for example lora-range', need: true });
-  if (name && await act({ do: 'dossier_save', name })) { say(`Saved ${name}.`); refreshSide(); }
+  if (name && await act({ do: 'dossier_save', name })) refreshSide();
 }
 async function newChat() {
   if (!usable()) return say('Qwen is still working. Stop it first.');
