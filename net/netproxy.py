@@ -259,8 +259,15 @@ class HostNet:
         self.mux = None; self.srv = None
 
     # -- lifecycle
+    def _first_health(self):
+        """A Tor circuit can break in the very moment of the check. Another try gets another circuit; nothing starts before one try passes."""
+        for wait in ((1, 3) if self.tor else ()):
+            try: return self.health()
+            except UpstreamError as e: self.logf('net: Tor check failed, trying again:', e)
+            time.sleep(wait)
+        return self.health()
     def start(self):
-        try: self.trace = self.health()
+        try: self.trace = self._first_health()
         except UpstreamError as e:
             if self.tor:
                 raise NetError(f'network = "tor" needs the tor service with its SOCKS port on {self.upstream[0]}:{self.upstream[1]} '
