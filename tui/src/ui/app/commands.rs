@@ -1,7 +1,7 @@
 //! Slash commands: which one runs, and those that change the mode or the settings of the session.
 
 use super::saved::{cwd, NO_CHANGES};
-use super::{App, Block};
+use super::{rules, App, Block};
 use crate::think::Think;
 use crate::turn::ToolScope;
 
@@ -15,7 +15,7 @@ impl App {
             "open" => self.push(Block::Error("/open works in laptop mode only (/mode chat).".into())),
             "compact" => self.meta("This chat is too short to compact."),
             "memory" => self.memory(arg),
-            "diff" | "undo" | "resume" | "dossier" | "copy" if !self.cfg.chat => self.push(Block::Error(format!("/{} works in laptop mode only (/mode chat).", cmd))),
+            "diff" | "undo" | "resume" | "dossier" | "copy" if !self.cfg.chat => self.push(Block::Error(rules::laptop_only(cmd))),
             "diff" => match self.undo.last().map(|s| s.diff(&cwd())) {
                 None => self.meta(NO_CHANGES),
                 Some(d) if d.is_empty() => self.meta("The files are as they were before the last change."),
@@ -23,7 +23,7 @@ impl App {
             },
             "undo" => self.undo(arg),
             // An old chat can hold private text that a session with fewer tools was not meant to have.
-            "resume" | "copy" if self.cfg.tools != ToolScope::Full => self.push(Block::Error(format!("/{} does not work with --tools web, readonly or none.", cmd))),
+            "resume" | "copy" if self.cfg.tools != ToolScope::Full => self.push(Block::Error(rules::all_tools_only(cmd))),
             "resume" => {
                 self.drop_listed_runs();
                 self.resume(arg);
@@ -32,9 +32,7 @@ impl App {
             "copy" => self.copy(arg),
             "clear" => {
                 self.new_chat();
-                self.blocks.clear();
-                self.turn_start = 0;
-                self.top = None;
+                self.clear_blocks();
                 self.meta("Started a new chat. Saved notes and old chats are kept (/memory).");
             }
             "mode" => self.set_mode(arg),
@@ -134,6 +132,11 @@ impl App {
     }
 
     fn show_status(&mut self) {
+        self.meta(self.status());
+    }
+
+    /// The line of `/status`.
+    pub fn status(&self) -> String {
         let mut s = format!(
             "model={} (id {}) | mode={} | profile={} | think={} | minicheck={} | turns={} | MemAvailable={} MiB",
             self.model_label(),
@@ -161,13 +164,14 @@ impl App {
         if self.cfg.low_ram && self.cfg.engine.is_llama_server() {
             s.push_str(" (no effect on this model)");
         }
-        self.meta(s);
+        s
     }
 
     /// Empty history, a new chat file, and the notes and the project as they are now.
     fn new_chat(&mut self) {
         self.history.clear();
         self.undo.clear();
+        self.begin_chat();
         if let Some(m) = &mut self.cfg.memory {
             m.new_chat();
         }

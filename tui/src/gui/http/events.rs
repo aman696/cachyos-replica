@@ -59,6 +59,7 @@ fn message(json: &str) -> Arc<str> {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         lock(&self.state).readers.len()
     }

@@ -149,6 +149,7 @@ impl Server {
     }
 
     /// How many pages listen now. A closed page can count for up to 30 s more.
+    #[cfg(test)]
     pub fn readers(&self) -> usize {
         self.shared.hub.len()
     }
@@ -351,6 +352,10 @@ fn preview_request(side: &write::Side, wire: &mut Wire, preview: &Handler) -> Re
     check_host(&head, side)?;
     if head.method != "GET" && head.method != "HEAD" {
         return Err(Fail::No(405, "method not allowed"));
+    }
+    // As a tab of its own a preview could go to any address; the policy that prevents it belongs to the frame in the app.
+    if head.one("sec-fetch-dest") == Some("document") {
+        return Err(Fail::No(403, "this is shown in the kestrel window only"));
     }
     let range = head.one("range").map(str::to_string);
     let r = preview(Request { method: "GET".into(), path: head.path, query: head.query, body: Vec::new() });

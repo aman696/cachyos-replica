@@ -11,6 +11,8 @@ pub(crate) mod secrets;
 mod store;
 mod words;
 
+pub use chats::Chat;
+
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
@@ -164,6 +166,11 @@ impl Memory {
     /// For `/memory`.
     pub fn list(&self) -> String {
         self.notes().iter().map(|n| format!("{}  {}  {}\n", n.date, n.name, cut(n.text.lines().next().unwrap_or(""), 100))).collect()
+    }
+
+    /// Name and first line of each note, newest first.
+    pub fn note_names(&self) -> Vec<(String, String)> {
+        self.notes().into_iter().map(|n| (n.name, cut(n.text.lines().next().unwrap_or(""), 100))).collect()
     }
 
     fn note_path(&self, name: &str) -> Result<PathBuf, String> {

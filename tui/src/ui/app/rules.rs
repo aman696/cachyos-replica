@@ -1,0 +1,55 @@
+//! What the commands need of the mode and of --tools. The slash commands and the panels of `kestrel gui` both ask here, so
+//! that no way in allows more than the other.
+
+use crate::memory::Memory;
+use crate::turn::{Config, ToolScope};
+use std::path::PathBuf;
+
+pub fn laptop_only(cmd: &str) -> String {
+    format!("/{} works in laptop mode only (/mode chat).", cmd)
+}
+
+pub fn all_tools_only(cmd: &str) -> String {
+    format!("/{} does not work with --tools web, readonly or none.", cmd)
+}
+
+pub fn laptop_with_all_tools(cfg: &Config, cmd: &str) -> Result<(), String> {
+    match (cfg.chat, cfg.tools) {
+        (false, _) => Err(laptop_only(cmd)),
+        (_, ToolScope::Full) => Ok(()),
+        _ => Err(all_tools_only(cmd)),
+    }
+}
+
+/// Files of the laptop go only to a chat that has the laptop's tools.
+pub fn files(cfg: &Config) -> Result<(), String> {
+    match cfg.chat && cfg.tools == ToolScope::Full {
+        true => Ok(()),
+        false => Err("Files can be attached only in laptop mode with all tools (/mode chat).".into()),
+    }
+}
+
+/// `/memory`
+pub fn memory(cfg: &Config) -> Result<&Memory, String> {
+    cfg.mem().ok_or("Memory works in laptop mode only (/mode chat); VM modes save nothing.".into())
+}
+
+/// `/dossier`
+pub fn dossiers(cfg: &Config) -> Result<&Memory, String> {
+    if !cfg.chat {
+        return Err(laptop_only("dossier"));
+    }
+    cfg.mem().ok_or("There is no memory folder for dossiers.".into())
+}
+
+/// `/resume`: an old chat can hold private text that a session with fewer tools was not meant to have.
+pub fn chats(cfg: &Config) -> Result<&Memory, String> {
+    laptop_with_all_tools(cfg, "resume")?;
+    cfg.mem().ok_or("There is no memory folder to resume from.".into())
+}
+
+/// `/schedule`: the data folder, if this session may use schedules: a session with fewer tools must not start or change tasks.
+pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, "schedule").map_err(|e| if cfg.chat { format!("{} Start kestrel without --tools.", e) } else { e })?;
+    cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
+}

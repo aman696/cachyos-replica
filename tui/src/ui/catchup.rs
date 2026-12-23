@@ -157,6 +157,11 @@ pub struct CatchUp {
 }
 
 impl CatchUp {
+    /// With the tasks in the user's data folder.
+    pub fn of(cfg: &Config) -> Self {
+        Self::new(cfg.memory.as_ref().map(|m| Arc::new(Real::new(m)) as Arc<dyn World>))
+    }
+
     pub fn new(world: Option<Arc<dyn World>>) -> Self {
         CatchUp {
             world,
@@ -200,17 +205,23 @@ impl CatchUp {
 
     /// `/schedule run NAME`: also when it is not due, and without a look at the battery, because the user asked for it.
     pub fn run_task(&mut self, app: &mut App, name: String) {
-        if self.world.is_none() || !allowed(&app.cfg) {
-            return app.meta("Scheduled tasks need laptop mode with all tools and a running model.");
+        if let Ok(Some(line)) | Err(line) = self.ask_for(&app.cfg, name) {
+            app.meta(line);
+        }
+    }
+
+    /// The same without a line in the chat. Ok: it runs soon, with a remark if it has to wait.
+    pub fn ask_for(&mut self, cfg: &Config, name: String) -> Result<Option<String>, String> {
+        if self.world.is_none() || !allowed(cfg) {
+            return Err("Scheduled tasks need laptop mode with all tools and a running model.".into());
         }
         let mut asked = lock(&self.asked);
         if asked.contains(&name) || self.shown.as_ref() == Some(&name) {
-            return app.meta(format!("Task \"{}\" is running or waiting already.", clean(&name)));
+            return Err(format!("Task \"{}\" is running or waiting already.", clean(&name)));
         }
-        if self.shown.is_some() {
-            app.meta(format!("Task \"{}\" comes after the present one.", clean(&name)));
-        }
+        let line = self.shown.is_some().then(|| format!("Task \"{}\" comes after the present one.", clean(&name)));
         asked.push_back(name);
+        Ok(line)
     }
 
     pub fn leave(&mut self) {

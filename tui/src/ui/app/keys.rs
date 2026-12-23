@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
 /// A question may appear while the user types: a "y" counts only after this long without another key.
-const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
+pub(super) const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
 pub const WHEEL_LINES: usize = 3;
 
@@ -85,9 +85,9 @@ impl App {
     }
 
     /// Enter: send the prompt, or run a slash command.
-    fn submit(&mut self) -> Action {
+    pub(super) fn submit(&mut self) -> Action {
         let text = self.input.trim().to_string();
-        if self.switching.is_some() && matches!(text.as_str(), "/quit" | "/exit" | "/q") {
+        if self.switching.is_some() && App::wants_to_quit(&text) {
             return Action::Quit;
         }
         if text.is_empty() || self.busy {

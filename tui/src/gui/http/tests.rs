@@ -381,6 +381,11 @@ fn preview_answers() {
     let part = get("GET /id/1/a.mp4", "Range: bytes=2-4\r\n");
     assert_eq!((status(&part), body(&part)), (206, "234"));
     assert!(part.contains("Content-Range: bytes 2-4/10\r\n") && part.contains("Accept-Ranges: bytes\r\n"));
+    // Not as a tab of its own.
+    assert_eq!(status(&get("GET /id/1/", "Sec-Fetch-Dest: document\r\nSec-Fetch-Mode: navigate\r\n")), 403);
+    for dest in ["iframe", "image", "video", "style", "empty"] {
+        assert_eq!(status(&get("GET /id/1/", &format!("Sec-Fetch-Dest: {dest}\r\n"))), 200, "{dest}");
+    }
     // Nothing of the app is here.
     assert_eq!(status(&get("GET /app.js", "")), 404);
 }

@@ -16,6 +16,7 @@ Paths, images and the model launcher are set up for the owner's laptop. On anoth
 | `kestrel` | Laptop mode: normal Qwen, full access to the laptop, normal web |
 | `kestrel deep` | The same, with deep web research (at least 5 searches and 8 pages asked for) |
 | `kestrel dark` | Dark web research over Tor, in the VM. Always the abliterated model |
+| `kestrel gui` | The same chat in a browser page, with a side panel for what Qwen makes ([guide](docs/usage/gui.md)) |
 | `kestrel abl` | Abliterated Qwen in laptop mode |
 | `kestrel watch` | Digest of new feed items, releases and search results ([guide](docs/usage/watch.md)) |
 | `kestrel schedule` | Prompts that run by themselves at set times, read-only ([guide](docs/usage/schedules.md)) |
