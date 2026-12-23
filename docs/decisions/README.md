@@ -17,3 +17,4 @@ Short ADRs: context, decision, consequences. Superseded records stay, marked as 
 | [0011](0011-network-scope.md) | Opt-in internet only through a host filter and Cloudflare WARP; no NIC, no LAN, fail closed | Accepted (network scope) |
 | [0012](0012-tor-network-mode.md) | `network = "tor"`: same filter, names resolved by Tor, v3 .onion only, own circuits per session | Accepted (deep search S1) |
 | [0013](0013-scouts-and-gate.md) | Research scouts (script / agent / hybrid), harness-neutral engine, fail-closed clear-web Tor HTTPS, host gate contract | Accepted (deep search) |
+| [0014](0014-tor-window.md) | Tor window: Tor Browser in a throwaway VM, screen out as RFB, own image from signed packages | Accepted (kestrel gui) |
