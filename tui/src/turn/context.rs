@@ -82,6 +82,9 @@ pub(super) fn summarise(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[j
     let res = written(cfg, &body, cancel);
     match &res {
         Ok(s) => {
+            if let Some(m) = cfg.mem().filter(|_| cfg.tools == ToolScope::Full) {
+                m.save_summary(s);
+            }
             let _ = tx.send(TurnEvent::Compacted { turns: p.turns, summary: s.clone() });
             stage(tx, "compact", "Chat compacted", StageState::Done);
         }
@@ -333,6 +336,18 @@ mod tests {
         let cfg = Config { port, model: "m".into(), chat: true, compact_at: 9000, ..Default::default() };
         let evs = events(&cfg, "go", &long_history(6));
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "ok"), "{:?}", evs);
+    }
+
+    #[test]
+    fn the_summary_is_kept_for_the_search() {
+        for (tools, n) in [(ToolScope::Full, 1), (ToolScope::Web, 0)] {
+            let mut cfg = Config { tools, ..mem_cfg("savedsummary", mock_server(vec![done(SUMMARY, 0)])) };
+            cfg.memory.as_ref().unwrap().save_turn("hello there", "hi", &[]).unwrap();
+            compact_now(&cfg, &long_history(5), &AtomicBool::new(false), &mpsc::channel().0);
+            let m = cfg.memory.as_mut().unwrap();
+            m.new_chat();
+            assert_eq!(m.find_chats("motor pin").len(), n);
+        }
     }
 
     #[test]

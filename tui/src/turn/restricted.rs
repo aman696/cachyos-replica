@@ -267,7 +267,7 @@ mod tests {
             assert_eq!(got, vec![NOT_HERE; calls.len()], "{:?}", tools);
             assert!(!new.exists() && fs::read_to_string(&file).unwrap() == "one");
             assert!(m.list().contains("kept") && !m.list().contains("evil"));
-            let left: Vec<_> = fs::read_dir(m.folder()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            let left: Vec<_> = fs::read_dir(m.folder()).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != "memory.db").collect(); // that is an index of the rest
             assert_eq!(left, ["memory"], "no chat, no schedule");
             assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Files(_) | TurnEvent::Stage { .. })), "no undo, no computer use: {:?}", evs);
         }

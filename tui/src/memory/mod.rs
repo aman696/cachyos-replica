@@ -1,23 +1,24 @@
 //! Memory that lasts between sessions (laptop mode only): one note per Markdown file in `memory/`, and every
 //! finished chat in `chats/`. Plain files the user can read, edit and delete. Lines that look like passwords or keys
 //! are never written. `dossiers/` holds research the user chose to keep: web text, so it never gets into the notes
-//! index or `recall`.
+//! index or `recall`. `memory.db` is only an index of these files (index.rs).
 
 mod chats;
 mod dossiers;
-mod rank;
+mod index;
 mod recall;
 pub(crate) mod secrets;
 mod store;
+mod words;
 
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
-use rank::Doc;
 use secrets::secret_like;
 use std::fs;
 use std::path::{Path, PathBuf};
 use store::{slug, Note};
+use words::search_words;
 
 const INDEX_CAP: usize = 6000;
 
@@ -31,13 +32,14 @@ pub struct Memory {
     pub index: String,
     /// What the newest chats were about, read at the same time.
     pub recent: String,
+    db: index::Shared,
 }
 
 pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"remember","description":"Save one lasting fact, preference or decision of the user or their projects for later sessions. 'name' is a short title; an existing name is replaced. If the fact makes a note with another name out of date, give that name in 'replaces'. Never passwords or keys.","parameters":{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"},"replaces":{"type":"string"}},"required":["name","text"]}}},
- {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words, best with rare ones: names, parts, files, error texts. Returns the best matches with dates; without words the newest chats. It finds words, not meanings: if nothing fits, try once more with 2 or 3 synonyms or other terms before you say that you do not know.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words, best with rare ones: names, parts, files, error texts. Returns the best matches with dates; without words the newest chats. It finds words and their forms, not meanings: if nothing fits, try once more with 2 or 3 synonyms or other terms before you say that you do not know.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
  {"type":"function","function":{"name":"forget","description":"Delete one saved note by its name.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
 ]"#,
     )
@@ -56,7 +58,7 @@ pub fn is_memory_tool(name: &str) -> bool {
 
 impl Memory {
     pub fn open(root: PathBuf) -> Self {
-        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new() };
+        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new(), db: Default::default() };
         m.new_chat();
         m
     }
@@ -116,6 +118,7 @@ impl Memory {
             return Ok(format!("This is already saved as {}.", n.name));
         }
         self.replace("memory", &file, &format!("{}\n", text.trim()))?;
+        self.reindex();
         Ok(format!("Saved as {}.", slug(name)))
     }
 
@@ -133,15 +136,15 @@ impl Memory {
             };
         }
         let notes = self.notes();
-        let doc = |n: &Note| Doc::new(&n.name, &n.text);
-        let Some(this) = notes.iter().find(|n| n.name == new).map(doc) else { return String::new() };
+        // nearly every note is about what the user wants
+        const COMMON: &[&str] = &["user", "users", "prefer", "prefers", "want", "wants", "like", "likes", "use", "uses", "always", "never"];
+        let own = |n: &Note| search_words(&format!("{} {}", n.name, n.text));
+        let Some(this) = notes.iter().find(|n| n.name == new).map(own) else { return String::new() };
+        let telling: Vec<String> = this.iter().filter(|w| !COMMON.contains(&w.as_str())).cloned().collect();
+        let shared = self.indexed(|c| index::notes_with(c, &telling)).unwrap_or_default();
         let alike = notes.iter().filter(|n| n.name != new).find(|n| {
-            let other = doc(n);
-            let (a, b) = (this.stems(), other.stems());
-            // nearly every note is about what the user wants
-            let common = |w: &&&String| ["user", "prefer", "want", "like", "use", "alway", "never"].contains(&w.as_str());
-            let both = a.iter().filter(|w| !common(w) && other.has(w)).count();
-            both >= 2 && both * 2 >= a.len().min(b.len())
+            let both = shared.get(&n.name).copied().unwrap_or(0);
+            both >= 2 && both * 2 >= this.len().min(own(n).len())
         });
         alike.map_or(String::new(), |n| {
             format!(" The note {} ({}) looks similar: \"{}\". If the new one makes it wrong, delete it with forget; if both are true, leave it.", n.name, n.date, cut(n.text.lines().next().unwrap_or(""), 160))
@@ -150,6 +153,7 @@ impl Memory {
 
     pub fn forget(&self, name: &str) -> Result<String, String> {
         fs::remove_file(self.note_path(name)?).map_err(|_| format!("no note named {}", slug(name)))?;
+        self.reindex();
         Ok(format!("Deleted {}.", slug(name)))
     }
 

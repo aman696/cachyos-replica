@@ -12,7 +12,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel: `pdftotext` runs without network, and only once while Qwen reads on in the same PDF.
 - kestrel `open`: a page is also known by its address before a redirect, so reading on no longer fetches it again. IPv6 addresses that are not on the internet (multicast, documentation, 6to4, Teredo, NAT64) are refused.
 - `cachy` exports end at 2,048 files or 512 refused names, so a guest cannot fill the host with empty files.
-- kestrel memory: `recall` compares whole words by their stem and ranks with BM25, so rare words such as part names count most. It shows the turns around a match too, takes at most 3 matches per chat, and asks Qwen to try other words after a weak result.
+- kestrel memory: `recall` and `/resume WORDS` search with SQLite FTS5 in `memory.db`, an index of the notes and chats that kestrel makes again when it is missing or broken; the plain files stay the only source. It compares whole words in all their forms, rare words count most, and newer chats come first if they fit about as well. It shows the turns around a match, takes at most 2 matches per chat, and asks Qwen to try other words after a weak result. The summary of a compacted chat is saved and searched by `/resume WORDS`.
 - kestrel memory: Qwen sees the titles of the newest 8 chats (your questions only, never its answers) at the start of a chat. `/resume WORDS` searches all saved chats.
 - kestrel memory: a turn that you stop or that fails after its first step stays in the chat and is saved, with the steps that were done.
 - kestrel memory: notes carry their date, `remember` can replace an outdated note of another name, and similar notes are pointed out.

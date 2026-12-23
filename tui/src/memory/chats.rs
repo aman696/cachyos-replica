@@ -1,15 +1,17 @@
 //! Saved chats: one JSON line per finished turn in `chats/`, the list for `/resume`, and going on with an old chat.
 
-use super::rank::{scores, search_words, Doc};
+use super::index::find;
 use super::secrets::redact;
+use super::words::search_words;
 use super::{cut, Memory};
 use crate::harness::{iso_utc, Turn};
 use crate::json;
 use crate::sanitize;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Characters of an old chat to go on with, about 55,000 tokens.
 const RESUME_CAP: usize = 200_000;
@@ -39,44 +41,47 @@ impl Memory {
         self.refresh();
     }
 
-    /// The newest saved chats without the open one, newest first. Only the listed files are read.
+    /// The newest saved chats without the open one, newest first.
     pub fn chats(&self) -> Vec<Chat> {
-        self.newest().take(CHATS_LISTED).map(|(c, _)| c).collect()
+        self.digests().into_iter().take(CHATS_LISTED).collect()
     }
 
-    /// The saved chats that fit these words best.
+    /// The saved chats that fit these words best, also by their summary. A word counts by its best place in the chat.
     pub fn find_chats(&self, query: &str) -> Vec<Chat> {
-        let (chats, docs): (Vec<Chat>, Vec<Doc>) = self
-            .newest()
-            .map(|(c, turns)| {
-                let doc = Doc::new(&turns.iter().map(|t| t.user.as_str()).collect::<Vec<_>>().join("\n"), &turns.iter().map(|t| t.assistant.as_str()).collect::<Vec<_>>().join("\n"));
-                (c, doc)
-            })
-            .unzip();
-        let mut v: Vec<(f64, Chat)> = scores(&search_words(query), &docs).into_iter().map(|s| s.0).zip(chats).filter(|x| x.0 > 0.0).collect();
+        let words = search_words(query);
+        let scores = self.indexed(|c| {
+            let mut chat = c.prepare("SELECT chat_id FROM turns WHERE rowid = ?")?;
+            let mut v: HashMap<String, BTreeMap<usize, f64>> = HashMap::new();
+            for h in find(c, &words)?.iter().filter(|h| !h.note) {
+                let own = v.entry(chat.query_row([h.row], |r| r.get(0))?).or_default();
+                for (w, s) in &h.words {
+                    let best = own.entry(*w).or_default();
+                    *best = best.max(*s);
+                }
+            }
+            Ok(v)
+        });
+        let scores = scores.unwrap_or_default();
+        let mut v: Vec<(f64, Chat)> = self.digests().into_iter().filter_map(|c| Some((scores.get(&c.name)?.values().sum(), c))).collect();
         v.sort_by(|a, b| b.0.total_cmp(&a.0)); // of equals the newest stays first
         v.into_iter().map(|x| x.1).take(CHATS_LISTED).collect()
     }
 
-    /// The titles of the newest chats, for the start of a chat. Only words of the user: an answer can hold text from the
-    /// web, which must not get into every new chat.
+    /// The titles of the newest chats, for the start of a chat. Only words of the user: an answer or a summary can hold
+    /// text from the web, which must not get into every new chat.
     pub(super) fn titles(&self) -> String {
-        self.newest().take(TITLES).map(|(c, _)| format!("- {}: {}\n", &c.time[..10], c.title)).collect()
+        self.digests().into_iter().take(TITLES).map(|c| format!("- {}: {}\n", &c.time[..10], c.title)).collect()
     }
 
-    fn newest(&self) -> impl Iterator<Item = (Chat, Vec<Turn>)> + '_ {
-        let mut v: Vec<(SystemTime, String)> = fs::read_dir(self.root.join("chats"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), e.file_name().to_str()?.strip_suffix(".jsonl")?.to_string())))
-            .collect();
-        v.sort_by(|a, b| b.cmp(a));
-        v.into_iter()
-            .filter_map(|(t, name)| {
-                let turns = self.saved(&name).ok()?;
-                Some((Chat { name, time: iso_utc(t).replace('T', " ")[..16].to_string(), title: title(&turns), turns: turns.len() }, turns))
-            })
+    /// All saved chats but the open one, newest first.
+    fn digests(&self) -> Vec<Chat> {
+        let open = self.chat.trim_end_matches(".jsonl");
+        let get = |r: &rusqlite::Row| {
+            let time = UNIX_EPOCH + Duration::from_nanos(r.get::<_, i64>(1)?.max(0) as u64);
+            Ok(Chat { name: r.get(0)?, time: iso_utc(time).replace('T', " ")[..16].to_string(), title: r.get(2)?, turns: r.get::<_, i64>(3)? as usize })
+        };
+        let sql = "SELECT chat_id, updated_ts, title, turn_count FROM chat_digests WHERE chat_id <> ? ORDER BY updated_ts DESC, chat_id DESC";
+        self.indexed(|c| c.prepare(sql)?.query_map([open], get)?.collect()).unwrap_or_default()
     }
 
     /// The turns of one saved chat (never empty), not of the open one.
@@ -116,13 +121,28 @@ impl Memory {
             clean(assistant),
             clean(&tools.join("\n"))
         );
+        self.add_line(&line)
+    }
+
+    /// Keep what a compacted chat was about, so that `/resume WORDS` finds it. A line of its own in the chat file, which is
+    /// no turn. Only for a chat that has turns.
+    pub fn save_summary(&self, summary: &str) {
+        if self.root.join("chats").join(&self.chat).exists() {
+            let time = json::escape_str(&iso_utc(SystemTime::now()).replace('T', " ")[..16]);
+            let _ = self.add_line(&format!("{{\"time\":{},\"summary\":{}}}\n", time, json::escape_str(&redact(summary).0)));
+        }
+    }
+
+    fn add_line(&self, line: &str) -> Result<(), String> {
         let file = self.root.join("chats").join(&self.chat);
-        self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| format!("{}: {}", file.display(), e))
+        self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| format!("{}: {}", file.display(), e))?;
+        self.reindex();
+        Ok(())
     }
 }
 
 /// The first question that says something ("hi buddy" does not), and the last one if the chat went on to something else.
-fn title(turns: &[Turn]) -> String {
+pub(super) fn title(turns: &[Turn]) -> String {
     let line = |t: &Turn| cut(&sanitize::clean(&t.user).split_whitespace().collect::<Vec<_>>().join(" "), TITLE_CHARS);
     let says = |t: &&Turn| t.user != crate::compact::MARK && search_words(&t.user).len() >= 3;
     let first = turns.iter().find(says).unwrap_or(&turns[0]);
@@ -214,6 +234,21 @@ mod tests {
         let before = m.recent.clone();
         m.save_turn("a new question about solar panels", "a", &[]).unwrap();
         assert_eq!(m.recent, before);
+    }
+
+    #[test]
+    fn a_summary_is_searched_but_not_told() {
+        let mut m = mem("summary");
+        m.save_summary("no chat yet");
+        assert!(files(m.root.join("chats")).is_empty());
+        m.save_turn("plan the rover wheels", "ok", &[]).unwrap();
+        m.save_summary("Goal: EVIL-WEB-TEXT about gearboxes\npassword: hunter2");
+        m.save_turn("and the axles", "ok", &[]).unwrap();
+        let name = m.chat.trim_end_matches(".jsonl").to_string();
+        m.new_chat();
+        assert!(m.find_chats("gearbox")[0].name == name && m.find_chats("hunter2").is_empty());
+        assert!(!m.recent.contains("EVIL") && !m.recall("gearbox axles").contains("EVIL"), "{}", m.recent);
+        assert_eq!((m.chats()[0].turns, m.resume(&name).unwrap().0.len()), (2, 2), "it is no turn");
     }
 
     #[test]
