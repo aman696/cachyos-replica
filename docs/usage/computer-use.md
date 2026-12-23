@@ -37,7 +37,7 @@ Looking never asks:
 | `get_app_state` | `window_id`, `find`, `interactive_only`, `offset` | Reads a window. For large ones: only lines with a text, only what can be used, or go on after so many lines |
 | `wait_for` | `window_id`, `text`, `timeout_secs` (at most 10) | Waits until a line with this text is there |
 
-Changing something:
+Changing something. Qwen does not get these one by one, but as the steps of one tool, `steps` (see "Several steps at once"):
 
 | Tool | Parameters | What it does |
 |---|---|---|
@@ -69,7 +69,13 @@ If a window's id is no longer valid, Qwen is told to list the windows again, or 
 
 ### Several steps at once
 
-Qwen can put several actions on the same window into one message. kestrel then waits until the window has come to rest and reports once what changed (seven clicks in the calculator: 1.1 s instead of 3.1 s). If one of them fails, is refused or you decline it, the rest of that row is not done. Each step still asks if it has to (see below).
+Each message of Qwen is a pause of 1 to 4 seconds. With one tool per action it sent one action per message, whatever it was told, so it now gets one tool, `steps`, with a list of up to 25 steps for a window: all fields of a form and its button, or new tab, search, `wait_for` and `get_app_state`. kestrel runs them one after the other and reports once at the end what changed.
+
+- Every step is checked like a single action and still asks if it has to (see below).
+- If a step fails, is refused or you decline it, or if a text that `wait_for` waits for does not appear, the rest is not done; only a `get_app_state` still runs, so that Qwen sees where it stands.
+- `wait_for` does not count the field that Qwen has just typed into: a search word stands there long before the results do.
+
+Measured on 2026-12-23 with a made-up form (three fields and a button), from the yes to the last step: 2.9 s, before that 15.5 s with a pause at each step. Where a step depends on what a page shows, Qwen still has to read first, so a pause between pages stays.
 
 The program shows a small indicator while Qwen acts. `KESTREL_GUI_INDICATOR=0 kestrel` turns it off; you then see less of what Qwen is doing.
 

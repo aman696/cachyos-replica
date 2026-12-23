@@ -12,6 +12,7 @@ mod plan;
 mod prompt;
 mod research;
 mod restricted;
+mod steps;
 #[cfg(test)]
 mod testutil;
 

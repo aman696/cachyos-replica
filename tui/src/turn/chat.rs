@@ -4,6 +4,7 @@ use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs
 use super::consent::acts_on_window;
 use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
+use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
@@ -25,11 +26,11 @@ type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, Str
 
 const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
 
-/// Do these two calls, one right after the other, act on the same window?
+/// Are these two calls, one right after the other, about the same window?
 fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
     // Qwen sometimes sends the number as text
     let window = |c: &engine::ToolCall| {
-        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name))?;
+        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name) || [LOOK, WAIT, steps::NAME].contains(&c.name.as_str()))?;
         let id = args.get("window_id")?;
         id.as_u64().or_else(|| id.as_str()?.trim().parse().ok())
     };
@@ -137,26 +138,54 @@ impl ChatTurn<'_> {
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
     fn run_calls(&mut self, calls: &[engine::ToolCall], tools: &mut Tools) -> Result<(), String> {
-        let mut failed = false; // in this row of actions on one window
-        for (i, c) in calls.iter().enumerate() {
-            if self.cancel.load(Ordering::SeqCst) {
-                return Err("stopped".into());
-            }
-            let more = calls.get(i + 1).is_some_and(|next| in_a_row(c, next));
-            if failed {
-                // the later steps were meant for a window in which the earlier ones had worked
-                let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: not run, an earlier step failed ✗", sanitize::clean(&c.name))));
-                self.msgs.push(crate::web::tool_result_msg(c, ROW_ENDED));
-            } else {
-                failed = !self.run_call(c, more, tools);
-            }
-            failed &= more;
+        for (c, result) in calls.iter().zip(self.run_row(calls, tools)?) {
+            self.msgs.push(crate::web::tool_result_msg(c, &result));
         }
         Ok(())
     }
 
-    /// Run one call, unless it is a repetition or arrived incomplete, and add its result to the messages. Did it go well?
-    fn run_call(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> bool {
+    /// Run calls one after the other and return their results.
+    fn run_row(&mut self, calls: &[engine::ToolCall], tools: &mut Tools) -> Result<Vec<String>, String> {
+        let mut results = Vec::new();
+        let mut failed = false; // in this row of calls about one window
+        for (i, c) in calls.iter().enumerate() {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            let next = calls.get(i + 1).filter(|next| in_a_row(c, next));
+            // before a look or a wait, an action reports by itself
+            let more = acts_on_window(&c.name) && next.is_some_and(|next| acts_on_window(&next.name));
+            if failed && c.name != LOOK {
+                // the later steps were meant for a window in which the earlier ones had worked
+                let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: not run, an earlier step failed ✗", sanitize::clean(&c.name))));
+                results.push(ROW_ENDED.into());
+            } else {
+                let result = if c.name == steps::NAME { self.run_steps(c, tools)? } else { self.run_call(c, more, tools) };
+                failed |= result.starts_with("Error");
+                results.push(result);
+            }
+            failed &= next.is_some();
+        }
+        Ok(results)
+    }
+
+    /// A list of steps: one result for all. It starts with "Error" if one of them failed.
+    fn run_steps(&mut self, c: &engine::ToolCall, tools: &mut Tools) -> Result<String, String> {
+        let list = match steps::apart(c) {
+            Ok(list) => list,
+            Err(why) => {
+                let _ = self.tx.send(TurnEvent::Activity("⚙ steps ✗".into()));
+                return Ok(why);
+            }
+        };
+        let results = self.run_row(&list, tools)?;
+        let lines: Vec<String> = results.iter().enumerate().map(|(i, r)| format!("{}. {}", i + 1, r)).collect();
+        let bad = results.iter().position(|r| r.starts_with("Error"));
+        Ok(bad.map_or(String::new(), |i| format!("Error in step {}:\n", i + 1)) + &lines.join("\n"))
+    }
+
+    /// Run one call, unless it is a repetition or arrived incomplete, and return its result.
+    fn run_call(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> String {
         let (label, result) = if self.guard.blocks(c) {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
@@ -173,8 +202,7 @@ impl ChatTurn<'_> {
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
         };
         let _ = self.tx.send(TurnEvent::Activity(label));
-        self.msgs.push(crate::web::tool_result_msg(c, &result));
-        !result.starts_with("Error")
+        result
     }
 }
 
@@ -397,6 +425,12 @@ mod tests {
         assert_eq!(results, ["done", "Error: no", "Error: not run", "Error: not run", "done", "done"]);
         let (ran, results) = run(&[("click", bad), ("click", other), ("click", other)], "bad");
         assert_eq!((ran.as_str(), results.join("|").as_str()), (".+.", "Error: no|done|done"), "another window is another row");
+        // waiting and looking belong to it: what comes after a page that did not open was meant for that page
+        let missing = r#"{"window_id":7,"text":"bad"}"#;
+        let (ran, results) = run(&[("click", a), ("wait_for", missing), ("click", a), ("get_app_state", a), ("click", a), ("click", other)], "bad");
+        assert_eq!((ran.as_str(), results.join("|").as_str()), ("....", "done|Error: no|Error: not run|done|Error: not run|done"), "a look after the failure still runs");
+        let (_, results) = run(&[("click", bad), ("wait_for", a), ("click", a)], "bad");
+        assert_eq!(results, ["Error: no", "Error: not run", "Error: not run"]);
     }
 
     #[test]

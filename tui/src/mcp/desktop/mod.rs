@@ -39,6 +39,8 @@ pub(super) struct Desk {
     last: Option<Reading>,
     /// Actions whose effect Qwen was not told yet.
     batch: Option<Batch>,
+    /// The window that text was last typed into, and the text.
+    typed: Option<(u64, String)>,
     /// All text the last call read from the screen, as it came; the window's program and title first.
     raw: String,
 }

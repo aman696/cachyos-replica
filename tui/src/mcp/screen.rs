@@ -233,9 +233,15 @@ pub(super) fn listing(items: &[Item], view: &View) -> String {
 }
 
 /// The lines with this text, for `wait_for`. No text is in no line: waiting for nothing must not look like a success.
-pub(super) fn matching(items: &[Item], text: &str) -> Vec<String> {
+pub(super) fn matching<'a>(items: impl IntoIterator<Item = &'a Item>, text: &str) -> Vec<String> {
     let text = text.trim().to_lowercase();
-    items.iter().filter(|_| !text.is_empty()).map(Item::line).filter(|l| l.to_lowercase().contains(&text)).collect()
+    items.into_iter().filter(|_| !text.is_empty()).map(Item::line).filter(|l| l.to_lowercase().contains(&text)).collect()
+}
+
+/// Is this the field with the text that was just typed?
+pub(super) fn is_echo(item: &Item, typed: &str) -> bool {
+    let start: String = typed.trim().to_lowercase().chars().take(30).collect(); // a long line is cut
+    item.editable && !start.is_empty() && item.line().to_lowercase().contains(&start)
 }
 
 /// What an action changed; None if nothing that can be seen.

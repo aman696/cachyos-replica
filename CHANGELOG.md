@@ -7,6 +7,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel, computer use: Qwen sends a whole list of steps at once (tool `steps`) instead of pausing after every click. Each step is still checked and asked about like a single one. A step that fails, or a page that does not appear, stops the rest. `wait_for` no longer takes the search word in its own field for the results.
+- kestrel `/copy`: a clipboard program that hangs no longer uses up the time of the next one.
 - The big source files are split by responsibility (`tui/src/*/`, `vm/launcher/`, `scripts/kestrel_watch/`; in deepscout the scout, agent, gate and tests).
 - Several kestrel windows share one Qwen: it stops with the last of them, and only if kestrel started it.
 - Leaving laptop mode for a VM mode starts a new chat.

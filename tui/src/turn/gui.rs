@@ -32,10 +32,13 @@ pub fn stop_mcp() {
     drop(old); // waits for the servers, without the lock
 }
 
-/// The servers' tools, and `plan` if there are windows to act on.
+/// The servers' tools; if there are windows to act on, `plan` and `steps` stand for the single actions.
 fn offered(m: &Mcp) -> Vec<json::Val> {
     let mut defs = m.tool_defs();
-    if crate::mcp::PRESET_ACTS.iter().any(|t| m.is_tool(t)) {
+    let single = |d: &json::Val| d.get("function").and_then(|f| f.get_str("name")).is_some_and(super::consent::acts_on_window);
+    if defs.iter().any(single) {
+        defs.retain(|d| !single(d));
+        defs.push(super::steps::tool_def(|t| m.is_tool(t)));
         defs.push(super::plan::tool_def());
     }
     defs
@@ -164,7 +167,7 @@ mod tests {
         let (c, _) = cfg(vec![done("a", 0)]);
         let (tx, _rx) = mpsc::channel();
         let lent = Lent::get(&c, &AtomicBool::new(false), &tx).unwrap();
-        assert_eq!(lent.defs().len(), 6, "with plan and wait_for");
+        assert_eq!(lent.defs().len(), 5, "two to read, wait_for, plan and steps");
         stop_mcp();
         drop(lent);
         assert!(lock(&MCP).mcp.is_none() && log().matches("end mcp").count() == 2, "{}", log());

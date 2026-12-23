@@ -290,6 +290,13 @@ fn waiting_for_a_text() {
     let out = on(&mut m, "wait_for", r#""text":"nope","timeout_secs":1"#);
     assert!(out.starts_with("Error: no line with \"nope\" appeared within 1 s.") && t.elapsed() < Duration::from_secs(4), "{}", out);
     assert!(m.screen_text().matches("Page ready").count() == 1, "only the last reading is kept");
+    // the text that was just typed is no sign that the page with it is there
+    on(&mut m, "set_value", r#""target":"text box #1","value":"page ready?""#);
+    set(&mut m, r#"{"ready":0,"appear":3}"#);
+    assert_eq!(on(&mut m, "wait_for", r#""text":"page ready""#), "label \"Page ready\"");
+    // but it is not an error either if there is nothing else
+    let out = on(&mut m, "wait_for", r#""text":"ready?","timeout_secs":1"#);
+    assert!(out.starts_with("text box") && out.contains("only in the field you typed into"), "{}", out);
     // the user stops
     let stop = AtomicBool::new(false);
     let t = Instant::now();
