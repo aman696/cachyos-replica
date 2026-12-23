@@ -2,7 +2,7 @@
 
 use super::context::{compact_limit, shorten};
 use super::prompt::chat_msgs;
-use super::{stage, Config, StageState, TurnEvent};
+use super::{stage, Config, Page, StageState, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{self, RouteDecision, Turn};
 use crate::think::Think;
@@ -236,11 +236,22 @@ fn approve(cfg: &Config, dec: &RouteDecision, job: &Job, tx: &Sender<TurnEvent>)
     Ok(())
 }
 
+/// The pages for the user's panel. The gate has let them through, and the answer is written from the same texts.
+fn with_quotes(pages: &[harness::PageText], notes: &[harness::Note]) -> Vec<Page> {
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    let quotes = |url: &str| notes.iter().filter(|n| same(&n.url, url) && !n.quote.trim().is_empty()).map(|n| n.quote.clone()).collect();
+    pages.iter().map(|p| (p.url.clone(), p.text.clone(), quotes(&p.url))).collect()
+}
+
+/// Only after the gate has passed and the user has agreed.
 fn write_answer(prompt: &str, dec: &RouteDecision, job: &Job, notes_n: u64, history: &[Turn], chat: &mut harness::Chat, tx: &Sender<TurnEvent>) -> Result<String, String> {
     let pages = harness::load_page_texts(&job.dir);
     let unread = harness::load_unread(&job.gate);
     stage(tx, "answer", format!("Reading {} full pages and {} notes", pages.len(), notes_n), StageState::Running);
     let notes = harness::load_dossier_notes(&job.dir.join("clean"), &job.gate);
+    if !pages.is_empty() {
+        let _ = tx.send(TurnEvent::Pages(with_quotes(&pages, &notes)));
+    }
     let (mut answer, sources) = harness::synthesize_answer(prompt, &dec.query, &notes, &pages, &unread, history, chat)?;
     if notes.is_empty() && pages.is_empty() && unread.is_empty() {
         let _ = tx.send(TurnEvent::Token(answer.clone()));
@@ -447,5 +458,33 @@ mod tests {
         assert!(!log.contains("build"), "{}", log);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "builder", .. })));
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.ends_with(&format!("`cachy-research build {}`", name))), "{:?}", evs);
+    }
+
+    #[test]
+    fn pages_come_only_after_the_gate_and_the_yes() {
+        let Some(d) = isolated("research", "pages_come_only_after_the_gate_and_the_yes") else { return };
+        let gate = |ok: bool| {
+            let job = [
+                ("gate.json", format!(r#"{{"ok":{},"notes":1}}"#, ok)),
+                ("clean/dossier.jsonl", r#"{"id":1,"claim":"c","quote":"the pin is 17","url":"https://a.com"}"#.into()),
+                ("page_texts.jsonl", "{\"url\":\"https://a.com/\",\"text\":\"So the pin is 17.\"}\n{\"url\":\"https://b.com/\",\"text\":\"Other.\"}".into()),
+                ("gate.md", "x".into()),
+            ];
+            let files: String = job.iter().map(|(f, t)| format!("cat > jobs/$2/{} <<'EOF'\n{}\nEOF\n", f, t)).collect();
+            script(&d.join("bin/cachy-research"), &format!("#!/usr/bin/bash\ncd \"$KESTREL_TEST_DIR\"\n[ $1 = run ] || exit 0\nmkdir -p jobs/$2/clean\n{}", files));
+        };
+        let route = r#"{"route":"web","profile":"short","query":"q","needs_research":"web","reason":""}"#;
+        for (ok, yes, want) in [(true, true, true), (true, false, false), (false, true, false)] {
+            gate(ok);
+            let port = mock_server(vec![done(route, 0), done("It is 17.", 0)]);
+            let cfg = Config { port, model: "m".into(), repo_root: d.clone(), strict_confirm: true, ..Default::default() };
+            let (evs, _) = talk(&cfg, "which pin?", &[], Some(yes));
+            let at = evs.iter().position(|e| matches!(e, TurnEvent::Pages(_)));
+            assert_eq!(at.is_some(), want, "gate {} yes {}: {:?}", ok, yes, evs);
+            if let Some(TurnEvent::Pages(p)) = at.map(|i| &evs[i]) {
+                assert_eq!(p[..], [("https://a.com/".to_string(), "So the pin is 17.".to_string(), vec!["the pin is 17".to_string()]), ("https://b.com/".into(), "Other.".into(), vec![])]);
+                assert!(at < evs.iter().position(|e| matches!(e, TurnEvent::Token(_))));
+            }
+        }
     }
 }

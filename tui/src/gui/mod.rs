@@ -1,6 +1,329 @@
-//! `kestrel gui`: the state of the TUI in a browser page. Design: docs/superpowers/specs/2026-12-24-kestrel-gui-design.md
-#![allow(dead_code)] // skeleton: goes away with the core task
+//! `kestrel gui`: the chat of the TUI in a browser page. Design: docs/superpowers/specs/2026-12-24-kestrel-gui-design.md
+//!
+//! - here: the loop, which owns `App` like the one of the screen (`ui/mod.rs`) and shares its rounds (`ui/work.rs`)
+//! - `http.rs`: the two servers; `api.rs`, `data.rs`: requests; `wire.rs`: `App` as JSON; `uploads.rs`
+//! - `artifacts.rs`: what Qwen made; `html.rs`: Markdown to HTML; `page/`: the page
 
+mod api;
 mod artifacts;
+mod data;
 mod html;
 mod http;
+mod uploads;
+mod wire;
+
+use crate::json::escape_str;
+use crate::model::Switcher;
+use crate::turn::{Config, ToolScope};
+use crate::ui::app::{Action, App};
+use crate::ui::{act, CatchUp, Work, FRAME};
+use api::{refuse, status, Api, Ask, Call, Refused, Reply, Told};
+use artifacts::Artifacts;
+use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+use wire::{View, Wire};
+
+/// Between two messages to the page: at most 12 a second, and fewer when they are big.
+const PAUSE: Duration = Duration::from_millis(85);
+const PAUSE_MAX: Duration = Duration::from_millis(400);
+
+/// All that the page shows. The loop changes it; a new page reads it for its first message. Never locked during a push,
+/// and always changed before it: a page that comes in between then gets a change twice, but never misses one.
+struct Desk {
+    app: App,
+    wire: Wire,
+    artifacts: Artifacts,
+    /// Address of the preview server.
+    preview: String,
+    stopping: bool,
+    /// To be shown in the panel with the next message.
+    opens: Vec<String>,
+    last_open: Option<String>,
+    /// `App::chat_no` of the chat that the artifacts belong to.
+    chat_no: u64,
+    /// The question that the page has.
+    asked: Option<u64>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Desk {
+    fn new(app: App, artifacts: Artifacts) -> Self {
+        let chat_no = app.chat_no();
+        Desk { app, wire: Wire::new(), artifacts, preview: String::new(), stopping: false, opens: Vec::new(), last_open: None, chat_no, asked: None }
+    }
+
+    fn first(&self) -> String {
+        self.wire.full(&View { app: &self.app, artifacts: &self.artifacts, stopping: self.stopping, preview: &self.preview })
+    }
+
+    fn messages(&mut self) -> Vec<String> {
+        let mut out = self.wire.update(&View { app: &self.app, artifacts: &self.artifacts, stopping: self.stopping, preview: &self.preview });
+        out.extend(self.opens.drain(..).map(|id| format!(r#"{{"t":"open","artifact":{}}}"#, escape_str(&id))));
+        let question = self.app.question().map(|q| q.0);
+        if question.is_some() && question != self.asked {
+            self.app.question_shown();
+        }
+        self.asked = question;
+        out
+    }
+
+    /// What was made in a chat goes with it. True: something has changed.
+    fn look_at_artifacts(&mut self) -> bool {
+        if self.app.chat_no() != self.chat_no {
+            self.chat_no = self.app.chat_no();
+            self.artifacts.clear();
+            self.opens.clear();
+            self.last_open = None;
+        }
+        let news = self.artifacts.news();
+        // pages of the VM are only listed
+        let open = news.open.filter(|_| self.app.cfg.chat);
+        let changed = news.changed || open.is_some();
+        if let Some(id) = open {
+            self.last_open = Some(id.clone());
+            self.opens.push(id);
+        }
+        changed
+    }
+
+    /// `/open` for something that needs no program started again: the one that was open last, else the newest.
+    fn last_artifact(&self) -> Option<String> {
+        let list = self.artifacts.list();
+        let list = list.as_arr()?;
+        let last = list.iter().find(|a| self.last_open.is_some() && a.get_str("id") == self.last_open.as_deref()).or(list.last())?;
+        (last.get_str("kind") != Some("server")).then(|| last.get_str("id").map(str::to_string)).flatten()
+    }
+
+    /// Err: nothing new can start now.
+    fn idle(&self) -> Result<(), Refused> {
+        match (&self.app.switching, self.app.busy) {
+            (Some(m), _) => refuse(409, format!("The model {} is still starting. Send it when it is ready, or stop first.", m)),
+            (_, true) => refuse(409, "Qwen is still working. Wait for the answer, or stop it first."),
+            _ => Ok(()),
+        }
+    }
+
+    /// One request of the page. The bool: leave now.
+    fn handle<S: Switcher>(&mut self, ask: Ask, w: &mut Work<S>) -> (Reply, bool) {
+        match self.do_it(ask, w) {
+            Ok((told, leave)) => (Ok(told), leave),
+            Err(e) => (Err(e), false),
+        }
+    }
+
+    fn do_it<S: Switcher>(&mut self, ask: Ask, w: &mut Work<S>) -> Result<(Told, bool), Refused> {
+        let app = &mut self.app;
+        if w.quit_after_stop && !matches!(ask, Ask::Config | Ask::Status | Ask::Stop | Ask::Confirm { .. } | Ask::Quit) {
+            return refuse(409, "kestrel is ending.");
+        }
+        let told = match ask {
+            Ask::Config => Told::Config(Box::new(app.cfg.clone())),
+            Ask::Status => Told::Text(app.status()),
+            Ask::Send(text) => {
+                // leaving works while a model starts, as on the screen
+                if app.switching.is_none() || !App::wants_to_quit(&text) {
+                    self.idle()?;
+                }
+                return self.send(&text, w);
+            }
+            Ask::New => {
+                self.idle()?;
+                return self.send("/clear", w);
+            }
+            Ask::See { path, name, question } => {
+                self.idle()?;
+                let action = self.app.see_image(path, &name, &question).map_err(status(403))?;
+                return Ok((Told::Done, act(&mut self.app, action, w)));
+            }
+            // Esc. During a question it says no and ends the turn, too.
+            Ask::Stop => {
+                if app.busy {
+                    act(app, Action::Cancel, w);
+                } else {
+                    w.catchup.stop_by_user(app);
+                }
+                Told::Done
+            }
+            Ask::Confirm { id, yes } => app.answer_question(id, yes).map(|()| Told::Done).map_err(status(409))?,
+            Ask::Resume(name) => {
+                self.idle()?;
+                crate::ui::app::rules::chats(&self.app.cfg).map_err(status(403))?;
+                self.app.open_chat(&name).map(|()| Told::Done).map_err(status(404))?
+            }
+            Ask::SaveDossier(name) => {
+                self.idle()?;
+                crate::ui::app::rules::dossiers(&self.app.cfg).map_err(status(403))?;
+                Told::Text(self.app.save_last_answer(&name).map_err(status(400))?)
+            }
+            Ask::RunTask(name) => {
+                crate::ui::app::rules::schedule_root(&app.cfg).map_err(status(403))?;
+                let name = app.scheduled(&name).map_err(status(404))?;
+                w.catchup.ask_for(&app.cfg, name).map_err(status(409))?.map_or(Told::Done, Told::Text)
+            }
+            Ask::Snippet { lang, text } => {
+                if !app.cfg.chat {
+                    return refuse(403, "Code is shown in the panel in laptop mode only: nothing from the VM may run in your browser.");
+                }
+                if !app.holds_code(&text) {
+                    return refuse(403, "This code is not from an answer of the present chat.");
+                }
+                Told::Id(self.artifacts.snippet(&lang, &text).map_err(status(400))?)
+            }
+            Ask::Quit => return Ok((Told::Done, act(app, Action::Quit, w))),
+        };
+        Ok((told, false))
+    }
+
+    fn send<S: Switcher>(&mut self, text: &str, w: &mut Work<S>) -> Result<(Told, bool), Refused> {
+        let action = self.app.send_line(text).map_err(status(403))?;
+        if action == Action::OpenLast {
+            if let Some(id) = self.last_artifact() {
+                self.opens.push(id);
+                return Ok((Told::Done, false));
+            }
+        }
+        Ok((Told::Done, act(&mut self.app, action, w)))
+    }
+}
+
+/// When the next message may go out.
+struct Pace(Instant);
+
+impl Pace {
+    fn sent(&mut self, bytes: usize) {
+        self.0 = Instant::now() + (PAUSE + Duration::from_micros(bytes as u64 / 2)).min(PAUSE_MAX);
+    }
+}
+
+/// Until the user quits. `push` sends one message to every page.
+fn serve<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, w: &mut Work<S>, stop: &AtomicBool, push: &dyn Fn(&str)) {
+    let (mut pace, mut dirty) = (Pace(Instant::now()), true);
+    loop {
+        let first = calls.recv_timeout(FRAME);
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            stop.store(true, Ordering::SeqCst); // cannot happen while the server runs
+            thread::sleep(FRAME);
+        }
+        let mut replies = Vec::new();
+        let mut out = Vec::new();
+        let mut leave;
+        {
+            let d = &mut *lock(desk);
+            let r = w.leaving(&mut d.app, stop);
+            (dirty, leave) = (dirty || r.changed, r.leave);
+            for call in first.ok().into_iter().chain(calls.try_iter()) {
+                if leave || Instant::now() >= call.until {
+                    continue; // without a reply: the page is told that nothing was done
+                }
+                let (reply, now) = d.handle(call.ask, w);
+                leave |= now;
+                replies.push((call.reply, reply));
+            }
+            if !leave {
+                let r = w.round(&mut d.app);
+                (dirty, leave) = (dirty || r.changed, r.leave);
+                if !r.pages.is_empty() && !d.app.cfg.chat {
+                    d.artifacts.pages(r.pages);
+                }
+                if let Some(a) = r.answer.filter(|_| d.app.cfg.chat && d.app.cfg.tools == ToolScope::Full) {
+                    d.artifacts.look_into(&a, &d.app.cfg.work_dir());
+                }
+            }
+            d.stopping = leave || w.quit_after_stop;
+            dirty |= d.look_at_artifacts();
+            // what the user did shows at once
+            if !replies.is_empty() || leave || (dirty && Instant::now() >= pace.0) {
+                out = d.messages();
+                dirty = false;
+            }
+        }
+        if !out.is_empty() {
+            pace.sent(out.iter().map(String::len).sum());
+        }
+        out.iter().for_each(|m| push(m));
+        for (to, reply) in replies {
+            let _ = to.send(reply);
+        }
+        if leave {
+            return push(r#"{"t":"bye"}"#);
+        }
+    }
+}
+
+/// The loop with the threads beside it. They have ended when it returns.
+fn serve_with<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, engine: &Mutex<S>, catchup: CatchUp, stop: &AtomicBool, push: &dyn Fn(&str)) {
+    thread::scope(|sc| {
+        let mut w = Work::new(sc, engine, catchup);
+        serve(desk, calls, &mut w, stop, push);
+        w.end();
+    })
+}
+
+/// In the user's browser. It stays open when kestrel ends.
+fn open_browser(url: &str) -> io::Result<()> {
+    let mut c = Command::new("xdg-open");
+    let mut child = c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    // Some setups keep it running as long as the browser. A builder, because thread::spawn panics when there is no room.
+    thread::Builder::new().stack_size(256 << 10).spawn(move || child.wait()).map(drop)
+}
+
+/// The page with its servers. `serve_until_quit` needs the engine; everything before works without.
+struct Gui {
+    server: http::Server,
+    desk: Arc<Mutex<Desk>>,
+    api: Arc<Api>,
+    calls: Receiver<Call>,
+    catchup: CatchUp,
+}
+
+impl Gui {
+    fn start(cfg: Config) -> io::Result<Gui> {
+        let catchup = CatchUp::of(&cfg);
+        let artifacts = Artifacts::start();
+        let (tx, calls) = mpsc::channel();
+        let api = Arc::new(Api::new(tx, artifacts.clone()));
+        let desk = Arc::new(Mutex::new(Desk::new(App::new(cfg).for_page(), artifacts.clone())));
+        let (a, d, previews) = (api.clone(), desk.clone(), artifacts.clone());
+        let server = http::Server::start(Arc::new(move |r| a.answer(&r)), Arc::new(move |r| previews.serve(&r)), Arc::new(move || lock(&d).first()))?;
+        artifacts.set_port(server.preview);
+        lock(&desk).preview = format!("http://127.0.0.1:{}", server.preview);
+        Ok(Gui { server, desk, api, calls, catchup })
+    }
+
+    /// The servers end with it, and wait a moment so that the last message gets out.
+    fn serve_until_quit<S: Switcher>(self, engine: &Mutex<S>, stop: &AtomicBool) {
+        serve_with(&self.desk, &self.calls, engine, self.catchup, stop, &|m| self.server.push(m));
+        self.api.uploads.close();
+    }
+}
+
+/// Run the page until the user quits. `stop` is set by the signals. No switch of the model runs any more afterwards.
+pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool, open: bool) -> io::Result<()> {
+    let gui = Gui::start(cfg)?;
+    // not println!, which panics when the terminal is closed
+    let _ = writeln!(
+        io::stdout(),
+        "kestrel gui: http://127.0.0.1:{}/#k={}\nWhoever has this address controls kestrel, so keep it to yourself. Ctrl-C ends kestrel.",
+        gui.server.app, gui.server.key
+    );
+    if open {
+        // the list of processes shows this address, so it holds a code for one use and not the key
+        if let Err(e) = open_browser(&gui.server.login_url()) {
+            let _ = writeln!(io::stderr(), "kestrel: no browser opened (xdg-open: {}); open the address above yourself", e);
+        }
+    }
+    gui.serve_until_quit(engine, stop);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

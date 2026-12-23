@@ -1,0 +1,173 @@
+//! `/api/get`: the data of the menus and panels. Nothing here changes the chat.
+
+use super::api::{refuse, status, Api, Ask, Refused, Told};
+use super::http::Request;
+use super::html;
+use crate::json::{self, Val};
+use crate::sanitize::clean;
+use crate::ui::app::{rules, saved, schedule as tasks};
+use crate::{attach, engine, schedule};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CHATS: usize = 60;
+const FILES: usize = 12;
+/// An older list is still used, and made again beside it.
+const FRESH: Duration = Duration::from_secs(15);
+
+type Listed = Arc<Mutex<Option<(Instant, Arc<Vec<String>>)>>>;
+
+/// The files of the working folder, for `@path`.
+#[derive(Default)]
+pub struct FileList {
+    list: Listed,
+    /// Held by whoever makes the list.
+    making: Arc<Mutex<()>>,
+}
+
+impl FileList {
+    fn get(&self) -> Arc<Vec<String>> {
+        let known = |l: &Listed| l.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let make = |list: &Listed| {
+            let files = Arc::new(attach::list(&std::env::current_dir().unwrap_or_default()));
+            *list.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), files.clone()));
+            files
+        };
+        if let Some((at, files)) = known(&self.list) {
+            if at.elapsed() > FRESH {
+                let (list, making) = (self.list.clone(), self.making.clone());
+                // a panic for want of threads must not come from here: then the old list stays
+                let _ = thread::Builder::new().spawn(move || {
+                    if let Ok(_one) = making.try_lock() {
+                        make(&list);
+                    }
+                });
+            }
+            return files;
+        }
+        let _one = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        known(&self.list).map_or_else(|| make(&self.list), |(_, files)| files)
+    }
+}
+
+fn s(t: &str) -> Val {
+    Val::Str(clean(t))
+}
+
+fn obj<const N: usize>(fields: [(&str, Val); N]) -> Val {
+    Val::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn list<T>(items: impl IntoIterator<Item = T>, one: impl Fn(T) -> Val) -> Val {
+    Val::Arr(items.into_iter().map(one).collect())
+}
+
+fn page(md: &str) -> Val {
+    obj([("html", Val::Str(html::render(&clean(md))))])
+}
+
+fn names(items: Vec<(String, String)>) -> Val {
+    list(items, |(name, about)| obj([("name", s(&name)), ("about", s(&about))]))
+}
+
+fn models() -> Val {
+    let one = |m: engine::Model| {
+        obj([
+            ("name", s(&m.name)),
+            ("description", s(&m.description)),
+            ("abliterated", Val::Bool(m.abliterated)),
+            ("server", Val::Bool(m.is_llama_server())),
+            ("ctx", Val::Num(m.ctx.into())),
+        ])
+    };
+    obj([
+        ("models", list(engine::models(), one)),
+        ("skipped", list(engine::skipped_models(), |(name, why)| obj([("name", s(&name)), ("why", s(&why))]))),
+        ("default", engine::default_model().map_or(Val::Null, |m| s(&m.name))),
+    ])
+}
+
+impl Api {
+    pub(super) fn get(&self, r: &Request) -> Result<String, Refused> {
+        let (what, q, name) = (r.arg("what"), r.arg("q").trim(), r.arg("name"));
+        let v = match what {
+            "models" => models(),
+            "source" => self.source(r)?,
+            "status" => match self.ask(Ask::Status)? {
+                Told::Text(t) => obj([("text", s(&t))]),
+                _ => return refuse(500, "no status"),
+            },
+            "chats" => {
+                let cfg = self.config()?;
+                let m = rules::chats(&cfg).map_err(status(403))?;
+                let chats = if q.is_empty() { m.newest_chats(CHATS) } else { m.best_chats(q, CHATS) };
+                let one = |c: crate::memory::Chat| obj([("name", Val::Str(c.name)), ("time", s(&c.time)), ("title", s(&c.title)), ("turns", Val::Num(c.turns as f64))]);
+                obj([("chats", list(chats, one))])
+            }
+            "files" => {
+                rules::files(&self.config()?).map_err(status(403))?;
+                let files = self.files.get();
+                let one = |p: String| obj([("token", Val::Str(attach::token(&p))), ("path", Val::Str(p))]);
+                obj([("files", list(attach::best(&files, q, FILES), one)), ("partial", Val::Bool(files.len() >= attach::LIST_MAX))])
+            }
+            "notes" | "note" => {
+                let cfg = self.config()?;
+                let m = rules::memory(&cfg).map_err(status(403))?;
+                match what {
+                    "note" => page(&m.show(name).map_err(status(404))?),
+                    _ => obj([("text", s(&saved::note_list(m))), ("notes", names(m.note_names())), ("folder", s(&m.folder().to_string_lossy()))]),
+                }
+            }
+            "dossiers" | "dossier" => {
+                let cfg = self.config()?;
+                let m = rules::dossiers(&cfg).map_err(status(403))?;
+                match what {
+                    "dossier" => page(&m.show_dossier(name).map_err(status(404))?),
+                    _ => obj([("dossiers", names(m.dossier_names()))]),
+                }
+            }
+            "schedule" => {
+                let root = rules::schedule_root(&self.config()?).map_err(status(403))?;
+                let one = |t: schedule::Task| {
+                    obj([
+                        ("name", s(&t.name)),
+                        ("when", s(&schedule::when_text(&t.when))),
+                        ("state", s(&tasks::state(&root, &t))),
+                        ("tools", s(tasks::scope(t.tools))),
+                        ("paused", Val::Bool(t.paused)),
+                    ])
+                };
+                let run = |r: schedule::RunSummary| obj([("file", s(&r.file)), ("time", Val::Num(r.time as f64)), ("name", s(&r.name))]);
+                // a mistake in schedules.toml is for the user to repair
+                obj([("tasks", list(schedule::list(&root).map_err(status(409))?, one)), ("inbox", list(schedule::inbox_unread(&root), run))])
+            }
+            "run" => {
+                let root = rules::schedule_root(&self.config()?).map_err(status(403))?;
+                // show_run takes a number, too, which would be another file as soon as a new result comes
+                if !tasks::is_run(name) {
+                    return refuse(400, "\"name\" must be the file of a result");
+                }
+                page(&schedule::show_run(&root, name).map_err(status(404))?)
+            }
+            _ => return refuse(400, format!("unknown data {:?}", what)),
+        };
+        Ok(v.to_json())
+    }
+
+    fn source(&self, r: &Request) -> Result<Val, Refused> {
+        let id = r.arg("artifact");
+        let known = self.artifacts.list();
+        let Some(a) = known.as_arr().into_iter().flatten().find(|a| a.get_str("id") == Some(id)) else { return refuse(404, "This artifact is gone.") };
+        let version = match r.arg("version") {
+            "" => a.get("versions").and_then(Val::as_u64).unwrap_or(1) as usize,
+            n => n.parse().map_err(|_| Refused(400, "\"version\" must be a number".into()))?,
+        };
+        let (text, lang) = self.artifacts.source(id, version).map_err(|e| {
+            // the store knows no numbers
+            let status = if e.contains("too long") { 413 } else if e.contains("any more") { 404 } else { 415 };
+            Refused(status, e)
+        })?;
+        Ok(obj([("text", json::Val::Str(text)), ("lang", s(&lang))]))
+    }
+}

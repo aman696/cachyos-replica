@@ -1,28 +1,17 @@
 //! `/schedule`: the scheduled tasks and their results, and the line at the start that says that results are waiting.
 
-use super::{Action, App, Block};
+use super::{rules, Action, App, Block};
 use crate::sanitize;
 use crate::schedule::{self, Task};
 use crate::turn::ToolScope;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const USAGE: &str = "Usage: /schedule, /schedule inbox, /schedule open NUMBER, /schedule pause|resume|delete|run NAME";
 
 impl App {
-    /// The data folder, if this session may use schedules: a session with fewer tools must not start or change tasks.
-    fn schedule_root(&self) -> Result<PathBuf, String> {
-        if !self.cfg.chat {
-            return Err("/schedule works in laptop mode only (/mode chat).".into());
-        }
-        if self.cfg.tools != ToolScope::Full {
-            return Err("/schedule does not work with --tools web, readonly or none. Start kestrel without --tools.".into());
-        }
-        self.cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
-    }
-
     /// For App::new: one line when results of scheduled tasks are waiting.
     pub(super) fn with_schedule_banner(mut self) -> Self {
-        let n = self.schedule_root().map_or(0, |root| schedule::inbox_unread(&root).len());
+        let n = rules::schedule_root(&self.cfg).map_or(0, |root| schedule::inbox_unread(&root).len());
         if n > 0 {
             self.meta(format!("{} scheduled task update{} waiting — view with /schedule inbox", n, if n == 1 { "" } else { "s" }));
         }
@@ -30,7 +19,7 @@ impl App {
     }
 
     pub(super) fn schedule(&mut self, arg: &str) -> Action {
-        match self.schedule_root().and_then(|root| self.schedule_command(&root, arg)) {
+        match rules::schedule_root(&self.cfg).and_then(|root| self.schedule_command(&root, arg)) {
             Ok(action) => action,
             Err(e) => {
                 self.push(Block::Error(sanitize::clean(&e)));
@@ -49,37 +38,23 @@ impl App {
                 self.put_run(root, &file)?;
                 return Ok(Action::None);
             }
-            ("pause", n) if !n.is_empty() => {
-                find(root, n)?;
-                schedule::set_paused(root, n, true)?;
-                format!("Paused {}. Go on: /schedule resume {}", n, n)
-            }
-            ("resume", n) if !n.is_empty() => {
-                find(root, n)?;
-                schedule::set_paused(root, n, false)?;
-                format!("{} is on again: {}.", n, state(root, &find(root, n)?))
-            }
-            ("delete", n) if !n.is_empty() => {
-                find(root, n)?;
-                schedule::remove(root, n)?;
-                format!("Deleted the task {}. Its saved results stay.", n)
-            }
-            ("run", n) if !n.is_empty() => {
-                let task = find(root, n)?;
-                if self.cfg.no_model {
-                    return Err("No model is running. /model NAME starts one.".into());
-                }
-                return Ok(Action::RunTask(task.name));
-            }
+            ("run", n) if !n.is_empty() => return self.task_to_run(root, n).map(Action::RunTask),
+            (c, n) if !n.is_empty() && matches!(c, "pause" | "resume" | "delete") => change(root, c, n)?,
             _ => return Err(USAGE.into()),
         };
         self.meta(sanitize::clean(&text));
         Ok(Action::None)
     }
 
+    /// The task that the user wants to run now.
+    pub(super) fn task_to_run(&self, root: &Path, name: &str) -> Result<String, String> {
+        let task = find(root, name)?;
+        if self.cfg.no_model { Err("No model is running. /model NAME starts one.".into()) } else { Ok(task.name) }
+    }
+
     /// A result that has just come in.
     pub(crate) fn show_run(&mut self, file: &str) {
-        if let Err(e) = self.schedule_root().and_then(|root| self.put_run(&root, file)) {
+        if let Err(e) = rules::schedule_root(&self.cfg).and_then(|root| self.put_run(&root, file)) {
             self.push(Block::Error(sanitize::clean(&e)));
         }
     }
@@ -128,7 +103,7 @@ impl App {
 }
 
 /// Is it the name of a file in schedules/runs? Names of chats have no ending.
-fn is_run(name: &str) -> bool {
+pub(crate) fn is_run(name: &str) -> bool {
     name.ends_with(".md") && !name.contains('/')
 }
 
@@ -139,7 +114,21 @@ fn find(root: &Path, name: &str) -> Result<Task, String> {
     tasks.into_iter().find(|t| t.name == name).ok_or(format!("There is no task named {:?}. {}", name, known))
 }
 
-fn state(root: &Path, task: &Task) -> String {
+/// `cmd`: pause, resume or delete. Returns what to tell the user.
+pub(crate) fn change(root: &Path, cmd: &str, n: &str) -> Result<String, String> {
+    find(root, n)?;
+    match cmd {
+        "pause" => schedule::set_paused(root, n, true).map(|()| format!("Paused {}. Go on: /schedule resume {}", n, n)),
+        "resume" => {
+            schedule::set_paused(root, n, false)?;
+            Ok(format!("{} is on again: {}.", n, state(root, &find(root, n)?)))
+        }
+        "delete" => schedule::remove(root, n).map(|()| format!("Deleted the task {}. Its saved results stay.", n)),
+        _ => Err(USAGE.into()),
+    }
+}
+
+pub(crate) fn state(root: &Path, task: &Task) -> String {
     let now = schedule::now();
     if task.paused {
         return "paused".into();
@@ -164,7 +153,7 @@ fn task_list(root: &Path) -> Result<String, String> {
     Ok(s)
 }
 
-fn scope(t: ToolScope) -> &'static str {
+pub(crate) fn scope(t: ToolScope) -> &'static str {
     match t {
         ToolScope::Full => "full",
         ToolScope::Readonly => "readonly",
@@ -180,6 +169,7 @@ mod tests {
     use crate::memory::Memory;
     use crate::turn::Config;
     use std::fs;
+    use std::path::PathBuf;
 
     const TASKS: &str = "# mine\n[[task]]\nname = \"news\"\nschedule = \"daily 09:00\"\nprompt = \"What is new?\"\n\n[[task]]\nname = \"todo\"\nschedule = \"interval 6h\"\nprompt = \"Look.\"\ntools = \"readonly\"\npaused = true\n\n[[task]]\nname = \"later\"\nschedule = \"once 2099-01-02 03:04\"\nprompt = \"Hi.\"\ntools = \"none\"\n";
 

@@ -43,11 +43,19 @@ impl Memory {
 
     /// The newest saved chats without the open one, newest first.
     pub fn chats(&self) -> Vec<Chat> {
-        self.digests().into_iter().take(CHATS_LISTED).collect()
+        self.newest_chats(CHATS_LISTED)
+    }
+
+    pub fn newest_chats(&self, n: usize) -> Vec<Chat> {
+        self.digests().into_iter().take(n).collect()
     }
 
     /// The saved chats that fit these words best, also by their summary. A word counts by its best place in the chat.
     pub fn find_chats(&self, query: &str) -> Vec<Chat> {
+        self.best_chats(query, CHATS_LISTED)
+    }
+
+    pub fn best_chats(&self, query: &str, n: usize) -> Vec<Chat> {
         let words = search_words(query);
         let scores = self.indexed(|c| {
             let mut chat = c.prepare("SELECT chat_id FROM turns WHERE rowid = ?")?;
@@ -64,7 +72,7 @@ impl Memory {
         let scores = scores.unwrap_or_default();
         let mut v: Vec<(f64, Chat)> = self.digests().into_iter().filter_map(|c| Some((scores.get(&c.name)?.values().sum(), c))).collect();
         v.sort_by(|a, b| b.0.total_cmp(&a.0)); // of equals the newest stays first
-        v.into_iter().map(|x| x.1).take(CHATS_LISTED).collect()
+        v.into_iter().map(|x| x.1).take(n).collect()
     }
 
     /// The titles of the newest chats, for the start of a chat. Only words of the user: an answer or a summary can hold

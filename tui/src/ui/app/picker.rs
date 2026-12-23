@@ -2,7 +2,6 @@
 
 use super::App;
 use crate::attach;
-use crate::turn::ToolScope;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -56,7 +55,7 @@ impl Picker {
 impl App {
     /// Files of the laptop go only to a chat that has the laptop's tools.
     pub(super) fn may_attach(&self) -> bool {
-        self.cfg.chat && self.cfg.tools == ToolScope::Full
+        super::rules::files(&self.cfg).is_ok()
     }
 
     /// A key for the open list. False: it is an ordinary key.
@@ -137,7 +136,7 @@ impl App {
 mod tests {
     use super::super::{Action, Block};
     use super::*;
-    use crate::turn::Config;
+    use crate::turn::{Config, ToolScope};
 
     fn app() -> App {
         App::new(Config { chat: true, ..Default::default() }).with_files(&["Cargo.toml", "src/main.rs", "src/my view.rs", "docs/größe.md"])

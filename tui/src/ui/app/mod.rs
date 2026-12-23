@@ -2,7 +2,8 @@
 //!
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
-//! the one that switches the model, `picker.rs` the list of files for `@path`.
+//! the one that switches the model, `picker.rs` the list of files for `@path`, `rules.rs` what a command needs of the mode, `page.rs`
+//! what only the page of `kestrel gui` does.
 
 mod commands;
 mod edit;
@@ -10,10 +11,12 @@ mod keys;
 #[cfg(test)]
 pub use keys::WHEEL_LINES;
 mod model;
+mod page;
 mod paste;
 mod picker;
-mod saved;
-mod schedule;
+pub(crate) mod rules;
+pub(crate) mod saved;
+pub(crate) mod schedule;
 mod see;
 
 use crate::engine::{self, Model};
@@ -104,6 +107,15 @@ pub struct App {
     pub picker: picker::Picker,
     /// What a step changed; its line comes after it.
     step_diff: Option<String>,
+    /// The page of `kestrel gui` shows this chat, not the terminal.
+    gui: bool,
+    max_blocks: usize,
+    /// Counts the questions in `confirm`.
+    confirm_id: u64,
+    /// Goes up with every new chat, also a resumed one.
+    chat_no: u64,
+    /// Where in `blocks` each stretch of laptop mode (true) or VM mode begins; a new chat begins one, too.
+    zones: Vec<(usize, bool)>,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -111,6 +123,7 @@ pub struct App {
 impl App {
     pub fn new(cfg: Config) -> Self {
         Self {
+            zones: vec![(0, cfg.chat)],
             cfg,
             theme: Theme::from_env(),
             blocks: Vec::new(),
@@ -142,6 +155,10 @@ impl App {
             clipboard: Clipboard::default(),
             picker: Default::default(),
             step_diff: None,
+            gui: false,
+            max_blocks: MAX_BLOCKS,
+            confirm_id: 0,
+            chat_no: 0,
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -153,11 +170,27 @@ impl App {
     }
     fn push(&mut self, b: Block) {
         self.blocks.push(b);
-        if self.blocks.len() > MAX_BLOCKS {
-            let n = self.blocks.len() - MAX_BLOCKS;
+        if self.blocks.len() > self.max_blocks {
+            let n = self.blocks.len() - self.max_blocks + if self.gui { page::DROP } else { 0 };
             self.blocks.drain(0..n);
             self.turn_start = self.turn_start.saturating_sub(n);
+            self.zones.iter_mut().for_each(|z| z.0 = z.0.saturating_sub(n));
         }
+    }
+
+    /// The blocks that come now belong to a new chat.
+    fn begin_chat(&mut self) {
+        self.chat_no += 1;
+        self.zones.retain(|z| z.0 < self.blocks.len());
+        self.zones.push((self.blocks.len(), self.cfg.chat));
+    }
+
+    /// An empty screen, for a new or resumed chat.
+    fn clear_blocks(&mut self) {
+        self.blocks.clear();
+        self.turn_start = 0;
+        self.top = None;
+        self.zones = vec![(0, self.cfg.chat)];
     }
 
     /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
@@ -276,6 +309,7 @@ impl App {
             }
             TurnEvent::Confirm(summary, reply) => {
                 self.confirm = Some((summary, reply));
+                self.confirm_id += 1;
                 self.confirm_t0 = Instant::now();
                 self.confirm_scroll = 0;
             }
@@ -307,6 +341,7 @@ impl App {
                 }
             }
             TurnEvent::Note(t) => self.meta(t),
+            TurnEvent::Pages(_) => {} // Round::pages
             TurnEvent::Idle => {
                 self.end_running_stages(StageState::Done);
                 self.busy = false;
