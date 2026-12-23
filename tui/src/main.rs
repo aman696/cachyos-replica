@@ -158,6 +158,11 @@ fn main() {
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
     }
+    if let Some(by_hand) = engine::by_hand(&args, &|n| n.map_or_else(engine::default_model, engine::find_model)) {
+        let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", c.exec()));
+        note(&sanitize::clean(&e));
+        std::process::exit(1);
+    }
     let mut cfg = match cli::parse_args(&args) {
         Ok(c) => c,
         Err(e) => {

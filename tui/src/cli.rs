@@ -32,6 +32,8 @@ Every day:
   kestrel models         List the models (also --models)
   kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
   kestrel schedule       Tasks that Qwen runs by itself at set times (kestrel schedule --help)
+  kestrel engine         Only the engine, for other programs (--model NAME, --abliterated)
+  kestrel stop           Stop an engine that kestrel engine started
 A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
 
 Options:

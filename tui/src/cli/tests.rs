@@ -270,7 +270,7 @@ fn models_are_listed() {
 #[test]
 fn help_names_every_command_first() {
     let options = HELP.find("Options:").unwrap();
-    for c in ["gui", "deep", "dark", "abl", "models", "watch", "schedule"] {
+    for c in ["gui", "deep", "dark", "abl", "models", "watch", "schedule", "engine", "stop"] {
         assert!(HELP.find(&format!("\n  kestrel {} ", c)).unwrap() < options, "{}", c);
     }
     assert!(HELP.contains("--low-ram") && HELP.contains("--tools ") && HELP.contains("--no-computer-use") && HELP.lines().all(|l| l.chars().count() <= 100));

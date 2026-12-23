@@ -25,4 +25,4 @@ Example manifests: `vm/examples/`.
 | SearXNG VM | `cachy-research searxng start\|stop\|status` |
 | Daily use | `kestrel`, `kestrel deep`, `kestrel dark` (abliterated model, Tor VM), `kestrel abl` (abliterated model, laptop mode), `kestrel gui`, `kestrel watch`, `kestrel schedule`; options `--low-ram`, `--no-computer-use` (see `kestrel --help`) |
 
-kestrel starts and stops Qwen by itself. For `cachy-research` by hand, start it first (`qwen --no-web` or `qwen --abliterated --no-web`) and stop it afterwards with `qwen --stop`.
+kestrel starts and stops Qwen by itself. For `cachy-research` by hand, start it first (`kestrel engine` or `kestrel engine --abliterated`) and stop it afterwards with `kestrel stop`.

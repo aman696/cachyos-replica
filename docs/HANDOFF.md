@@ -48,7 +48,7 @@ HP OMEN 16-xd0xxx: Ryzen 7 7840HS, 32 GB RAM (~30 GiB usable), Radeon 780M, RTX 
 
 **Model:** Qwen4-35B-A3B (UD-IQ3_XXS) on the Strata engine, ~90 tok/s, `127.0.0.1:8095`. Two variants, normal and
 abliterated, with the same model id `qwen4-35b-a3b-ud-iq3_xxs`. `kestrel` starts and stops it. By hand:
-`qwen --no-web`, `qwen --abliterated --no-web`, `qwen --stop`. The relay refuses engines with MCP, hence `--no-web`.
+`kestrel engine`, `kestrel engine --abliterated`, `kestrel stop`.
 
 **Optional second engine:** `llama-server` b13526 (CUDA) in `/mnt/shared/AI/tools/llama-b13526/` with
 MiroThinker-v1.5-30B (`/mnt/shared/AI/models/run-mirothinker.sh`). The relay takes it only with

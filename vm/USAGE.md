@@ -104,7 +104,7 @@ Sessions are stored in `/mnt/shared/AI/vm/cachy-sessions` (an uncompressed NTFS 
 ## Agents and the model
 
 ```fish
-qwen --no-web                                   # start Strata WITHOUT web fetch/MCP
+kestrel engine                                  # start Strata
 cachy create ~/cachyos-replica/vm/examples/pi-agent.toml
 cachy start pi-agent --attach
 # inside:  pi-agent            (new conversation)
@@ -113,7 +113,7 @@ cachy start pi-agent --attach
 
 Before forwarding each request, the relay re-checks the engine on port 8095. It must be a Strata server with `--offline`, no MCP configuration, variables or processes, and listening only on loopback. Otherwise the guest gets HTTP 503.
 
-**Plain `qwen` enables web fetch through MCP, so the relay refuses it. Use `qwen --no-web`.**
+**The relay refuses an engine with MCP. `kestrel engine` starts it without.**
 
 The relay also refuses:
 - other models and admin routes
@@ -141,7 +141,7 @@ It caps `max_tokens` at 32768.
 ## Troubleshooting
 
 - `failed to start`: see `/run/user/1000/cachy/NAME/supervisor.log` and the console log in `SESSION/logs/`.
-- `relay: model engine failed verification`: the engine is missing, or was started with web/MCP. Start it with `qwen --no-web`.
+- `relay: model engine failed verification`: the engine is missing, or was started with MCP. Start it with `kestrel engine`.
 - A stuck session: `cachy stop NAME --force`.
 
 ## Internet access (`network = "internet"`)

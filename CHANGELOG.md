@@ -53,7 +53,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 - `cachy-1.0`, `cachy-ask`, `cachy-help`, and code no saved search used: `m5/repair.py`, kestrel's TaskLedger, `net/jsfetch.py` and `--js-fallback`; in deepscout `engine/`, native tool calling, `library.py` and the onion liveness probe.
 
 ### Added
-- `kestrel gui`: the chat of the kestrel screen in a browser page, with the same modes, commands and questions. A side panel shows what Qwen makes (pages, pictures, PDFs, Markdown, code) and the text of the pages that a research in the VM read. It runs on this machine only and needs a key that is new at every start. `--no-open` prints the address without opening a browser. Guide: `docs/usage/gui.md`.
+- `kestrel gui`: the chat of the kestrel screen in a browser page, with the same modes, commands and questions. A side panel shows what Qwen makes (pages, pictures, PDFs, Markdown, code) and the text of the pages that a research in the VM read. It runs on this machine only; its address works once, and Enter in the terminal prints a new one. `--no-open` prints the address without opening a browser. Guide: `docs/usage/gui.md`.
+- `kestrel engine` starts only the engine for other programs, `kestrel stop` stops it.
 - kestrel: `@path` in a question attaches a file (`@path:10-20` only these lines), with a list of matching files while you type; it leaves out what `.gitignore` names and hidden files. At most 10 files and 60,000 characters per question; a cut is always said. Saved chats and `/handoff` keep only the `@path`. Laptop mode with all tools only.
 - kestrel: each `write` and `edit` shows its change under the step, up to 40 lines. `/diff` no longer needs `git`.
 - kestrel `/see` (also `/paste-img`): Qwen gets a description of the image on the clipboard or of a file, made by a small vision model on the CPU (no VRAM, nothing stays in RAM). Text in the image counts as untrusted web text.

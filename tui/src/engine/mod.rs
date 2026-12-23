@@ -23,7 +23,7 @@ pub use gate::{verify_port, verify_port_for};
 pub use http::{chat_body_msgs, msg};
 #[cfg(test)]
 pub use http::{decode_chunked, decode_chunked_bytes};
-pub use launch::{battery_note, qwen_dir};
+pub use launch::{battery_note, by_hand, qwen_dir};
 pub use models::{default_model, find_model, models, skipped_models, Model, Start};
 #[cfg(test)]
 pub use parse::ToolAcc;
