@@ -4,6 +4,7 @@
 mod chat;
 mod consent;
 mod context;
+mod edits;
 mod gate;
 mod gui;
 mod guard;
@@ -16,11 +17,13 @@ mod see;
 mod steps;
 #[cfg(test)]
 mod testutil;
+mod verify;
 
 pub use context::{compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub use see::{see_now, See};
+pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]
 pub use research::answer_inline;
 

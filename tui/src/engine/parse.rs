@@ -32,12 +32,51 @@ pub(super) enum SseItem {
         name: Option<String>,
         args: String,
     },
+    /// Answer tokens with their log probability (no thinking).
+    Logprobs(Vec<(String, f64)>),
     End,
 }
 
 /// Writing time in ms from the engine's `timings`.
 pub(super) fn decode_ms(v: &Val) -> Option<f64> {
     v.get("timings").and_then(|t| t.get("predicted_ms")).and_then(|x| x.as_f64()).filter(|ms| *ms > 0.0)
+}
+
+/// The answer tokens and their log probabilities in one entry of `choices`; broken entries are left out.
+pub(super) fn logprobs(choice: Option<&Val>) -> Vec<(String, f64)> {
+    let list = choice.and_then(|c| c.get("logprobs")).and_then(|l| l.get("content")).and_then(|c| c.as_arr()).unwrap_or(&[]);
+    list.iter()
+        .filter_map(|e| {
+            let lp = e.get("logprob")?.as_f64().filter(|lp| lp.is_finite() && *lp <= 0.0)?;
+            Some((e.get_str("token").unwrap_or("").to_string(), lp))
+        })
+        .collect()
+}
+
+/// JSON from the server. Some servers write a log probability as a bare NaN or -Infinity, which is no JSON; it is read
+/// as null, so that the text next to it is not lost.
+pub(super) fn server_json(text: &str) -> Result<Val, String> {
+    json::parse(text).or_else(|e| {
+        let mut out = String::with_capacity(text.len());
+        let (mut rest, mut quoted) = (text, false);
+        while let Some(c) = rest.chars().next() {
+            let bare = ["NaN", "-Infinity", "Infinity"].iter().find(|w| !quoted && rest.starts_with(**w));
+            if let Some(w) = bare {
+                out.push_str("null");
+                rest = &rest[w.len()..];
+                continue;
+            }
+            let mut len = c.len_utf8();
+            match c {
+                '"' => quoted = !quoted,
+                '\\' => len += rest[len..].chars().next().map_or(0, char::len_utf8),
+                _ => {}
+            }
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+        }
+        json::parse(&out).map_err(|_| e)
+    })
 }
 
 /// Incremental parser for `text/event-stream` bodies (already de-chunked).
@@ -63,7 +102,7 @@ impl SseParser {
                 out.push(SseItem::End);
                 continue;
             }
-            let Ok(v) = json::parse(payload) else { continue };
+            let Ok(v) = server_json(payload) else { continue };
             if let Some(d) = v
                 .get("choices")
                 .and_then(|c| c.as_arr())
@@ -94,6 +133,10 @@ impl SseParser {
                         args: f.and_then(|f| f.get_str("arguments")).unwrap_or("").to_string(),
                     });
                 }
+            }
+            let tokens = logprobs(v.get("choices").and_then(|c| c.as_arr()).and_then(|a| a.first()));
+            if !tokens.is_empty() {
+                out.push(SseItem::Logprobs(tokens));
             }
             if let Some(u) = v.get("usage").filter(|u| u.as_obj().is_some()) {
                 out.push(SseItem::Usage {
@@ -160,10 +203,18 @@ impl ToolAcc {
 #[derive(Default)]
 pub(super) struct ThinkSplitter {
     pending: String,
-    in_think: bool,
+    pub(super) in_think: bool,
+    /// Tags seen so far.
+    pub(super) tags: usize,
+    /// Closing tags without an opening one.
+    pub(super) stray: usize,
 }
 
 impl ThinkSplitter {
+    /// Is there text that may be the start of a tag?
+    pub fn is_waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
     pub fn push(&mut self, content: &str) -> Vec<StreamEvent> {
         self.pending.push_str(content);
         let mut out = Vec::new();
@@ -179,6 +230,7 @@ impl ThinkSplitter {
                             out.push(emit(before, false));
                         }
                         self.pending.drain(..j + "</think>".len());
+                        self.stray += 1;
                         continue;
                     }
                 }
@@ -190,6 +242,7 @@ impl ThinkSplitter {
                 }
                 self.pending.drain(..i + tag.len());
                 self.in_think = !self.in_think;
+                self.tags += 1;
                 continue;
             }
             // keep the longest suffix that could start the tag
@@ -270,6 +323,48 @@ mod tests {
         let mut p = SseParser::new();
         let items = p.feed(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\n");
         assert_eq!(items, vec![SseItem::Usage { prompt: 5, completion: 7 }]);
+    }
+
+    #[test]
+    fn sse_logprobs_of_the_answer_only() {
+        let mut p = SseParser::new();
+        let items = p.feed(
+            concat!(
+                r#"data: {"choices":[{"delta":{"content":"42"},"logprobs":{"content":[{"token":"4","logprob":-0.5,"bytes":[52],"top_logprobs":[]},{"token":"2","logprob":0}],"reasoning_content":null}}]}"#,
+                "\n\n",
+                r#"data: {"choices":[{"delta":{"reasoning_content":"hm"},"logprobs":{"content":null,"reasoning_content":[{"token":"hm","logprob":-3}]}}]}"#,
+                "\n\n",
+                r#"data: {"choices":[{"delta":{},"logprobs":{"content":[{"token":"!","logprob":-1}]}}]}"#,
+                "\n\n",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            items,
+            vec![
+                SseItem::Delta { reasoning: None, content: Some("42".into()) },
+                SseItem::Logprobs(vec![("4".into(), -0.5), ("2".into(), 0.0)]),
+                SseItem::Delta { reasoning: Some("hm".into()), content: None },
+                SseItem::Logprobs(vec![("!".into(), -1.0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn broken_logprobs_are_left_out_and_keep_the_text() {
+        let mut p = SseParser::new();
+        let items = p.feed(
+            concat!(
+                r#"data: {"choices":[{"delta":{"content":"\"NaN"},"logprobs":{"content":[{"token":"a"},{"token":"b","logprob":null},{"token":"c","logprob":NaN},{"token":"d","logprob":-Infinity},{"token":"e","logprob":0.5},{"token":"f","logprob":"x"},7,{"token":"g","logprob":-0.25}]}}]}"#,
+                "\n\n",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(items, vec![SseItem::Delta { reasoning: None, content: Some("\"NaN".into()) }, SseItem::Logprobs(vec![("g".into(), -0.25)])]);
+        for odd in [r#"{"logprobs":null}"#, r#"{"logprobs":[]}"#, r#"{"logprobs":{"content":{}}}"#, "{}"] {
+            assert!(logprobs(json::parse(odd).ok().as_ref()).is_empty(), "{}", odd);
+        }
+        assert!(server_json("{NaN").is_err());
     }
 
     #[test]

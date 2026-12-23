@@ -110,6 +110,7 @@ You need none of these for daily use. An empty default means "not set".
 | `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
 | `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
 | `KESTREL_EDIT_FORMAT` | | `hashline`: Qwen edits files by line tags instead of by exact text. An experiment, not measured yet |
+| `KESTREL_AUTO_VERIFY` | on | `off`: no second look at answers, and no reminder to run changed code. Otherwise, in laptop mode, proofs and hard maths, answers Qwen was unsure of and calculations done without a command get a check of at most 12 s (`checking answer…`, then `✓ verified` or a correction; Esc skips it). Not in chats over 12,000 characters, after web pages, in deep research, with limited tools or with MiroThinker |
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |

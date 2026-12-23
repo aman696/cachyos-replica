@@ -1,6 +1,7 @@
 //! The local model server: the models there are (`models.rs`), the `/proc` gate, starting, stopping and switching it,
 //! sharing it between kestrels, and a loopback HTTP/1.1 client for chat requests.
 
+mod confidence;
 #[cfg(test)]
 mod fakes;
 mod gate;
@@ -32,6 +33,7 @@ pub use sharing::EngineUse;
 pub use stream::STREAM_MAX_SECS;
 pub use switch::SwitchFailed;
 pub use stream::{chat_completions, chat_stream, chat_stream_full};
+pub use stream::chat_stream_within;
 
 pub const DEFAULT_PORT: u16 = 8095;
 pub const DEFAULT_MODEL: &str = "qwen4-35b-a3b-ud-iq3_xxs";

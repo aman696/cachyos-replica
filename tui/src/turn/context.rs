@@ -133,7 +133,7 @@ fn ask_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val]
     // laptop mode: the same tools and level as in the chat, or the engine would read everything again
     let effort = if cfg.chat { think.effort() } else { "" };
     let budget = (effort != "off").then_some(SUMMARY_THINK);
-    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), SUMMARY_MAX, 0.3, effort, budget)
+    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), SUMMARY_MAX, 0.3, effort, budget, false)
 }
 
 /// Everything but the last two turns becomes a summary.

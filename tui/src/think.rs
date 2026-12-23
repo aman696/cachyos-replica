@@ -177,6 +177,41 @@ fn needs_thought(prompt: &str) -> bool {
     ["http://", "https://", "file://"].iter().any(|u| t.contains(u)) || has_path(&t) || has_calculation(&t)
 }
 
+/// Does this question ask for a number to be worked out?
+/// Stricter than `needs_thought`: each yes costs the user a wait.
+pub fn calculates(prompt: &str) -> bool {
+    let t = prompt.to_lowercase();
+    // the 1/ of 1/(2*pi) looks like a folder
+    if has_path(&t.replace("/(", " (")) || has(&t, PROGRAMS) {
+        return false;
+    }
+    if t.contains('=') || has(&t, CALC) || has(&t, &["what is", "what's"]) {
+        return has_calculation(&t.split_whitespace().filter(|w| !is_code_number(w)).collect::<Vec<_>>().join(" "));
+    }
+    has_calculation(&t.split_whitespace().filter(|w| !is_code_number(w) && !is_range(w)).collect::<Vec<_>>().join(" "))
+}
+
+/// Questions about a program with numbers in it, not about the numbers.
+const PROGRAMS: &[&str] = &["write a", "write me a", "implement", "script", "python", "changelog"];
+
+/// 192.168.1.10/24, 7.3.8-1
+fn is_code_number(w: &str) -> bool {
+    w.starts_with(|c: char| c.is_ascii_digit()) && w.trim_end_matches(['.', '?', '!', ',']).split(['-', '/']).any(|p| p.matches('.').count() > 1 && p.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// 3-5, 1920x1080, 1/2: a range, a size or a part as often as a calculation.
+fn is_range(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| !c.is_ascii_digit());
+    let mut parts = w.split(['-', '/', 'x']);
+    let number = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    number(parts.next()) && number(parts.next()) && parts.next().is_none()
+}
+
+/// Do the words of this question alone ask for the most thinking (proofs, hard maths)?
+pub fn is_hard(prompt: &str) -> bool {
+    pick(prompt) == Think::High
+}
+
 /// The level from the words alone; `resolve` lifts off to low where it must think.
 fn pick(prompt: &str) -> Think {
     let t = prompt.to_lowercase();
@@ -486,6 +521,24 @@ mod tests {
             let t0 = std::time::Instant::now();
             Think::Auto.resolve(&format!("csv {}", part.repeat(420_000 / part.len())), &[], false, false);
             assert!(t0.elapsed().as_millis() < 1000, "{:?}: {:?}", part, t0.elapsed());
+        }
+    }
+
+    #[test]
+    fn everyday_numbers_are_no_calculation() {
+        for p in [
+            "explain lines 3-5 of this file", "summarise pages 10-12", "set an alarm for 6-7 am", "timeout 10-15 seconds", "resize the window to 1920x1080",
+            "ping 192.168.1.10/24", "what is 192.168.1.10/24", "call 555-1234", "kernel 7.3.8-1 changelog", "how many lines are in src/main.rs, top 10 only?",
+            "write a python function that computes the average of 3 numbers", "thanks, that is it", "remind me on 2026-12-24",
+        ] {
+            assert!(!calculates(p), "{}", p);
+        }
+        for p in [
+            "how much is 17*23 + 44?", "what is 345x678?", "17 * 23", "calculate 12/7", "15% of 80", "R = 10k and C = 10n, 1/(2*3.14*10000*0.00000001)",
+            "calculate the voltage across 4.7k with 12 V",
+            "a 12 V supply feeds R1 = 6.8k in series with R2 = 3.3k parallel 4.7k. Calculate the voltage across the parallel pair.", "how many seconds are in 17 days?",
+        ] {
+            assert!(calculates(p), "{}", p);
         }
     }
 }

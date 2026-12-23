@@ -2,9 +2,10 @@
 
 use crate::json::Val;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// A chat message as JSON (role + content).
 pub fn msg(role: &str, content: &str) -> Val {
@@ -15,8 +16,9 @@ pub fn msg(role: &str, content: &str) -> Val {
 }
 
 /// Streaming request body with full JSON messages and optional tools. `thinking`: most tokens for thinking (None: the
-/// engine decides).
-pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str, thinking: Option<u64>) -> String {
+/// engine decides). `logprobs`: ask for the log probability of each token (about 9% slower).
+#[allow(clippy::too_many_arguments)]
+pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str, thinking: Option<u64>, logprobs: bool) -> String {
     let mut ctk = BTreeMap::new();
     ctk.insert("enable_thinking".to_string(), Val::Bool(reasoning_effort != "off"));
     let mut b = BTreeMap::new();
@@ -31,6 +33,10 @@ pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_to
         b.insert("reasoning_effort".to_string(), Val::Str(reasoning_effort.to_string()));
     }
     b.insert("chat_template_kwargs".to_string(), Val::Obj(ctk));
+    if logprobs {
+        b.insert("logprobs".to_string(), Val::Bool(true));
+        b.insert("top_logprobs".to_string(), Val::Num(1.0));
+    }
     if let Some(t) = tools {
         b.insert("tools".to_string(), t.clone());
         b.insert("tool_choice".to_string(), Val::Str("auto".into()));
@@ -69,18 +75,77 @@ pub(super) fn chat_body(model: &str, messages: &[(String, String)], max_tokens: 
     Val::Obj(b).to_json()
 }
 
+/// Why a request gave no reply.
+#[derive(Debug)]
+pub(super) enum Fail {
+    Stopped,
+    TimedOut,
+    /// The server refused: status line and body.
+    Refused(String, String),
+    Other(String),
+}
+
+/// How long one wait on the socket may take, so that a stop is noticed.
+const STEP: Duration = Duration::from_millis(250);
+/// The server took nothing of the request for this long.
+const WRITE_STUCK: Duration = Duration::from_secs(30);
+
+/// Until when a request may run, and what stops it.
+pub(super) struct Until<'a> {
+    pub(super) end: Instant,
+    pub(super) cancel: &'a AtomicBool,
+}
+
+impl Until<'_> {
+    /// The longest wait on the socket now.
+    pub(super) fn step(&self) -> Result<Duration, Fail> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(Fail::Stopped);
+        }
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Fail::TimedOut);
+        }
+        // the system reads 0 as no limit
+        Ok(left.clamp(Duration::from_millis(1), STEP))
+    }
+}
+
+/// Did the socket only have nothing to do yet?
+pub(super) fn try_again(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted)
+}
+
 /// Connect and send one streaming chat request.
-pub(super) fn send_request(port: u16, body: &str) -> Result<TcpStream, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect 127.0.0.1:{} failed: {}", port, e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+pub(super) fn send_request(port: u16, body: &str, until: &Until) -> Result<TcpStream, Fail> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = loop {
+        match TcpStream::connect_timeout(&addr, until.step()?) {
+            Ok(s) => break s,
+            Err(e) if try_again(&e) => {}
+            Err(e) => return Err(Fail::Other(format!("connect 127.0.0.1:{} failed: {}", port, e))),
+        }
+    };
     let req = format!(
         "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         port,
         body.len(),
         body
     );
-    stream.write_all(req.as_bytes()).map_err(|e| format!("write failed: {}", e))?;
+    let mut rest = req.as_bytes();
+    let mut moved = Instant::now();
+    while !rest.is_empty() {
+        let _ = stream.set_write_timeout(Some(until.step()?));
+        match stream.write(rest) {
+            Ok(0) => return Err(Fail::Other("write failed: connection closed".into())),
+            Ok(n) => {
+                rest = &rest[n..];
+                moved = Instant::now();
+            }
+            Err(e) if try_again(&e) && moved.elapsed() < WRITE_STUCK => {}
+            Err(e) => return Err(Fail::Other(format!("write failed: {}", e))),
+        }
+    }
     Ok(stream)
 }
 
@@ -179,4 +244,18 @@ pub fn decode_chunked(input: &str) -> String {
     let mut d = ChunkDec::default();
     let b = d.feed(input.as_bytes()).unwrap_or_default();
     String::from_utf8_lossy(&b).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logprobs_are_asked_for_only_on_request() {
+        let body = |lp| chat_body_msgs("m", &[msg("user", "hi")], None, 100, 0.5, "low", Some(7), lp);
+        // the text of the request before there were log probabilities
+        let plain = r#"{"chat_template_kwargs":{"enable_thinking":true},"max_tokens":100,"messages":[{"content":"hi","role":"user"}],"model":"m","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true},"temperature":0.5,"thinking_budget":7}"#;
+        assert_eq!(body(false), plain);
+        assert_eq!(body(true), plain.replace(r#""max_tokens""#, r#""logprobs":true,"max_tokens""#).replace("7}", r#"7,"top_logprobs":1}"#));
+    }
 }

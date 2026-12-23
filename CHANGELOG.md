@@ -7,6 +7,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel, laptop mode: hard, unsure and calculated answers get a second look by Qwen without the chat, with at most one correction, within 12 s. `KESTREL_AUTO_VERIFY=off` turns it off. Only the final answer is saved.
+- kestrel: if Qwen changed code and ran nothing after it, it is asked once per turn to run a check before it answers, unless you said not to run anything.
+- kestrel: Qwen computes numbers that take several steps with `python3` instead of in its head.
 - kestrel compacts a chat at 50,000 tokens instead of 90,000, and Qwen gets the summary as something it was told, not as its own words. When system prompt, tools and the newest step alone are near the limit, it no longer summarises at every step.
 - kestrel `bash`: a command that does not name `sudo` (or another program that needs root, such as `paru` or `makepkg`) can no longer become root through a script; the output then says how to go on. This is not a sandbox.
 - kestrel: `pdftotext` runs without network, and only once while Qwen reads on in the same PDF.

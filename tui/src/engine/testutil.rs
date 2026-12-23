@@ -1,7 +1,7 @@
 //! A stand-in for the Qwen server, for the tests of all modules.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -33,28 +33,7 @@ pub fn mock_server_log(responses: Vec<Vec<(String, u64)>>) -> (u16, Arc<Mutex<Ve
     thread::spawn(move || {
         for parts in responses {
             let Ok((mut s, _)) = l.accept() else { return };
-            let mut req = Vec::new();
-            let mut b = [0u8; 4096];
-            // read headers + body (Content-Length)
-            loop {
-                let n = s.read(&mut b).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                req.extend_from_slice(&b[..n]);
-                if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&req[..p]).to_ascii_lowercase();
-                    let cl = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length:"))
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    if req.len() >= p + 4 + cl {
-                        log.lock().unwrap().push(String::from_utf8_lossy(&req[p + 4..]).into_owned());
-                        break;
-                    }
-                }
-            }
+            log.lock().unwrap().extend(read_body(&mut s));
             let _ = s.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
             );
@@ -66,6 +45,44 @@ pub fn mock_server_log(responses: Vec<Vec<(String, u64)>>) -> (u16, Arc<Mutex<Ve
                 }
             }
             let _ = s.write_all(b"0\r\n\r\n");
+        }
+    });
+    (port, bodies)
+}
+
+/// The body of one request, or None if it did not come whole.
+fn read_body(s: &mut TcpStream) -> Option<String> {
+    let mut req = Vec::new();
+    let mut b = [0u8; 4096];
+    loop {
+        let n = s.read(&mut b).unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        req.extend_from_slice(&b[..n]);
+        if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&req[..p]).to_ascii_lowercase();
+            let cl = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            if req.len() >= p + 4 + cl {
+                return Some(String::from_utf8_lossy(&req[p + 4..]).into_owned());
+            }
+        }
+    }
+}
+
+/// Like `mock_server_log`, but each reply is sent as it is, status line included; then the connection stays open for
+/// the given ms.
+pub(super) fn mock_raw(replies: Vec<(String, u64)>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let log = bodies.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for (reply, pause) in replies {
+            let Ok((mut s, _)) = l.accept() else { return };
+            log.lock().unwrap().extend(read_body(&mut s));
+            let _ = s.write_all(reply.as_bytes());
+            thread::sleep(Duration::from_millis(pause));
         }
     });
     (port, bodies)

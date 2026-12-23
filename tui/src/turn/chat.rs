@@ -1,11 +1,13 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
+use super::edits::{Edits, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
+use super::verify::{self, Did};
 use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
@@ -13,12 +15,15 @@ use crate::think::{LongChat, Think};
 use crate::{compact, json, sanitize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 pub(super) const CHAT_MAX_STEPS: usize = 40;
 /// Most reminders per turn after an empty reply.
 const EMPTY_MAX: u32 = 2;
 /// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
 const ANSWER_MAX: u64 = 18_432;
+/// The longest wait for one reply.
+const REPLY_SECS: u64 = 600;
 
 /// Runs a tool call and returns the line for the UI and the result for Qwen. The flag: the next call acts on the same
 /// window, so this one need not look yet at what changed.
@@ -37,10 +42,10 @@ fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
     window(a).is_some_and(|w| window(b) == Some(w))
 }
 
-fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>) -> String {
+fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>, logprobs: bool) -> String {
     let budget = think.budget();
     // no budget with off: the engine reads 0 as no limit
-    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, think.effort(), Some(budget).filter(|b| *b > 0))
+    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, think.effort(), Some(budget).filter(|b| *b > 0), logprobs)
 }
 
 /// One prompt on its way to the answer: the messages so far and what was counted on the way.
@@ -62,6 +67,8 @@ struct ChatTurn<'a> {
     guard: LoopGuard,
     rewrites: u32,
     empty: u32,
+    edits: Edits,
+    did: Did,
 }
 
 impl ChatTurn<'_> {
@@ -99,7 +106,7 @@ impl ChatTurn<'_> {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
             }
-            if self.empty == EMPTY_MAX || last {
+            if self.empty == EMPTY_MAX || last || self.edits.gave_nothing() {
                 return Err("Qwen's reply stayed empty. Ask again, or in other words".into());
             }
             self.empty += 1;
@@ -133,12 +140,20 @@ impl ChatTurn<'_> {
             let _ = self.tx.send(TurnEvent::Token(note.clone()));
             text.push_str(note.trim_end());
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask(&text) {
+            let _ = self.tx.send(TurnEvent::Retract);
+            let _ = self.tx.send(TurnEvent::Activity("code changed without a check; asking Qwen to run one".into()));
+            self.msgs.push(engine::msg("assistant", &text));
+            self.msgs.push(engine::msg("user", RUN_A_CHECK));
+            return Ok(None);
+        }
         Ok(Some(text))
     }
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
     fn run_calls(&mut self, calls: &[engine::ToolCall], tools: &mut Tools) -> Result<(), String> {
         for (c, result) in calls.iter().zip(self.run_row(calls, tools)?) {
+            self.did.note(c, &result);
             self.msgs.push(crate::web::tool_result_msg(c, &result));
         }
         Ok(())
@@ -201,6 +216,7 @@ impl ChatTurn<'_> {
             let why = "Error: your reply reached its length limit, so this call arrived incomplete and was not run. Send less at once: for a long file, write the first part, then add the rest in further calls.";
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
         };
+        self.edits.note(c, &result);
         let _ = self.tx.send(TurnEvent::Activity(label));
         result
     }
@@ -232,10 +248,12 @@ pub(super) fn run_chat(
         None => Ok(()),
     };
     let limit = compact_limit(cfg);
-    let used = std::cell::Cell::new(0);
+    let may_check = verify::may_check(cfg, history);
+    let (used, written) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let mut forward = |ev: StreamEvent| {
         if let StreamEvent::Done { prompt_tokens: p, completion_tokens: c, .. } = &ev {
             used.set(if *p > 0 { (p + c) as usize } else { 0 });
+            written.set(*c);
         }
         let _ = tx.send(match ev {
             StreamEvent::Thinking(t) => TurnEvent::Thinking(t),
@@ -258,25 +276,59 @@ pub(super) fn run_chat(
         guard: LoopGuard::default(),
         rewrites: 0,
         empty: 0,
+        edits: Edits::new(own_words(cfg, prompt)),
+        did: Did::default(),
     };
+    let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };
+    let check = may_check.then_some(prompt);
+    let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e))?;
+    let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
+    Ok((dec, text))
+}
+
+/// What every request of a turn needs.
+struct Asking<'a> {
+    defs: Option<&'a json::Val>,
+    forward: &'a mut dyn FnMut(StreamEvent),
+    /// Tokens of the last request, and those of its reply.
+    used: &'a std::cell::Cell<usize>,
+    written: &'a std::cell::Cell<u64>,
+}
+
+/// Requests and tool steps until Qwen's answer passes the checks. `check`: the prompt, if the answer may get a second look.
+fn ask_until_done(
+    turn: &mut ChatTurn,
+    qwen: &mut Asking,
+    tools: &mut Tools,
+    unread: &dyn Fn(&str) -> Vec<String>,
+    check: Option<&str>,
+) -> Result<String, String> {
+    let (cfg, cancel, think) = (turn.cfg, turn.cancel, turn.think);
     for step in 0..=CHAT_MAX_STEPS {
         let last = step == CHAT_MAX_STEPS;
         if last {
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;
-        let body = chat_request(cfg, think, &turn.msgs, if last { None } else { defs.as_ref() });
-        let (text, calls) = engine::chat_stream_full(cfg.port, &body, cancel, &mut forward)?;
+        // they cost speed (about a tenth), so only where they can decide something
+        let logprobs = check.is_some() && think == Think::Normal && !turn.did.web && !last;
+        let defs = if last { None } else { qwen.defs };
+        let body = |logprobs: bool| chat_request(cfg, think, &turn.msgs, defs, logprobs);
+        let reply = engine::chat_stream_within(cfg.port, &body, logprobs, Duration::from_secs(REPLY_SECS), cancel, qwen.forward)
+            .map_err(|e| if e == "timed out" { format!("Qwen reply timed out after {}s", REPLY_SECS) } else { e })?;
+        let (text, calls) = (reply.answer, reply.calls);
         if calls.is_empty() {
             let Some(text) = turn.check_reply(&text, last, unread)? else { continue };
-            let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
-            return Ok((dec, text));
+            let whole = turn.rewrites == 0 && !last && qwen.written.get() < ANSWER_MAX + think.budget();
+            let Some(prompt) = check.filter(|_| whole) else { return Ok(text) };
+            let unsure = reply.confidence.is_some_and(|c| c.low_confidence());
+            return Ok(verify::checked(&verify::Case { cfg, prompt, draft: &text, did: &turn.did, cancel, tx: turn.tx }, think, unsure));
         }
         if last {
             break;
         }
         turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
-        turn.counted = if used.get() > 0 { (used.get(), turn.msgs.len()) } else { (0, 0) };
+        turn.counted = if qwen.used.get() > 0 { (qwen.used.get(), turn.msgs.len()) } else { (0, 0) };
         turn.run_calls(&calls, tools)?;
         if cancel.load(Ordering::SeqCst) {
             return Err("stopped".into());
@@ -397,8 +449,7 @@ mod tests {
 
     #[test]
     fn auto_shows_the_level_it_picked() {
-        let port = mock_server(vec![done("QED.", 0), done("Fixed.", 0)]);
-        let cfg = mem_cfg("auto", port);
+        let cfg = mem_cfg("auto", mock_server(vec![done("QED.", 0), done("OK", 0), done("Fixed.", 0)]));
         let level = |evs: &[TurnEvent]| evs.iter().any(|e| matches!(e, TurnEvent::Log(l) if l == "thinking: high"));
         assert!(level(&events(&cfg, "prove the lemma", &[])));
         assert!(!level(&events(&cfg, "fix the bug", &[])));
@@ -426,7 +477,7 @@ mod tests {
         for name in ["off", "low", "normal", "high"] {
             let think = Think::parse(name).unwrap();
             let budget = think.budget() as usize;
-            let b = json::parse(&chat_request(&cfg, think, &[], None)).unwrap();
+            let b = json::parse(&chat_request(&cfg, think, &[], None, false)).unwrap();
             let n = |k: &str| b.get(k).and_then(|v| v.as_u64()).unwrap() as usize;
             if name == "off" {
                 assert!(b.get("thinking_budget").is_none(), "the engine reads 0 as no limit");

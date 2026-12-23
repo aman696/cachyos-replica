@@ -183,6 +183,13 @@ impl App {
         }
     }
 
+    /// The answer at the end, also when the line about its check stands below it.
+    fn last_answer(&self) -> Option<usize> {
+        let below = matches!(self.blocks.last(), Some(Block::Stage { id: crate::turn::CHECK_STAGE, .. })) as usize;
+        let i = self.blocks.len().checked_sub(1 + below)?;
+        matches!(self.blocks[i], Block::Answer(_)).then_some(i)
+    }
+
     fn end_running_stages(&mut self, to: StageState) {
         let start = self.turn_start.min(self.blocks.len());
         for b in &mut self.blocks[start..] {
@@ -259,10 +266,9 @@ impl App {
             },
             TurnEvent::Token(t) => {
                 self.close_thinking();
-                if let Some(Block::Answer(a)) = self.blocks.last_mut() {
-                    a.push_str(&t);
-                } else {
-                    self.push(Block::Answer(t));
+                match self.last_answer().map(|i| &mut self.blocks[i]) {
+                    Some(Block::Answer(a)) => a.push_str(&t),
+                    _ => self.push(Block::Answer(t)),
                 }
             }
             TurnEvent::Usage { prompt_tokens, completion_tokens, secs } => {
@@ -296,8 +302,8 @@ impl App {
                 }
             }
             TurnEvent::Retract => {
-                if matches!(self.blocks.last(), Some(Block::Answer(_))) {
-                    self.blocks.pop();
+                if let Some(i) = self.last_answer() {
+                    self.blocks.remove(i);
                 }
             }
             TurnEvent::Note(t) => self.meta(t),
@@ -481,6 +487,20 @@ mod tests {
         a.apply(TurnEvent::Retract);
         a.apply(TurnEvent::Retract);
         assert!(a.blocks.iter().any(|b| matches!(b, Block::Activity(_))), "only text goes");
+    }
+
+    #[test]
+    fn a_checked_answer_is_one_text() {
+        let shown = |evs: Vec<TurnEvent>| {
+            let mut a = App::new(Config { chat: true, ..Default::default() });
+            a.start_turn("q");
+            a.apply(TurnEvent::Token("draft".into()));
+            a.apply(TurnEvent::Stage { id: crate::turn::CHECK_STAGE, label: "checking answer…".into(), state: StageState::Running });
+            evs.into_iter().for_each(|e| a.apply(e));
+            a.blocks.iter().filter_map(|b| if let Block::Answer(t) = b { Some(t.clone()) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(vec![TurnEvent::Retract, TurnEvent::Token("right".into())]), ["right"]);
+        assert_eq!(shown(vec![TurnEvent::Token(" and more".into())]), ["draft and more"]);
     }
 
     #[test]
