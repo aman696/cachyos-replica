@@ -240,7 +240,7 @@ fn approve(cfg: &Config, dec: &RouteDecision, job: &Job, tx: &Sender<TurnEvent>)
 fn with_quotes(pages: &[harness::PageText], notes: &[harness::Note]) -> Vec<Page> {
     let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
     let quotes = |url: &str| notes.iter().filter(|n| same(&n.url, url) && !n.quote.trim().is_empty()).map(|n| n.quote.clone()).collect();
-    pages.iter().map(|p| (p.url.clone(), p.text.clone(), quotes(&p.url))).collect()
+    pages.iter().map(|p| (p.url.clone(), p.text.clone(), quotes(&p.url), p.title.clone())).collect()
 }
 
 /// Only after the gate has passed and the user has agreed.
@@ -467,7 +467,7 @@ mod tests {
             let job = [
                 ("gate.json", format!(r#"{{"ok":{},"notes":1}}"#, ok)),
                 ("clean/dossier.jsonl", r#"{"id":1,"claim":"c","quote":"the pin is 17","url":"https://a.com"}"#.into()),
-                ("page_texts.jsonl", "{\"url\":\"https://a.com/\",\"text\":\"So the pin is 17.\"}\n{\"url\":\"https://b.com/\",\"text\":\"Other.\"}".into()),
+                ("page_texts.jsonl", "{\"url\":\"https://a.com/\",\"text\":\"So the pin is 17.\",\"title\":\"The pin\"}\n{\"url\":\"https://b.com/\",\"text\":\"Other.\"}".into()),
                 ("gate.md", "x".into()),
             ];
             let files: String = job.iter().map(|(f, t)| format!("cat > jobs/$2/{} <<'EOF'\n{}\nEOF\n", f, t)).collect();
@@ -482,7 +482,7 @@ mod tests {
             let at = evs.iter().position(|e| matches!(e, TurnEvent::Pages(_)));
             assert_eq!(at.is_some(), want, "gate {} yes {}: {:?}", ok, yes, evs);
             if let Some(TurnEvent::Pages(p)) = at.map(|i| &evs[i]) {
-                assert_eq!(p[..], [("https://a.com/".to_string(), "So the pin is 17.".to_string(), vec!["the pin is 17".to_string()]), ("https://b.com/".into(), "Other.".into(), vec![])]);
+                assert_eq!(p[..], [("https://a.com/".to_string(), "So the pin is 17.".to_string(), vec!["the pin is 17".to_string()], "The pin".to_string()), ("https://b.com/".into(), "Other.".into(), vec![], String::new())]);
                 assert!(at < evs.iter().position(|e| matches!(e, TurnEvent::Token(_))));
             }
         }

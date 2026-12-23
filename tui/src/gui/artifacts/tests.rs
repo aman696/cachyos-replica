@@ -147,7 +147,7 @@ fn old_versions_are_dropped() {
 fn memory_has_a_limit() {
     let (d, a, _) = setup("memory");
     lock(&a.0.state).max_bytes = 100;
-    let page = |u: &str| vec![(u.to_string(), "p".repeat(30), Vec::new())];
+    let page = |u: &str| vec![(u.to_string(), "p".repeat(30), Vec::new(), String::new())];
     let p = d.join("a.html");
     let id = write(&a, &p, &"1".repeat(20)).unwrap();
     write(&a, &p, &"2".repeat(20));
@@ -363,7 +363,7 @@ fn snippets() {
 fn pages_from_the_vm_stay_text() {
     let (_, a, asked) = setup("pages");
     let u = "http://abc.onion/x";
-    a.pages(vec![(u.into(), "Market\n\n<script>x</script> good price".into(), vec!["good  price".into()]), ("http://b.onion/".into(), " ".into(), vec![])]);
+    a.pages(vec![(u.into(), "Market\n\n<script>x</script> good price".into(), vec!["good  price".into()], String::new()), ("http://b.onion/".into(), " ".into(), vec![], String::new())]);
     assert_eq!(names(&a), ["Market", "b.onion"]);
     let news = a.news();
     assert!(news.changed && news.open.is_none());
@@ -376,7 +376,7 @@ fn pages_from_the_vm_stay_text() {
     assert_eq!(get(&a, format!("/{}/1/x", id)).status, 404);
     assert_eq!(a.source(&id, 1).unwrap().1, "text");
     assert!(a.open_outside(&id).is_err() && lock(&asked).is_empty() && lock(&a.0.temp).is_none(), "never on the disk");
-    a.pages(vec![(u.into(), "New".into(), vec![])]);
+    a.pages(vec![(u.into(), "Skip to content\nNew".into(), vec![], " New ".into())]);
     assert_eq!((names(&a).len(), field(&a, &id, "name"), field(&a, &id, "versions")), (2, Val::Str("New".into()), n(1)));
 }
 

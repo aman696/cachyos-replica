@@ -415,7 +415,7 @@ fn a_call_that_nobody_waits_for_is_not_done() {
 #[test]
 fn pages_of_the_vm_are_listed_without_opening() {
     let mut desk = Desk::new(App::for_tests(Config::default()).for_page(), Artifacts::default());
-    desk.artifacts.pages(vec![("http://a.onion/".into(), "Title\n\ntext".into(), vec![])]);
+    desk.artifacts.pages(vec![("http://a.onion/".into(), "Title\n\ntext".into(), vec![], String::new())]);
     assert!(desk.look_at_artifacts());
     let id = desk.artifacts.list().as_arr().unwrap()[0].get_str("id").unwrap().to_string();
     let m = desk.messages().concat();
@@ -486,5 +486,7 @@ fn a_chat_over_tcp() {
             std::panic::resume_unwind(e);
         }
     });
-    assert!(TcpStream::connect(("127.0.0.1", app)).is_err(), "the servers have ended");
+    // the thread that accepts closes its socket a moment after the end
+    let ended = (0..200).any(|_| TcpStream::connect(("127.0.0.1", app)).is_err() || { thread::sleep(Duration::from_millis(10)); false });
+    assert!(ended, "the servers have ended");
 }

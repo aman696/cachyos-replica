@@ -134,14 +134,15 @@ impl Artifacts {
         Ok(id)
     }
 
-    /// Pages that a research in the VM read: address, text, quotes that its notes use. Only ever text, only in memory.
-    pub fn pages(&self, pages: Vec<(String, String, Vec<String>)>) {
-        for (address, text, quotes) in pages {
+    /// Pages that a research in the VM read: address, text, quotes that its notes use, title. Only ever text, only in memory.
+    pub fn pages(&self, pages: Vec<crate::turn::Page>) {
+        for (address, text, quotes, title) in pages {
             let Some(id) = new_id() else { return };
             let address = sanitize::clean(cut(&address, 4000)).replace(['\n', '\t'], " ");
             let text = sanitize::clean(cut(&text, MAX_TEXT));
+            let title = sanitize::clean(cut(&title, 1000));
             let quotes: Vec<String> = quotes.iter().take(200).map(|q| sanitize::clean(cut(q, 4000))).collect();
-            let name = reader::title(&address, &text);
+            let name = reader::title(&address, if title.trim().is_empty() { &text } else { &title });
             let mut s = lock(&self.0.state);
             let key = Key::Page(address);
             let old = s.items.iter().position(|i| i.key == key).map(|n| s.items.remove(n));

@@ -134,8 +134,8 @@ pub enum StageState {
     Stopped,
 }
 
-/// Address and text of a page, and the quotes that the notes took from it. Untrusted text.
-pub type Page = (String, String, Vec<String>);
+/// Address and text of a page, the quotes that the notes took from it, and its title (may be empty). Untrusted text.
+pub type Page = (String, String, Vec<String>, String);
 
 #[derive(Debug)]
 pub enum TurnEvent {

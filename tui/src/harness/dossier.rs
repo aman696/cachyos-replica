@@ -21,6 +21,8 @@ pub struct Note {
 pub struct PageText {
     pub url: String,
     pub text: String,
+    /// The page's own title, or empty.
+    pub title: String,
 }
 
 pub fn load_dossier_notes(clean_dir: &Path, gate_val: &Val) -> Vec<Note> {
@@ -118,7 +120,7 @@ pub fn load_page_texts(job_dir: &Path) -> Vec<PageText> {
     String::from_utf8_lossy(&raw)
         .lines()
         .filter_map(|l| json::parse(l).ok())
-        .map(|v| PageText { url: v.get_str("url").unwrap_or("").into(), text: v.get_str("text").unwrap_or("").into() })
+        .map(|v| PageText { url: v.get_str("url").unwrap_or("").into(), text: v.get_str("text").unwrap_or("").into(), title: v.get_str("title").unwrap_or("").into() })
         .filter(|p| !p.url.is_empty() && !p.text.trim().is_empty())
         .collect()
 }
@@ -127,7 +129,7 @@ pub fn load_page_texts(job_dir: &Path) -> Vec<PageText> {
 pub fn load_unread(gate_val: &Val) -> Vec<(PageText, String)> {
     let Some(rows) = gate_val.get("unread").and_then(|v| v.as_arr()) else { return Vec::new() };
     let field = |v: &Val, k: &str| v.get_str(k).unwrap_or("").to_string();
-    rows.iter().map(|v| (PageText { url: field(v, "url"), text: field(v, "title") }, field(v, "why"))).collect()
+    rows.iter().map(|v| (PageText { url: field(v, "url"), text: field(v, "title"), title: String::new() }, field(v, "why"))).collect()
 }
 
 #[cfg(test)]
