@@ -201,9 +201,19 @@ fn refuses_other_methods() {
 }
 
 #[test]
+fn only_the_page_itself_opens_from_elsewhere() {
+    let s = server(LIMITS);
+    let from = |line: &str, dest: &str| status(&ask(&s, line, &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", &format!("Sec-Fetch-Dest: {dest}")], ""));
+    assert_eq!(from("GET /", "document"), 200);
+    for (line, dest) in [("GET /", "iframe"), ("GET /app.js", "document"), ("GET /api/events", "document"), ("POST /api/login", "document"), ("POST /", "document")] {
+        assert_eq!(from(line, dest), 403, "{line} {dest}");
+    }
+}
+
+#[test]
 fn a_code_gives_the_key_once() {
     let s = server(LIMITS);
-    let url = s.login_url();
+    let url = s.login_url().unwrap();
     let code = url.strip_prefix(&format!("http://127.0.0.1:{}/#c=", s.app)).unwrap();
     for wrong in ["", "x", &"0".repeat(64), &s.key] {
         assert_eq!(status(&login(&s, wrong)), 403);
@@ -221,7 +231,7 @@ fn a_code_gives_the_key_once() {
 #[test]
 fn a_code_gets_too_old() {
     let s = server(Limits { code: Duration::from_millis(30), ..LIMITS });
-    let url = s.login_url();
+    let url = s.login_url().unwrap();
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(status(&login(&s, url.split_once("#c=").unwrap().1)), 403);
 }

@@ -93,7 +93,7 @@ function gate(title, text, cmd, retry) {
   document.title = 'kestrel';
 }
 const stopped = retry => gate('kestrel has stopped', 'Start it again in a terminal:', 'kestrel gui', retry);
-const noKey = why => gate('This page has no key', `${why} Open the address with #k= that kestrel printed in the terminal, or start kestrel again:`, 'kestrel gui');
+const noKey = why => gate('This page has no key', `${why} Press Enter in the terminal where kestrel runs and open the new address, or start kestrel again:`, 'kestrel gui');
 
 async function login() {
   const m = /^#([ck])=([\w-]+)$/.exec(location.hash);

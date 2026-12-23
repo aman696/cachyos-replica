@@ -213,7 +213,7 @@ fn another_chat_drops_the_artifacts() {
         let mut w = Work::new(sc, &engine, CatchUp::new(None));
         for (line, new) in [("/think low", false), ("/mode auto", true), ("/mode dark", false), ("/mode chat", true), ("/mode chat", false), ("/clear", true), ("/resume 1", true)] {
             // of a kind that every mode may show
-            desk.artifacts.pages(vec![("http://a.org/".into(), "text".into(), vec![])]);
+            desk.artifacts.pages(vec![("http://a.org/".into(), "text".into(), vec![], String::new())]);
             desk.look_at_artifacts();
             assert!(desk.handle(Ask::Send(line.into()), &mut w).0.is_ok());
             desk.look_at_artifacts();
@@ -463,7 +463,7 @@ fn a_chat_over_tcp() {
     };
     let (engine, stop) = (Mutex::new(Fake::new("qwen")), AtomicBool::new(false));
     thread::scope(|sc| {
-        sc.spawn(|| gui.serve_until_quit(&engine, &stop));
+        sc.spawn(|| gui.serve_until_quit(&engine, &stop, false));
         // the loop must end, whatever fails here
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(whole(http(app, "GET /", "", "")).starts_with("HTTP/1.1 200"));
@@ -507,10 +507,21 @@ fn a_late_open_of_the_laptop_does_not_show_in_a_vm_mode() {
         desk.look_at_artifacts();
         // the thread of /open runs beside the loop, and a server needs some seconds
         desk.artifacts.show_server("http://127.0.0.1:8000/", "x");
-        desk.artifacts.pages(vec![("http://a.onion/".into(), "text".into(), vec![])]);
+        desk.artifacts.pages(vec![("http://a.onion/".into(), "text".into(), vec![], String::new())]);
         assert!(desk.look_at_artifacts());
         let list = desk.artifacts.list();
         let kinds: Vec<_> = list.as_arr().unwrap().iter().filter_map(|a| a.get_str("kind")).collect();
         assert_eq!(kinds, ["webpage"]);
     });
+}
+
+#[test]
+fn the_start_file_is_private_and_goes_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Doorway::new("http://127.0.0.1:1/#c=ab").unwrap();
+    let path = d.0.clone();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("0;url=http://127.0.0.1:1/#c=ab\""));
+    drop(d);
+    assert!(!path.exists());
 }

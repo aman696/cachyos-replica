@@ -5,6 +5,7 @@
 
 mod events;
 mod keys;
+pub use keys::random;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -89,7 +90,7 @@ const LIMITS: Limits = Limits {
 pub struct Server {
     pub app: u16,
     pub preview: u16,
-    /// For the terminal.
+    #[cfg(test)]
     pub key: String,
     shared: Arc<Shared>,
     _stop: Stop,
@@ -113,7 +114,7 @@ impl Server {
     }
 
     fn start_with(api: Handler, preview: Handler, first: First, limits: Limits) -> std::io::Result<Server> {
-        let key = keys::random()?;
+        let key = random()?;
         let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let (app_socket, preview_socket) = (TcpListener::bind(any)?, TcpListener::bind(any)?);
         let (app, view) = (app_socket.local_addr()?.port(), preview_socket.local_addr()?.port());
@@ -132,15 +133,20 @@ impl Server {
         listen("gui-app", app_socket, shared.clone(), move |stream, guest| serve_app(&s, &app_side, stream, guest, &api, &first))?;
         let view_side = write::Side::preview(view);
         listen("gui-preview", preview_socket, shared.clone(), move |stream, guest| serve_preview(&view_side, stream, guest, &preview, &limits))?;
-        Ok(Server { app, preview: view, key, shared, _stop: stop })
+        Ok(Server {
+            app,
+            preview: view,
+            #[cfg(test)]
+            key,
+            shared,
+            _stop: stop,
+        })
     }
 
-    /// The address with a new one-time code.
-    pub fn login_url(&self) -> String {
-        let code = lock(&self.shared.codes).create(Instant::now());
-        // Without random numbers there is no code; the address in the terminal still works.
-        let end = code.map_or(String::new(), |c| format!("#c={c}"));
-        format!("http://127.0.0.1:{}/{end}", self.app)
+    /// The address with a new one-time code. The key itself is never shown: an opened address stays in the browser's history.
+    pub fn login_url(&self) -> std::io::Result<String> {
+        let code = lock(&self.shared.codes).create(Instant::now())?;
+        Ok(format!("http://127.0.0.1:{}/#c={code}", self.app))
     }
 
     /// One JSON message to all event streams. A slow or dead reader is dropped and never blocks this.
@@ -306,7 +312,9 @@ fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, guest: &Guest, a
     if origin.is_some_and(|o| o != side.origin) {
         return Err(Fail::No(403, "wrong origin"));
     }
-    if head.one("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none") {
+    // Going to the page itself is fine from anywhere (the browser starts at a file): it holds no secret and cannot be framed.
+    let arrives = head.method == "GET" && head.path == "/" && head.one("sec-fetch-mode") == Some("navigate") && head.one("sec-fetch-dest") == Some("document");
+    if !arrives && head.one("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none") {
         return Err(Fail::No(403, "request from another site"));
     }
     let post = match head.method.as_str() {
