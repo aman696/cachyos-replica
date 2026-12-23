@@ -689,8 +689,8 @@ async function setMode(to) {
       to === 'chat' ? 'This starts a new chat. What was found in the VM does not come along, because Qwen can run commands here.' : 'This starts a new chat. What was said here does not come along, and Qwen cannot see this laptop from the VM.',
       'Start a new chat');
     if (!ok) return;
-    // As in the terminal: from the laptop first into the VM, then the kind of research.
-    if (from === 'chat' && to !== 'auto' && (!await run('/mode auto') || !await until(() => S.mode === 'auto'))) return;
+    // From the laptop, /mode web stays there, because laptop mode searches the web itself. So first into the VM.
+    if (from === 'chat' && to === 'web' && (!await run('/mode auto') || !await until(() => S.mode === 'auto'))) return;
   }
   run('/mode ' + to);
 }

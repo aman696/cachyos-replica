@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const BASH_TIMEOUT: Duration = Duration::from_secs(120);
-const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode; it runs only in the VM. Tell the user: /mode auto, then /mode dark";
+const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode; it runs only in the VM. Tell the user: /mode dark";
 const OUT_CAP: usize = 30_000;
 
 pub fn tool_defs() -> Vec<Val> {

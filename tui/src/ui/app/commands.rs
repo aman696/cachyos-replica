@@ -67,10 +67,6 @@ impl App {
             let other = if arg == "dark" { "abliterated" } else { "qwen" };
             return self.push(Block::Error(format!("{}. Switch the model first: /model {}, then /mode {}.", crate::model::laptop_only(&self.cfg.engine), other, arg)));
         }
-        if arg == "dark" && self.cfg.chat {
-            self.push(Block::Error("The dark web never runs in laptop mode, only in the VM. Leave laptop mode first: /mode auto, then /mode dark.".into()));
-            return;
-        }
         if arg == "web" && self.cfg.chat {
             self.meta("Laptop mode already searches the web; /profile deep makes it thorough.");
             return;
@@ -197,10 +193,10 @@ mod tests {
 
     #[test]
     fn laptop_chat_does_not_go_into_the_vm() {
-        for mode in ["auto", "direct", "dark-from-auto"] {
+        for mode in ["auto", "direct", "dark"] {
             let mut a = app(false, true, &format!("leave{}", mode));
             a.history.push(Turn { user: "read my notes".into(), assistant: "PRIVATE".into() });
-            enter(&mut a, if mode == "direct" { "/mode direct" } else { "/mode auto" });
+            enter(&mut a, &format!("/mode {}", mode));
             assert!(a.history.is_empty() && !a.cfg.chat, "{}", mode);
             // between VM modes the chat goes on
             a.history.push(Turn { user: "q".into(), assistant: "a".into() });
@@ -221,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn laptop_mode_has_every_command_but_the_dark_web() {
+    fn laptop_mode_has_every_command_and_the_dark_web_is_in_the_vm() {
         for abliterated in [false, true] {
             let mut a = app(abliterated, true, "laptop");
             assert_eq!(enter(&mut a, "/open"), Action::OpenLast);
@@ -229,7 +225,7 @@ mod tests {
             enter(&mut a, "/memory");
             assert!(!is_error(&a), "{:?}", a.blocks.last());
             enter(&mut a, "/mode dark");
-            assert!(is_error(&a) && a.cfg.chat && a.cfg.force_net.is_none(), "{:?}", a.blocks.last());
+            assert!(!is_error(&a) && !a.cfg.chat && a.cfg.force_net.as_deref() == Some("tor") && a.history.is_empty(), "{:?}", a.blocks.last());
         }
     }
 
@@ -264,9 +260,7 @@ mod tests {
         for wanted in [true, false] {
             let mut a = app(true, true, "gui");
             (a.cfg.computer_use, a.cfg.gui_in_chat) = (wanted, wanted);
-            enter(&mut a, "/mode dark");
-            assert!(is_error(&a) && a.cfg.chat && a.cfg.computer_use == wanted, "not from laptop mode: {}", last(&a));
-            for m in ["auto", "dark", "direct", "web"] {
+            for m in ["dark", "auto", "direct", "web"] {
                 enter(&mut a, &format!("/mode {}", m));
                 assert!(!is_error(&a) && !a.cfg.chat && !a.cfg.computer_use, "{}", m);
             }

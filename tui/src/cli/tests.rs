@@ -308,10 +308,17 @@ fn command_gui_takes_the_options_of_the_screen() {
     let c = with_models(&["gui", "--model", "miro", "--tools=web", "--profile", "deep", "--think=high"]).unwrap();
     assert!(c.gui && c.engine.name == "miro" && c.tools == ToolScope::Web && c.profile.as_deref() == Some("deep") && c.think.name() == "high");
     for (v, why) in [
-        (&["gui", "hello"][..], "ask in the page"), (&["gui", "deep"], "ask in the page"), (&["gui", "--", "x"], "ask in the page"), (&["gui", "--plain"], "--plain"),
+        (&["gui", "hello"][..], "ask in the page"), (&["abl", "gui", "hello"], "ask in the page"), (&["gui", "gui"], "ask in the page"), (&["abl", "gui", "--net=tor"], "dark web"), (&["gui", "--", "x"], "ask in the page"), (&["gui", "--plain"], "--plain"),
         (&["--no-open"], "kestrel gui only"), (&["deep", "--no-open", "q"], "kestrel gui only"), (&["gui", "--auto", "--tools=web"], "laptop mode only"), (&["gui", "--chat", "--net=tor"], "dark web"),
     ] {
         assert!(with_models(v).err().unwrap_or_else(|| panic!("{:?}", v)).contains(why), "{:?}", v);
+    }
+    for (a, b) in [(["abl", "gui"], ["gui", "abl"]), (["dark", "gui"], ["gui", "dark"]), (["deep", "gui"], ["gui", "deep"])] {
+        let (one, two, alone) = (parse(&a).unwrap(), parse(&b).unwrap(), parse(&a[..1]).unwrap());
+        assert!(one.gui && two.gui && !alone.gui && one.prompt.is_empty() && two.prompt.is_empty(), "{:?}", a);
+        for c in [&one, &two] {
+            assert_eq!((c.chat, &c.force_net, &c.engine.name, &c.profile), (alone.chat, &alone.force_net, &alone.engine.name, &alone.profile), "{:?}", a);
+        }
     }
     for v in [&["--", "gui"][..], &["gui toolkits compared"], &["--think=low", "gui"]] {
         let c = parse(v).unwrap();

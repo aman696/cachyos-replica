@@ -5,6 +5,7 @@ The chat of `kestrel` in a browser page. It is the same program: same modes, sla
 ```
 kestrel gui                  # opens your browser
 kestrel gui --no-open        # only prints the address
+kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel deep gui
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```
 
@@ -26,6 +27,7 @@ Attach files with `@path` as on the screen, or put them into the page. Uploads a
 
 - The page is only on this machine (127.0.0.1). The address in the terminal works once and for 2 minutes; Enter in the terminal prints a new one. **Whoever opens it first controls kestrel, and in laptop mode that is your laptop.** Do not share it.
 - The browser is opened through a small private file, because other programs can see the arguments of `xdg-open`.
+- **Open in Tor** (VM modes) shows a page in the real Tor Browser, which runs in a throwaway VM of its own. Pictures and scripts are off until you switch them on, and nothing filters pictures. Qwen does not see it, nothing is saved, and the VM is deleted when you close the window. It needs about 3.7 GB of free memory. The browser does not update itself: `vm/USAGE.md`, Tor window.
 - A page that Qwen wrote can still send what it can read itself to the internet over WebRTC in Firefox and its relatives. It cannot read the chat or your other files.
 - Previews run in a sandbox at a second address and cannot reach the chat.
 - Addresses in answers of the VM modes are not links: a click would open them in your normal browser, with your real IP address.

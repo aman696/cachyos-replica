@@ -28,7 +28,8 @@ Every day:
   kestrel gui            Laptop mode in a browser page, with a panel for what Qwen makes
   kestrel deep           The same, with deep web research
   kestrel dark           Dark web research in the VM, abliterated Qwen, no laptop access
-  kestrel abl            Abliterated Qwen in laptop mode
+  kestrel abl            Abliterated Qwen in laptop mode; the dark web from there: /mode dark
+  kestrel abl gui        That in the browser page; also: kestrel dark gui, kestrel deep gui
   kestrel models         List the models (also --models)
   kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
   kestrel schedule       Tasks that Qwen runs by itself at set times (kestrel schedule --help)
@@ -350,13 +351,18 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
 
 fn parse_with(args: &[String], find: &dyn Fn(&str) -> Result<Model, String>, default: &dyn Fn() -> Result<Model, String>) -> Result<Config, String> {
     // Only the very first argument can be a command; later the same word is part of the prompt.
-    let command = args.first().map(String::as_str).filter(|a| matches!(*a, "deep" | "dark" | "abl" | "models"));
-    // Not a mode: the page takes every option that the screen takes.
-    let gui = args.first().is_some_and(|a| a == "gui");
+    let word = |i: usize| args.get(i).map(String::as_str);
+    let mode = |i: usize| word(i).filter(|a| matches!(*a, "deep" | "dark" | "abl"));
+    // `gui` is no mode: the page takes every option that the screen takes, and stands before or after a mode.
+    let (command, gui) = match (word(0), word(1)) {
+        (Some("models"), _) => (Some("models"), false),
+        (Some("gui"), _) => (mode(1), true),
+        (_, second) => (mode(0), mode(0).is_some() && second == Some("gui")),
+    };
     let mut cfg = Config { gui, ..default_config() };
     let mut asked = Asked::default();
     apply_command(command, &mut cfg, &mut asked);
-    read_options(args, usize::from(command.is_some() || gui), &mut cfg, &mut asked)?;
+    read_options(args, usize::from(command.is_some()) + usize::from(gui), &mut cfg, &mut asked)?;
     if cfg.list_models {
         return match cfg.prompt.first() {
             Some(_) => Err("the list of models takes no other words. For a prompt that starts with models: kestrel -- models ...".into()),
