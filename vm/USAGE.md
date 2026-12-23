@@ -189,3 +189,25 @@ One-time setup (you run it):
     curl -s -x socks5h://127.0.0.1:9050 https://check.torproject.org/api/ip    # must say "IsTor":true
 
 Test: `scripts/test-net-vm.sh tor`. Use https:// for clear-web sites (Tor exits can read plain http).
+
+## Tor window (`bin/cachy-tor`)
+
+`bin/cachy-tor` runs the real Tor Browser in a throwaway VM and gives its screen to one local program, normally `kestrel gui`, through a private Unix socket. You do not need to call it yourself.
+
+- **The VM:** 2 CPUs, 2 GiB RAM, no network card, Tor only, no files in or out, no clipboard, no logs of addresses. Its files are only in memory (`$XDG_RUNTIME_DIR/cachy-tor`). It is deleted when the window closes. After a crash, the next start removes what is left.
+- **Defaults:** security level Safest (no scripts) and no pictures. "Scripts" sets the level Safer: scripts run on https and onion sites, without the fast compilers. A changed switch starts a new browser in the same VM, with the last address that was opened from outside. Pages you went to inside the browser are not remembered.
+- **Downloads** stay in the VM's memory (64 MiB) and are gone with it.
+- **Start is refused** if less than 1.5 GiB of memory would stay free, if Tor is not verified, or if another Tor window is open.
+
+    bin/cachy-tor check        # {"ready": true}, or why not
+    bin/cachy-tor run          # commands as JSON lines on stdin, states on stdout (see the top of vm/cachy_tor.py)
+
+Measured on 2026-12-24: ready in 3.4–4 s (once 13 s, when Tor was slow to answer), first page after about 6 s, a switch 3–5 s, end 0.1 s, about 1.1 GiB of RAM in use.
+
+**Image.** Put Tor Browser, its `.asc` and the signing key as `tor.key` in `/mnt/shared/AI/vm/tor-browser/downloads`, then:
+
+    nice -n 10 python3 -I -B vm/images/build_tor_image.py       # about 1 minute; downloads about 150 MB of Arch packages the first time
+
+It adds its record to `trust/base-images.json` of the checkout it runs in. cachy reads the one in `~/cachyos-replica/trust/`. The browser in the image never updates itself. For a new version change `VERSION` and `BROWSER_SHA256` in the script and `BASE` in `vm/cachy_tor.py`, compare `LEVEL_PREFS` in `vm/torwin/guest.py` with the browser's `SecurityLevel.sys.mjs`, and build again.
+
+Live test (opens only check.torproject.org and the Tor Project's onion site): `nice -n 10 scripts/test-tor-window.py FOLDER`.

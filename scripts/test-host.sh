@@ -27,6 +27,8 @@ if [ "$(nproc)" -ge 3 ]; then
 fi
 # shellcheck disable=SC2086  # $fixture is a command with arguments
 run cachy-unit-cpu4   vm                     $fixture test_unit.py
+# shellcheck disable=SC2086  # needs >= 3 cores for the same reason
+run tor-window-unit   vm                     $fixture test_tor_window.py
 run net-unit          net                    python3 -I -B test_net.py
 run kestrel-watch     scripts                python3 -I -B test_kestrel_watch.py
 run kestrel-schedule  scripts                python3 -I -B test_kestrel_schedule.py
