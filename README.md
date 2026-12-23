@@ -76,7 +76,7 @@ Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs
 
 ## Safety
 
-- **Laptop mode has full access and no sandbox.** This is the owner's decision. Qwen runs commands and edits files as you, without asking. A web page that fools the model can do what you can do. One exception: once a chat has read web text, kestrel asks before it runs something it downloads.
+- **Laptop mode has full access and no sandbox.** This is the owner's decision. Qwen runs commands and edits files as you, without asking. A web page that fools the model can do what you can do. Exceptions: once a chat has read web text, kestrel asks before it runs something it downloads. Once it has also read local text (files, command output, notes, windows), it asks before a command that can send something out (`curl`, `ssh`, `git push` and the like) and before it opens an address that is not from you, a search or a page. This checks the usual forms only; a script that Qwen writes to a file can still get past it.
 - **For web questions prefer the normal model.** The abliterated one is easier to fool ([test results](docs/HANDOFF.md#injection-test-in-kestrel)).
 - `bash` commands have a memory limit (4 GiB) and a time limit (120 s). They protect against runaway commands, not against attacks.
 - **The dark web runs only in the VM.** There Qwen has no laptop tools, files or memory. A host check (`search/gate.py`) inspects every result.
@@ -109,6 +109,7 @@ You need none of these for daily use. An empty default means "not set".
 |---|---|---|
 | `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
 | `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
+| `KESTREL_EDIT_FORMAT` | | `hashline`: Qwen edits files by line tags instead of by exact text. An experiment, not measured yet |
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |

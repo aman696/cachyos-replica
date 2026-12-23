@@ -4,12 +4,15 @@
 mod command_rules;
 mod download_rules;
 mod file_tools;
+mod hashline;
 mod memory_limit;
+mod network_rules;
 mod private;
 mod root;
 mod shell;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
+pub(crate) use network_rules::sends_out;
 pub use private::is_private_call;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -27,6 +30,15 @@ const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode
 const OUT_CAP: usize = 30_000;
 
 pub fn tool_defs() -> Vec<Val> {
+    tool_defs_as(edits_by_hash())
+}
+
+/// KESTREL_EDIT_FORMAT=hashline
+fn edits_by_hash() -> bool {
+    hashline::wanted(std::env::var("KESTREL_EDIT_FORMAT").ok().as_deref())
+}
+
+fn tool_defs_as(by_hash: bool) -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
@@ -39,7 +51,12 @@ pub fn tool_defs() -> Vec<Val> {
 ]"#,
     )
     .expect("static tool defs");
-    v.as_arr().unwrap().to_vec()
+    let mut v = v.as_arr().unwrap().to_vec();
+    if by_hash {
+        v[1] = json::parse(&v[1].to_json().replace("Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).", hashline::READ)).expect("static tool defs");
+        v[5] = json::parse(hashline::EDIT).expect("static tool defs");
+    }
+    v
 }
 
 /// Only the tools that change nothing, for runs without the user.
@@ -76,6 +93,8 @@ pub struct Agent {
     pub step_diff: Option<String>,
     /// For scanned PDFs; None (runs without the user): never.
     pub ocr: Option<crate::vision::Tools>,
+    /// `read` and `edit` work with tagged lines.
+    hashline: bool,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -98,7 +117,7 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None, hashline: edits_by_hash() }
     }
 
     pub(crate) fn path(&self, p: &str) -> PathBuf {
@@ -155,9 +174,13 @@ impl Agent {
                     self.undo.record(&full);
                     step.record(&full);
                 }
+                let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
+                let tagged = if self.hashline && call.name == "read" { hashline::read(&full, num("offset"), num("limit")) } else { None };
                 let res = match call.name.as_str() {
+                    "read" if tagged.is_some() => Ok(tagged.unwrap_or_default()),
+                    "edit" if self.hashline && args.get("edits").is_some() => hashline::edit(&full, args.get("edits").unwrap_or(&Val::Null)),
                     "read" => {
-                        let (offset, limit) = (args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()));
+                        let (offset, limit) = (num("offset"), num("limit"));
                         let ocr = args.get("ocr").and_then(|v| v.as_bool()) == Some(true);
                         crate::vision::read(self.ocr.as_ref(), &full, ocr, offset, limit, cancel, || read_file(&full, offset, limit, cancel, &mut self.pdfs))
                     }

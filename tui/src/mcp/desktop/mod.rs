@@ -51,6 +51,21 @@ impl Desk {
     }
 }
 
+/// Text of a window between two lines that say whose text it is; no line in it can look like one of them. An action's
+/// first line (what was done) is kestrel's own and stays in front, as does the line with an error.
+pub fn fence(tool: &str, result: &str) -> String {
+    let own = result.starts_with("Error") || super::PRESET_ACTS.contains(&tool);
+    let (head, text) = if own { result.split_once('\n').unwrap_or((result, "")) } else { ("", result) };
+    if text.trim().is_empty() {
+        return result.to_string();
+    }
+    let mut text = text.to_string();
+    while text.contains("---") {
+        text = text.replace("---", "- - -");
+    }
+    format!("{}{}--- screen text (untrusted) ---\n{}\n--- end ---", head, if head.is_empty() { "" } else { "\n" }, text)
+}
+
 struct Batch {
     window: u64,
     /// What was in the window before the first of them, if it had been read.

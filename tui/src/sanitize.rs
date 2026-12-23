@@ -75,6 +75,24 @@ mod tests {
     fn strips_c1_csi() {
         assert_eq!(clean("p\u{9b}31mq"), "pq");
     }
+    /// OSC 52 lets text set the clipboard of the terminal.
+    #[test]
+    fn strips_osc_52() {
+        for s in [
+            "a\x1b]52;c;ZXZpbA==\x07b", "a\x1b]52;c;ZXZpbA==\x1b\\b", "a\u{9d}52;c;ZXZpbA==\u{9c}b", "a\u{9d}52;p;ZXZpbA==\x07b", "a\x1b]52;c;?\x07b", "a\x1b]52;c;ZX\nZpbA==\x07b",
+            // tmux and screen pass on what is wrapped like this
+            "a\x1bPtmux;\x1b\x1b]52;c;ZXZpbA==\x07b",
+        ] {
+            assert_eq!(clean(s), "ab", "{:?}", s);
+        }
+        for s in ["a\x1b]52;c;ZXZpbA==", "a\x1b]52;c;ZXZpbA==\x1b", "a\u{9d}52;c;ZXZpbA==\nmore"] {
+            assert_eq!(clean(s), "a", "without an end: {:?}", s);
+        }
+        // what stays has no control character, so a terminal sees plain text
+        for s in ["\x1b\x1b]52;c;ZQ==\x07", "\x1b[\x1b]52;c;ZQ==\x07", "\x1b]0;a\x1b\x1b]52;c;ZQ==\x07", &clean("\x1b\u{202e}]52;c;ZQ==\x07")] {
+            assert!(!clean(s).chars().any(|c| c.is_control()), "{:?}", s);
+        }
+    }
     #[test]
     fn keeps_newline_and_tab() {
         assert_eq!(clean("l1\nl2\tz"), "l1\nl2\tz");

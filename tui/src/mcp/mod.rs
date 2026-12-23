@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use desktop::Fault;
-pub use desktop::RAW_CAP;
+pub use desktop::{fence, RAW_CAP};
 use tools::{clip, obj, result_text, text};
 
 const PRESET: &str = "computer-use-linux";
@@ -36,6 +36,11 @@ const SHOT_ON: &str = "include_screenshot";
 /// names (see `add_tools`).
 pub fn is_mutating(tool_name: &str) -> bool {
     !PRESET_READS.contains(&tool_name)
+}
+
+/// A tool of the built-in server for the desktop's windows.
+pub fn is_desktop_tool(tool_name: &str) -> bool {
+    PRESET_READS.contains(&tool_name) || PRESET_ACTS.contains(&tool_name)
 }
 
 #[derive(Clone, Copy)]

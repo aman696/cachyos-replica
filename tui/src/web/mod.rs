@@ -125,6 +125,11 @@ impl Web {
         self.found.iter().chain(&self.read).any(|u| u == url) || self.pages.pages.iter().any(|p| p.url == url || p.links.iter().any(|l| l.1 == url))
     }
 
+    /// Would `open` try this address at all?
+    pub fn may_open(url: &str) -> bool {
+        address::url_allowed(url).is_ok()
+    }
+
     /// Is it a search result or an opened page, and not only a link? A site chooses the links of its pages itself.
     pub fn found_or_read(&self, url: &str) -> bool {
         self.found.iter().chain(&self.read).any(|u| u == url)

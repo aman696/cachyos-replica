@@ -32,7 +32,7 @@ pub(super) fn own_words<'a>(cfg: &Config, prompt: &'a str) -> &'a str {
 }
 
 /// Is this address in the user's own words? There it may stand without https://.
-fn in_task(task: &str, url: &str) -> bool {
+pub(super) fn in_task(task: &str, url: &str) -> bool {
     let end = |u: &str| u.strip_suffix('/').unwrap_or(u).to_string();
     let bare = url.strip_prefix("https://").or(url.strip_prefix("http://"));
     cite::urls(task).iter().any(|u| end(u) == end(url))
