@@ -136,23 +136,27 @@ fn nums(n: &[u16]) -> Vec<u8> {
 }
 
 /// The server side of the greeting. Returns the kinds of rectangles that the client takes.
-fn greet(s: &mut UnixStream, w: u16, h: u16) -> Vec<i32> {
+fn try_greet(s: &mut UnixStream, w: u16, h: u16) -> std::io::Result<Vec<i32>> {
     s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
     let mut b = [0; 64];
-    s.write_all(b"RFB 003.008\n").unwrap();
-    s.read_exact(&mut b[..12]).unwrap();
+    s.write_all(b"RFB 003.008\n")?;
+    s.read_exact(&mut b[..12])?;
     assert_eq!(&b[..12], b"RFB 003.008\n");
-    s.write_all(&[2, 2, 1]).unwrap();
-    s.read_exact(&mut b[..1]).unwrap();
+    s.write_all(&[2, 2, 1])?;
+    s.read_exact(&mut b[..1])?;
     assert_eq!(b[0], 1);
-    s.write_all(&[0; 4]).unwrap();
-    s.read_exact(&mut b[..1]).unwrap();
-    s.write_all(&[&nums(&[w, h])[..], &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0], &4u32.to_be_bytes(), b"name"].concat()).unwrap();
-    s.read_exact(&mut b[..24]).unwrap();
+    s.write_all(&[0; 4])?;
+    s.read_exact(&mut b[..1])?;
+    s.write_all(&[&nums(&[w, h])[..], &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0], &4u32.to_be_bytes(), b"name"].concat())?;
+    s.read_exact(&mut b[..24])?;
     assert_eq!((b[0], &b[4..17]), (0, &[16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0][..]));
     let n = usize::from(b[23]) * 4;
-    s.read_exact(&mut b[..n]).unwrap();
-    b[..n].chunks(4).map(|c| i32::from_be_bytes(c.try_into().unwrap())).collect()
+    s.read_exact(&mut b[..n])?;
+    Ok(b[..n].chunks(4).map(|c| i32::from_be_bytes(c.try_into().unwrap())).collect())
+}
+
+fn greet(s: &mut UnixStream, w: u16, h: u16) -> Vec<i32> {
+    try_greet(s, w, h).unwrap()
 }
 
 fn update(rects: &[(&[u16], i32, &[u8])]) -> Vec<u8> {
@@ -424,7 +428,9 @@ fn keyboard(r: &Rig) -> std::sync::mpsc::Receiver<String> {
     let (l, (tx, rx)) = (listen(r), std::sync::mpsc::channel());
     std::thread::spawn(move || {
         while let Ok((mut s, _)) = l.accept() {
-            greet(&mut s, 100, 50);
+            if try_greet(&mut s, 100, 50).is_err() {
+                continue; // a newer page took over in the middle
+            }
             let _ = tx.send("new".into());
             while let Some(m) = from_client(&mut s) {
                 let _ = match m[0] {
