@@ -27,7 +27,7 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 - **Scheduled runs (`scripts/kestrel-schedule`, `tui/src/schedule/`) stay read-only.** Nobody watches them: only `--tools none`, `web` or `readonly`, never `bash`, `write`, `edit`, `open_result`, `remember`, `forget`, schedule tools, MCP servers or computer use. Any other value is an error, never a fallback to more. Never install or enable their timer for Aman.
 - The memory limit of `bash` (`KESTREL_BASH_MEM`) stops runaway commands. It is not a sandbox; do not turn it into one.
 - kestrel stays **single-agent and single-slot**: no multi-agent Qwen, no `--slots 2`.
-- **No new Cargo dependencies** in `tui/Cargo.toml`. Builds and tests must work with `--offline`.
+- New crates are allowed in `tui/Cargo.toml` (Aman's decision, 2026-12-23): few, and only where they replace real work. Not `tokio`, `reqwest`, `serde`, `toml`, `tree-sitter` or vector/ONNX crates as direct dependencies. `json.rs`, `mcp/config.rs` and `schedule/config/parse.rs` stay hand-written. Commit `Cargo.lock`; after `cargo fetch`, builds and tests must work with `--offline`.
 
 ## Resource limits for heavy runs
 

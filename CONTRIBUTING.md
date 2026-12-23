@@ -30,7 +30,7 @@ Semantic Versioning. `main` carries the latest stable release plus merged, teste
 
 `make lint` checks pyflakes errors, shellcheck warnings and, when cargo has it, clippy for `tui/` (no style rules). It skips `search/`: deepscout lints itself.
 
-`tui/` gets no new Cargo dependencies, and `cargo test --offline` and `cargo clippy --offline … -- -D warnings` must pass.
+New crates in `tui/` are allowed but should be few (rules in [AGENTS.md](AGENTS.md)); `cargo test --offline` and `cargo clippy --offline … -- -D warnings` must pass.
 
 Host-only tests must not need KVM, images, the network, the real pacman database or credentials.
 
