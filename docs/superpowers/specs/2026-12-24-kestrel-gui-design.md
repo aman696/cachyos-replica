@@ -1,0 +1,135 @@
+# kestrel gui: design and contract
+
+Goal: everything the TUI does, in a browser window, plus a side panel ("artifact") that shows what Qwen made. Same agent, same `App` state, same slash commands; only the front end differs. Approved by the owner on 2026-12-24.
+
+## Global constraints
+
+- All rules of AGENTS.md hold: laptop mode has full access and no OS sandbox; dark web only in the VM; nothing from the VM modes reaches laptop tools, the disk or a cloud; approvals are never weakened or auto-answered; single agent, single slot.
+- No new crates. HTTP is hand-written on `std::net`. JSON through `json.rs`. No build step, no framework, no CDN: the page is plain HTML/CSS/JS embedded with `include_str!` and works offline.
+- The TUI must behave exactly as before; all present tests stay green. `cargo test --offline` and `cargo clippy --offline --all-targets -- -D warnings` pass.
+- Style of the code: short comments that say why, plain words, tests next to the code (`mod tests`), files under about 500 lines.
+- No personal data, no `/home/aman`, no `/mnt/shared` in new code or docs. The repo is public.
+
+## Start and stop
+
+`kestrel gui [OPTIONS]` (first word, like `deep`). All options that work without a prompt work with it; prompt words are an error. `--no-open` only prints the address. The model starts first (as in the TUI), then the page opens through `xdg-open`. Ctrl-C, SIGTERM, a closed terminal or "Quit" in the page end it through the same clean-up as the TUI. Closing the tab does not stop it; the printed address opens it again.
+
+## Security
+
+kestrel can run commands, so whoever controls the page controls the laptop.
+
+1. Two listeners, both on `127.0.0.1` with a free port: the **app** server and the **preview** server (its own origin, for what Qwen made).
+2. A session key: 32 random bytes from `/dev/urandom` as hex. Every `/api/*` request needs it in the header `X-Kestrel-Key`, compared in constant time. No cookies (they are shared between ports). `/`, `/app.js`, `/style.css`, `/icon.svg` hold no secrets and need no key.
+3. The address given to `xdg-open` is visible in the process list, so it carries a one-time code: `http://127.0.0.1:PORT/#c=CODE`, valid once and for 2 minutes. The page swaps it with `POST /api/login {"code":…}` (the only `/api` call without a key) for `{"key":…}`, keeps the key in `sessionStorage` and removes the fragment. The terminal prints `…/#k=KEY`, which works any time.
+4. Every request: `Host` must be exactly `127.0.0.1:PORT` (else 421: DNS rebinding). `Origin`, if present, must be the app origin; `Sec-Fetch-Site`, if present, must be `same-origin` or `none`. POST must have an `Origin` and `Content-Type: application/json` or `application/octet-stream`. No CORS headers on the app server.
+5. App headers: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: data: PREVIEW; media-src PREVIEW; frame-src http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: no-store`. So: no inline script or style attribute in the page (`el.style.x = …` from JS is fine).
+6. Limits: header 16 KB, JSON body 1 MB, upload 20 MB, 64 connections, 10 s to send a request. Bad input gives 4xx, never a panic (release builds abort on panic).
+7. Text of the model, the web and files is untrusted: the server sends HTML only from `html.rs`, which escapes everything; the page puts all other text in with `textContent`.
+8. Preview server: `GET /ID/VERSION/` and files below it. ID is 16 random bytes as hex, so a page cannot guess others. Header `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads; default-src PREVIEW 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'` (PREVIEW spelled out as `http://127.0.0.1:PORT`), so a preview has no internet, no access to the app and no way to send local data out. PDFs come without the `sandbox` directive, because PDF viewers do not run in it. Same `Host` check, `nosniff`, `no-referrer`, `Access-Control-Allow-Origin: null`.
+
+## Files (tui/src/gui/) and owners
+
+| File | Task | What |
+|---|---|---|
+| `mod.rs`, `wire.rs`, `api.rs`, plus `cli.rs`, `main.rs`, `ui/` | core | the loop, state → JSON, requests → `App` |
+| `http.rs` | http | both servers, checks of 2–6, event stream |
+| `artifacts.rs`, plus `opener.rs`, `agent/mod.rs` | artifacts | what Qwen made; answers of the preview server |
+| `html.rs` | html | Markdown → safe HTML |
+| `page/` | page | `index.html`, `app.js`, `style.css`, `icon.svg` |
+
+The signatures in the skeleton are the interfaces between the tasks. Private things may be added; a public signature changes only with a note in the report.
+
+## Wire contract
+
+All JSON. Errors: status 4xx with `{"error":"text for the user"}`. All times are seconds.
+
+### `GET /api/events` — event stream
+
+`text/event-stream`, read by the page with `fetch` (EventSource cannot send the header). Each message is `data: JSON\n\n`; a comment `: hi` every 15 s. First message on each connection is a full state:
+
+```
+{"t":"state",
+ "model":"gsq","engine_ok":true,"no_model":false,"abliterated":false,
+ "mode":"chat",                 // chat|auto|direct|web|dark
+ "profile":"auto",              // auto|plain|short|deep
+ "think":"auto",                // auto|off|low|normal|high
+ "tools":"full",                // full|readonly|web|none
+ "computer_use":true,"low_ram":false,"cwd":"/path",
+ "busy":false,"busy_secs":0.0,"switching":null,       // or the name of the model that starts
+ "stopping":false,              // kestrel is on its way out
+ "context":{"used":12345,"limit":131072},"speed":98.1,   // null before the first answer
+ "undo":2,"turns":5,
+ "confirm":null,                // or {"id":7,"text":"…"}: a question of kestrel that needs yes or no
+ "blocks":[BLOCK…],
+ "artifacts":[ARTIFACT…],
+ "preview":"http://127.0.0.1:PORT"}
+```
+
+Later: `{"t":"state", …only the changed keys…}` (never `blocks` again, except after a reconnect), `{"t":"blocks","from":N,"blocks":[…]}` (replace everything from index N on; N may be 0 and the list empty), `{"t":"open","artifact":"ID"}` (show it in the panel now), `{"t":"bye"}` (kestrel has ended). At most about 12 messages a second.
+
+BLOCK, by `k`:
+```
+{"k":"user","text":"…"}
+{"k":"stage","label":"…","state":"running|done|failed|stopped"}
+{"k":"step","text":"$ ls","ok":true,"artifact":"ID"}   // a tool step; artifact only if the step made or showed one
+{"k":"log","text":"…"}                       // passing status line
+{"k":"thinking","text":"…","secs":3.2}       // secs null while it thinks
+{"k":"answer","html":"…","md":"…"}           // md only when finished
+{"k":"diff","text":"unified diff"}
+{"k":"error","text":"…"}  {"k":"note","text":"…"}
+```
+
+ARTIFACT:
+```
+{"id":"hex","name":"clock.html","path":"/dir/clock.html",   // path null for a snippet from the chat
+ "kind":"html|svg|image|pdf|markdown|code|text|csv|audio|video|server",
+ "versions":3,                 // 1..=versions; the newest is what is on the disk
+ "size":1234,"net":false,      // net: the file loads things from the internet, which the preview blocks
+ "url":null}                   // kind server only: http://127.0.0.1:8000/
+```
+Frame or image address: `PREVIEW/ID/VERSION/` for the thing itself, `url` for a server.
+
+### `POST /api/do` — one action, answer `{"ok":true}` or an error
+
+```
+{"do":"send","text":"…"}             // a prompt or a slash command, exactly as typed into the TUI; 409 while busy
+{"do":"see","image":"UPLOAD","question":"…"}   // like /see FILE
+{"do":"stop"}                        // Esc
+{"do":"confirm","id":7,"yes":true}   // 409 if that question is gone or appeared less than 0.7 s ago (yes only)
+{"do":"resume","name":"CHAT"}        // opens a saved chat with all its turns shown
+{"do":"new"}                         // /clear
+{"do":"note_forget","name":"…"}  {"do":"dossier_save","name":"…"}
+{"do":"schedule","cmd":"pause|resume|delete|run","name":"…"}
+{"do":"snippet","lang":"html","text":"…"}      // answer {"id":"ID"}: a code block of an answer as artifact; laptop mode only
+{"do":"open_outside","artifact":"ID"}          // in the user's own browser or app
+{"do":"quit"}
+```
+
+### `GET /api/get?what=…` — data for menus and panels
+
+```
+models     {"models":[{"name","description","abliterated","server":false,"ctx":131072}],"skipped":[{"name","why"}],"default":"gsq"}
+chats&q=   {"chats":[{"name","time":"2026-12-24 10:11","title","turns"}]}     // up to 60, newest first or best match
+files&q=   {"files":[{"path":"src/main.rs","token":"@src/main.rs"}],"partial":false}      // up to 12; laptop mode with all tools only, else 403
+notes      {"text":"list as in /memory","notes":[{"name","about"}],"folder":"…"}
+note&name= {"html":"…"}
+dossiers   {"dossiers":[{"name","about"}]}
+dossier&name= {"html":"…"}
+schedule   {"tasks":[{"name","when","state","tools","paused"}],"inbox":[{"file","time","name"}]}
+run&name=FILE {"html":"…"}           // marks it as read, never goes to Qwen
+status     {"text":"…"}              // the line of /status
+source&artifact=ID&version=N {"text":"…","lang":"html"}      // for the code view; 415 for binary files
+```
+Memory, dossiers, chats and schedules follow the rules of their slash commands (laptop mode, `--tools`); a refusal is 403 with the same words.
+
+### `POST /api/upload?name=photo.png` (octet-stream) → `{"upload":"ID","image":true,"token":"@\"/tmp/…/photo.png\""}`
+
+Kept in a private temp folder (0700) that goes away at the end. Images are used with `see`, other files by putting `token` into the text. Laptop mode with all tools only, else 403.
+
+## Artifacts
+
+- `write` and `edit` of a previewable file, `open_result`, and previewable files made in this session whose path stands in the final answer become artifacts. In `kestrel gui`, `open_result` shows the file or server in the panel instead of calling `xdg-open`. Without the GUI nothing changes.
+- A changed text file (up to 1 MB) keeps up to 20 versions.
+- The preview serves the artifact's folder for relative links: files made in this session, and other files only with a style, script, font, picture, audio or video ending; no hidden files, nothing outside the folder (symlinks resolved), and never from the home folder or one above it except files made in this session.
+- HTML and SVG open the panel by themselves when finished; other kinds get a card in the chat, unless Qwen called `open_result`.
+- The list belongs to the chat: `/clear`, `/resume` and leaving laptop mode empty it. In the VM modes there are no artifacts and `snippet` is refused: text of the dark web must never run in the user's browser.

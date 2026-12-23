@@ -36,6 +36,7 @@ mod agent;
 mod attach;
 mod web;
 mod ui;
+mod gui;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
