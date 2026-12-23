@@ -106,7 +106,7 @@ impl Config {
     }
 
     /// Where the file tools start.
-    fn work_dir(&self) -> PathBuf {
+    pub(crate) fn work_dir(&self) -> PathBuf {
         self.cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into())
     }
 }
@@ -143,6 +143,10 @@ pub enum TurnEvent {
     Note(String),
     /// Work without an answer (`/compact`, `/handoff`) is over.
     Idle,
+    /// The prompt with the files that it names, for the history.
+    Attached(String),
+    /// What the step reported next has changed in a file.
+    Diff(String),
     /// What the laptop tools changed in this turn, for `/diff` and `/undo`.
     Files(crate::undo::Snapshot),
     /// The turn ends without an answer, but steps were done: this goes into the chat, so that Qwen knows of them. An

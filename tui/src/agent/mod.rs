@@ -63,6 +63,8 @@ pub struct Agent {
     /// Files changed in this turn.
     pub undo: crate::undo::Snapshot,
     pdfs: PdfTexts,
+    /// What the last `write` or `edit` changed, for the user's screen. Not for Qwen, who has just written it.
+    pub step_diff: Option<String>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -85,10 +87,10 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None }
     }
 
-    fn path(&self, p: &str) -> PathBuf {
+    pub(crate) fn path(&self, p: &str) -> PathBuf {
         resolve(p, &self.cwd, std::env::var_os("HOME").map(PathBuf::from).as_deref())
     }
 
@@ -137,8 +139,10 @@ impl Agent {
                 let icon = if call.name == "read" { "▤" } else { "✎" };
                 let label = format!("{} {} {}", icon, call.name, short(&p, 70));
                 let full = self.path(&p);
+                let mut step = crate::undo::Snapshot::default();
                 if call.name != "read" {
                     self.undo.record(&full);
+                    step.record(&full);
                 }
                 let res = match call.name.as_str() {
                     "read" => read_file(&full, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()), cancel, &mut self.pdfs),
@@ -151,6 +155,7 @@ impl Agent {
                         _ => Err("edit needs \"old\" and \"new\"".into()),
                     },
                 };
+                self.step_diff = step.finish().map(|s| s.step_diff(&self.cwd)).filter(|d| !d.is_empty());
                 (label, res)
             }
             "open_result" => match self.open_target(&args) {
@@ -221,6 +226,22 @@ mod tests {
         assert_eq!(s.undo(&d, false).unwrap().len(), 2);
         assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one two");
         assert!(!d.join("sub").exists());
+    }
+
+    #[test]
+    fn write_and_edit_show_what_they_changed() {
+        let d = tmpdir("stepdiff").canonicalize().unwrap();
+        let mut a = Agent::new(d.clone());
+        let no = AtomicBool::new(false);
+        a.run(&call("write", r#"{"path":"a.txt","content":"one\ntwo\n"}"#), &no);
+        assert!(a.step_diff.take().unwrap().contains("+++ b/a.txt\n@@"));
+        let (_, out) = a.run(&call("edit", r#"{"path":"a.txt","old":"two","new":"2"}"#), &no);
+        let diff = a.step_diff.take().unwrap();
+        assert!(diff.contains(" one\n-two\n+2\n"), "only this step: {}", diff);
+        assert!(!out.contains("-two"), "not for Qwen: {}", out);
+        a.run(&call("edit", r#"{"path":"a.txt","old":"nope","new":"2"}"#), &no);
+        a.run(&call("read", r#"{"path":"a.txt"}"#), &no);
+        assert!(a.step_diff.is_none());
     }
 
     #[test]

@@ -3,13 +3,21 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, Permissions};
 use std::hash::{Hash, Hasher};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use similar::TextDiff;
 
 /// Bytes kept per turn; a file that does not fit is not kept.
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const DIFF_LINES: usize = 400;
+/// Under a single `write` or `edit`.
+const STEP_LINES: usize = 40;
+/// Characters of a line.
+const DIFF_WIDTH: usize = 1000;
+/// Bytes of a file that is compared, and the time for all files of a turn.
+const DIFF_BYTES: usize = 4 * 1024 * 1024;
+const DIFF_TIME: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 enum Before {
@@ -95,9 +103,20 @@ impl Snapshot {
 
     /// The files at the start of the turn against the files now.
     pub fn diff(&self, cwd: &Path) -> String {
+        self.compare(cwd, DIFF_LINES, "")
+    }
+
+    /// The same for one step.
+    pub fn step_diff(&self, cwd: &Path) -> String {
+        self.compare(cwd, STEP_LINES, "; /diff shows more")
+    }
+
+    fn compare(&self, cwd: &Path, max: usize, hint: &str) -> String {
         let mut out = String::new();
+        let deadline = Instant::now() + DIFF_TIME;
         for f in &self.files {
-            let name = shown(&f.path, cwd);
+            // one line each, whatever the name
+            let name = shown(&f.path, cwd).to_string().replace(char::is_control, "?");
             let (old, from) = match &f.before {
                 Before::New => (&[][..], "/dev/null".to_string()),
                 Before::Old(b, _) => (&b[..], format!("a/{}", name)),
@@ -106,17 +125,24 @@ impl Snapshot {
                     continue;
                 }
             };
-            let (now, to) = if f.path.exists() { (f.path.as_path(), format!("b/{}", name)) } else { (Path::new("/dev/null"), "/dev/null".into()) };
-            match git_diff(old, now) {
-                Ok(d) if d.is_empty() => {}
+            let (now, to) = match fs::metadata(&f.path) {
+                Err(_) => (Ok(Vec::new()), "/dev/null".into()),
+                Ok(m) if !m.is_file() => (Err("not a file any more".to_string()), String::new()),
+                Ok(m) if m.len() > DIFF_BYTES as u64 || old.len() > DIFF_BYTES => (Err("too large to compare".into()), String::new()),
+                Ok(_) => (fs::read(&f.path).map_err(|e| e.to_string()), format!("b/{}", name)),
+            };
+            // an empty file that is new or gone has no hunks
+            match now.map(|now| hunks(old, &now, deadline)) {
+                Ok(d) if d.is_empty() && from != "/dev/null" && to != "/dev/null" => {}
+                Ok(d) if from == to => debug_assert!(d.is_empty()),
                 Ok(d) => out.push_str(&format!("--- {}\n+++ {}\n{}", from, to, d)),
                 Err(e) => out.push_str(&format!("{}: {}\n", name, e)),
             }
         }
         let n = out.lines().count();
-        if n > DIFF_LINES {
-            out = out.lines().take(DIFF_LINES).map(|l| format!("{}\n", l)).collect();
-            out.push_str(&format!("[cut: {} more lines]\n", n - DIFF_LINES));
+        if n > max {
+            out = out.lines().take(max).map(|l| format!("{}\n", l)).collect();
+            out.push_str(&format!("[cut: {} more lines{}]\n", n - max, hint));
         }
         out
     }
@@ -153,29 +179,26 @@ impl Snapshot {
     }
 }
 
-/// The hunks of `git diff` between `old` and a file.
-fn git_diff(old: &[u8], now: &Path) -> Result<String, String> {
-    let mut child = Command::new("git")
-        .args(["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "-"])
-        .arg(now)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("git diff: {}", e))?;
-    let mut to = child.stdin.take().unwrap();
-    let out = std::thread::scope(|s| {
-        s.spawn(move || to.write_all(old));
-        child.wait_with_output()
-    })
-    .map_err(|e| format!("git diff: {}", e))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    match text.find("\n@@") {
-        Some(i) => Ok(text[i + 1..].to_string()),
-        None if text.contains("Binary files") => Ok("(not text)\n".into()),
-        None if out.status.success() || text.starts_with("diff") => Ok(String::new()),
-        None => Err("git diff failed".into()),
+/// The hunks between two texts, "" if they are the same.
+fn hunks(old: &[u8], new: &[u8], deadline: Instant) -> String {
+    if old == new {
+        return String::new();
     }
+    let text = |b: &[u8]| !b[..b.len().min(8000)].contains(&0); // as git decides it
+    if !text(old) || !text(new) {
+        return "(not text)\n".into();
+    }
+    let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
+    // after the deadline the rest is shown as replaced: longer, but still right
+    let diff = TextDiff::configure().deadline(deadline).diff_lines(old.as_ref(), new.as_ref());
+    let out = diff.unified_diff().context_radius(3).to_string();
+    if !out.lines().any(|l| l.chars().nth(DIFF_WIDTH).is_some()) {
+        return out;
+    }
+    out.lines().map(|l| match l.char_indices().nth(DIFF_WIDTH) {
+        Some((i, _)) => format!("{}… [line cut]\n", &l[..i]),
+        None => format!("{}\n", l),
+    }).collect()
 }
 
 #[cfg(test)]
@@ -282,5 +305,37 @@ mod tests {
         write(&mut s, &d.join("long"), &"line\n".repeat(5000));
         let t = s.finish().unwrap().diff(&d);
         assert!(t.lines().count() < 450 && t.contains("cut"), "{}", t.lines().count());
+    }
+
+    #[test]
+    fn a_diff_has_bounds() {
+        let d = dir("bounds");
+        let mut s = Snapshot::default();
+        write(&mut s, &d.join("bin"), "a\0b");
+        write(&mut s, &d.join("wide"), &"x".repeat(100_000));
+        write(&mut s, &d.join("empty"), "");
+        write(&mut s, &d.join("odd\nname"), "1\n");
+        fs::File::create(d.join("huge")).unwrap();
+        s.record(&d.join("huge"));
+        fs::File::create(d.join("huge")).unwrap().set_len(100_000_000).unwrap();
+        // no two lines are the same: the worst case for the search
+        let lines = |n: usize| (0..60_000).map(|i| format!("{}\n", i * 7 + n)).collect::<String>();
+        fs::write(d.join("slow"), lines(1)).unwrap();
+        write(&mut s, &d.join("slow"), &lines(2));
+        let t = Instant::now();
+        let out = s.finish().unwrap().diff(&d);
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+        assert!(out.contains("+++ b/bin\n(not text)\n") && out.contains("huge: too large") && out.contains("+++ b/empty\n") && out.contains("b/odd?name"), "{}", out);
+        assert!(out.lines().all(|l| l.chars().count() < 1100) && out.contains("[line cut]"));
+        assert!(out.lines().count() <= DIFF_LINES + 1);
+    }
+
+    #[test]
+    fn one_step_shows_less() {
+        let d = dir("step");
+        let mut s = Snapshot::default();
+        write(&mut s, &d.join("a"), &"line\n".repeat(500));
+        let t = s.finish().unwrap().step_diff(&d);
+        assert!(t.lines().count() == STEP_LINES + 1 && t.ends_with("more lines; /diff shows more]\n"), "{}", t);
     }
 }

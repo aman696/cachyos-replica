@@ -53,7 +53,7 @@ Inside kestrel:
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
-(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. Pasted text, also with several lines, waits in the input line until you press Enter. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
+(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. `@path` puts a file into the question: a list opens while you type, Up/Down choose, Tab or Enter insert, Esc closes it; `@path:10-20` takes only these lines (L, `--tools full`). Pasted text, also with several lines, waits in the input line until you press Enter. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
 
 Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`.
 

@@ -214,6 +214,30 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
     }
 }
 
+/// The files for `@path`, right above the input box.
+fn file_list(app: &App, input: Rect, f: &mut Frame) {
+    let p = &app.picker;
+    let h = (p.hits.len() as u16 + 2).min(input.y.saturating_sub(1));
+    if app.confirm.is_some() || !p.open() || h < 3 {
+        return;
+    }
+    let w = input.width as usize;
+    let rows = h as usize - 2;
+    let from = (p.chosen + 1).saturating_sub(rows);
+    let lines: Vec<Line> = p.hits.iter().enumerate().skip(from).take(rows).map(|(i, path)| {
+        let (mark, st) = if i == p.chosen { ("› ", app.theme.accent().add_modifier(Modifier::BOLD)) } else { ("  ", Style::default()) };
+        // the end of a long path says more than its start
+        let room = w.saturating_sub(5);
+        let over = path.width().saturating_sub(room);
+        let shown = if over > 0 { format!("…{}", part_of(path, over + 1, room)) } else { path.clone() };
+        Line::from(vec![Span::styled(mark, st), Span::styled(shown, st)])
+    }).collect();
+    let title = if p.partial() { " files (not all) · Tab insert · Esc close " } else { " files · Tab insert · Esc close " };
+    let r = Rect { y: input.y - h, height: h, ..input };
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(Frame_::bordered().border_type(BorderType::Rounded).title(title).border_style(dim())), r);
+}
+
 fn hint(app: &App, area: Rect, f: &mut Frame) {
     let mut parts = Vec::new();
     if app.busy {
@@ -292,6 +316,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let shown: Vec<Line> = lines.into_iter().skip(start).take(vh).collect();
     f.render_widget(Paragraph::new(shown), body);
     input_box(app, inp, f);
+    file_list(app, inp, f);
     hint(app, foot, f);
     confirm_popup(app, area, f);
 }
@@ -320,6 +345,42 @@ mod tests {
         assert!(s.contains("kestrel"), "{}", s);
         assert!(s.contains("offline ✓"));
         assert!(s.contains("esc stop"));
+    }
+
+    #[test]
+    fn view_file_list() {
+        let long = format!("{}/größe.rs", "ordner".repeat(20));
+        let mut app = App::new(Config { chat: true, ..Default::default() }).with_files(&["src/main.rs", "日本/語.txt", &long]);
+        app.on_key(KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        for (w, h) in [(60, 20), (30, 8), (12, 5), (13, 6)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| draw(f, &mut app)).unwrap();
+            let s = screen(&t);
+            if w == 60 {
+                assert!(s.contains("  src/main.rs") && s.contains("› 日") && s.contains("größe.rs") && s.contains('…') && s.contains("Tab insert"), "{}", s);
+            }
+        }
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.apply(TurnEvent::Confirm("really?".into(), tx));
+        let mut t = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(!screen(&t).contains("Tab insert"), "the question comes first");
+    }
+
+    #[test]
+    fn view_diff_is_readable_and_safe() {
+        let mut app = App::new(Config::default());
+        app.blocks.push(Block::Diff("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\u{1b}]52;c;aGk=\u{7}\n+\u{1b}[2Jnew\n".into()));
+        for color in [false, true] {
+            app.theme.color = color;
+            let mut t = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            t.draw(|f| draw(f, &mut app)).unwrap();
+            let s = screen(&t);
+            assert!(s.contains("  -old ") && s.contains("  +new") && s.contains("@@ -1 +1 @@") && !s.contains("aGk"), "{}", s);
+            let green = t.backend().buffer().content().iter().any(|x| x.symbol() == "+" && x.fg == Color::Green);
+            assert_eq!(green, color);
+        }
     }
 
     #[test]

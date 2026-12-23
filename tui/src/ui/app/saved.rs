@@ -152,8 +152,8 @@ impl App {
             ("show", n) if !n.is_empty() => m.show_dossier(n),
             ("save", n) if !n.is_empty() => match self.last_answered().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()) {
                 Some(t) => {
-                    let body = format!("## Question\n\n{}\n\n## Answer\n\n{}", t.user.trim(), t.assistant.trim());
-                    let q: String = t.user.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                    let body = format!("## Question\n\n{}\n\n## Answer\n\n{}", crate::attach::typed(&t.user).trim(), t.assistant.trim());
+                    let q: String = crate::attach::typed(&t.user).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
                     m.save_dossier(n, &body, &answer_sources(&t.assistant)).map(|r| format!("{} It holds the answer to: {}", r, q))
                 }
                 None => Err("There is no answer to save in this chat. Ask something first; after /compact, old answers are only a summary.".into()),

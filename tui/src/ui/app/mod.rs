@@ -2,7 +2,7 @@
 //!
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
-//! the one that switches the model.
+//! the one that switches the model, `picker.rs` the list of files for `@path`.
 
 mod commands;
 mod edit;
@@ -11,6 +11,7 @@ mod keys;
 pub use keys::WHEEL_LINES;
 mod model;
 mod paste;
+mod picker;
 mod saved;
 mod schedule;
 
@@ -97,6 +98,9 @@ pub struct App {
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
     pub clipboard: Clipboard,
+    pub picker: picker::Picker,
+    /// What a step changed; its line comes after it.
+    step_diff: Option<String>,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -133,6 +137,8 @@ impl App {
             listed: Vec::new(),
             switching: None,
             clipboard: Clipboard::default(),
+            picker: Default::default(),
+            step_diff: None,
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -234,7 +240,12 @@ impl App {
             TurnEvent::Activity(a) => {
                 self.close_thinking();
                 self.push(Block::Activity(a));
+                if let Some(d) = self.step_diff.take() {
+                    self.push(Block::Diff(d));
+                }
             }
+            TurnEvent::Diff(d) => self.step_diff = Some(d),
+            TurnEvent::Attached(p) => self.current_prompt = p,
             TurnEvent::Thinking(t) => match self.blocks.last_mut() {
                 Some(Block::Thinking { text, secs: None, .. }) => {
                     if text.len() < MAX_THINKING {
@@ -359,6 +370,19 @@ mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_stands_under_its_step() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q @f");
+        a.apply(TurnEvent::Attached("q @f and its text".into()));
+        a.apply(TurnEvent::Diff("+x".into()));
+        a.apply(TurnEvent::Activity("✎ edit f".into()));
+        a.apply(TurnEvent::Activity("$ ls".into()));
+        assert!(matches!(&a.blocks[a.turn_start..], [Block::Activity(_), Block::Diff(d), Block::Activity(_)] if d == "+x"), "{:?}", a.blocks);
+        assert!(matches!(&a.blocks[a.turn_start - 1], Block::User(t) if t == "q @f"));
+        assert_eq!(a.current_prompt, "q @f and its text", "for the history: what Qwen got stays as it was");
+    }
 
     #[test]
     fn app_tokens_append_to_answer() {

@@ -32,6 +32,7 @@ mod think;
 mod undo;
 mod turn;
 mod agent;
+mod attach;
 mod web;
 mod ui;
 

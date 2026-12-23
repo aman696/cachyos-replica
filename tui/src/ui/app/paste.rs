@@ -18,6 +18,7 @@ impl App {
         self.input.insert_str(self.cursor, &text[..n]);
         self.cursor += n;
         self.hidx = None;
+        self.update_picker(false);
         if self.confirm.is_some() {
             self.confirm_t0 = Instant::now(); // like a key that is no answer
         }

@@ -244,6 +244,8 @@ impl Think {
         let (mut level, mut size, mut told) = (Think::Low, 0, None);
         for (user, answer) in history.iter().map(|h| (h.user.as_str(), h.assistant.len())).chain([(prompt, 0)]) {
             let (long, before, mut kept) = (size >= KEEP_CHARS, level, false);
+            size += user.len() + answer;
+            let user = crate::attach::typed(user); // the words in attached files say nothing about the question
             if user != compact::MARK {
                 let new = pick(user);
                 if new != Think::Low || !is_follow_up(user) {
@@ -267,7 +269,6 @@ impl Think {
                 true => Some(LongChat::ReadAgain),
                 false => kept.then_some(LongChat::Kept),
             };
-            size += user.len() + answer;
         }
         (lift(level), told)
     }

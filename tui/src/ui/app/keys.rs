@@ -1,6 +1,6 @@
 //! Keyboard input: editing the input line, history, scrolling, approvals, and sending prompts or slash commands.
 
-use super::{edit, Action, App};
+use super::{edit, Action, App, Block};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
@@ -120,6 +120,12 @@ impl App {
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
         }
+        if let Some(f) = (!self.may_attach()).then_some(&text).and_then(|t| crate::attach::first(t, &super::saved::cwd())) {
+            self.push(Block::Error(format!("Not sent: @{} is a file on this laptop, and files can be attached only in laptop mode with all tools (/mode chat). Take out the @ to send only its name.", crate::sanitize::clean(&f))));
+            self.input_hist.pop();
+            self.set_input(text);
+            return Action::None;
+        }
         Action::Submit(text)
     }
 
@@ -140,6 +146,17 @@ impl App {
         if self.confirm.is_some() {
             return self.answer_confirm(key, ctrl);
         }
+        if self.picker_key(key) {
+            return Action::None;
+        }
+        let before = self.input.len();
+        let action = self.edit_key(key, ctrl, alt);
+        let wrote = matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete);
+        self.update_picker(wrote && self.input.len() != before);
+        action
+    }
+
+    fn edit_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool) -> Action {
         match key.code {
             KeyCode::Char('c') if ctrl => return if self.busy { Action::Cancel } else { Action::Quit },
             KeyCode::Char('d') if ctrl => {

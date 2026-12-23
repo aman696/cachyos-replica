@@ -125,7 +125,16 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         if let (Some(n), false) = (engine::battery_note(), cfg!(test)) {
             app.apply(TurnEvent::Activity(n.into()));
         }
-        thread::spawn(move || turn::execute_turn(&cfg, &prompt, &hist, &c, &tx));
+        thread::spawn(move || {
+            // Only for what the user has typed here: other callers of a turn pass on text from elsewhere.
+            let full = if cfg.chat && cfg.tools == turn::ToolScope::Full { crate::attach::expand(&prompt, &cfg.work_dir(), &c) } else { None };
+            let prompt = full.map_or(prompt, |(full, notes)| {
+                notes.into_iter().for_each(|n| drop(tx.send(TurnEvent::Activity(n))));
+                let _ = tx.send(TurnEvent::Attached(full.clone()));
+                full
+            });
+            turn::execute_turn(&cfg, &prompt, &hist, &c, &tx)
+        });
     }
 
     fn start_compact(&mut self, app: &App) {
@@ -309,6 +318,7 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
         }
         let idle = !app.busy && !w.quit_after_stop;
         dirty |= w.catchup.tick(app, idle);
+        dirty |= app.tick_picker();
         w.start_waiting(app);
         // redraw on change, and ~10 fps while busy for spinners/timers
         if dirty || (app.busy && last_draw.elapsed() >= Duration::from_millis(100)) {
@@ -469,6 +479,33 @@ mod tests {
             assert_eq!(*engine.log.lock().unwrap(), ["miro", "qwen"], "{}", how);
             assert!(engine.now.is_none());
         }
+    }
+
+    #[test]
+    fn a_named_file_goes_to_qwen_and_stays_in_the_history() {
+        let reply = |t: &str| vec![(engine::testutil::sse_delta(None, Some(t)), 0), ("data: [DONE]\n\n".into(), 0)];
+        let (port, log) = engine::testutil::mock_server_log(vec![reply("one"), reply("two")]);
+        let cfg = Config { chat: true, port, model: "m".into(), ..Default::default() };
+        // tests run in tui/
+        let (app, _) = session_with(cfg, CatchUp::new(None), Fake::new("qwen"), &AtomicBool::new(false), |k, _| {
+            let sent = |n: usize| {
+                let end = Instant::now() + Duration::from_secs(10);
+                while log.lock().unwrap().len() < n {
+                    assert!(Instant::now() < end);
+                    thread::sleep(Duration::from_millis(5));
+                }
+                thread::sleep(Duration::from_millis(400));
+            };
+            say(k, "what is @Cargo.toml:1-2");
+            sent(1);
+            say(k, "and now?");
+            sent(2);
+            say(k, "/quit");
+        });
+        assert!(app.blocks.iter().any(|b| matches!(b, Block::User(t) if t == "what is @Cargo.toml:1-2")), "{:?}", app.blocks);
+        assert!(app.blocks.iter().any(|b| matches!(b, Block::Activity(t) if t.starts_with("▤ attached Cargo.toml, lines 1 to 2 (2 lines)"))), "{:?}", app.blocks);
+        assert!(app.history[3].user.contains("name = \"kestrel\"") && !app.history[3].user.contains("edition"), "{:?}", app.history[3]);
+        assert!(log.lock().unwrap().iter().all(|r| r.contains("name = ")), "also with the second question");
     }
 
     #[test]

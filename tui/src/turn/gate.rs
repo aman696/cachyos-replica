@@ -16,10 +16,10 @@ pub(super) const MAX_LINKS: usize = 10;
 pub(super) const LONG: usize = 40;
 
 /// The prompt without the last result of a scheduled task (schedule::build_task_prompt puts it at the end): that is text
-/// from the web, so it gives no address to open and does not set how hard Qwen thinks.
+/// from the web, so it gives no address to open and does not set how hard Qwen thinks. The same goes for attached files.
 pub(super) fn own_words<'a>(cfg: &Config, prompt: &'a str) -> &'a str {
     if cfg.tools == ToolScope::Full {
-        return prompt;
+        return crate::attach::typed(prompt);
     }
     let mut at = 0;
     for line in prompt.split_inclusive('\n') {

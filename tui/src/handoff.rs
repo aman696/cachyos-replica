@@ -31,7 +31,7 @@ impl Draft {
         let last = history.last()?;
         let question = match question.trim() {
             "" if last.user == MARK => "Go on with the task described above.",
-            "" => &last.user,
+            "" => crate::attach::typed(&last.user),
             q => q,
         };
         Some(Draft { question: question.into(), diff })
@@ -39,7 +39,7 @@ impl Draft {
 }
 
 pub fn needs_summary(history: &[Turn]) -> bool {
-    history.iter().map(|t| t.user.chars().count() + t.assistant.chars().count()).sum::<usize>() > DIRECT_MAX
+    history.iter().map(|t| crate::attach::typed(&t.user).chars().count() + t.assistant.chars().count()).sum::<usize>() > DIRECT_MAX
 }
 
 /// At most `max` characters, cut after a whole line: half a key would not be noticed as one.
@@ -55,7 +55,7 @@ pub fn turns(history: &[Turn]) -> String {
     for t in history.iter().rev() {
         let p = match t.user == MARK {
             true => format!("**Summary of the earlier part:**\n\n{}", t.assistant.trim()),
-            false => format!("**User:**\n\n{}\n\n**Assistant:**\n\n{}", t.user.trim(), t.assistant.trim()),
+            false => format!("**User:**\n\n{}\n\n**Assistant:**\n\n{}", crate::attach::typed(&t.user).trim(), t.assistant.trim()),
         };
         size += p.chars().count();
         if size > CONTEXT_MAX && !parts.is_empty() {
@@ -126,6 +126,18 @@ pub fn last_code(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_files_are_not_handed_over() {
+        let d = std::env::temp_dir().join(format!("kestrel-handattach-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("f"), "PRIVATE\n".repeat(3000)).unwrap();
+        let (full, _) = crate::attach::expand("why @f", &d, &Default::default()).unwrap();
+        let h = [Turn { user: full, assistant: "so".into() }];
+        let s = bundle(&turns(&h), &Draft::new("", String::new(), &h).unwrap()).0;
+        assert!(s.contains("why @f") && !s.contains("PRIVATE") && !needs_summary(&h), "{}", s);
+        let _ = std::fs::remove_dir_all(d);
+    }
     use crate::clipboard::testutil::FakeClip;
     use std::os::unix::fs::PermissionsExt;
 
