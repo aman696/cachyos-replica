@@ -82,7 +82,7 @@ BLOCK, by `k`:
 ARTIFACT:
 ```
 {"id":"hex","name":"clock.html","path":"/dir/clock.html",   // path null for a snippet from the chat
- "kind":"html|svg|image|pdf|markdown|code|text|csv|audio|video|server",
+ "kind":"html|svg|image|pdf|markdown|code|text|csv|audio|video|server|webpage",
  "versions":3,                 // 1..=versions; the newest is what is on the disk
  "size":1234,"net":false,      // net: the file loads things from the internet, which the preview blocks
  "url":null}                   // kind server only: http://127.0.0.1:8000/
@@ -132,4 +132,16 @@ Kept in a private temp folder (0700) that goes away at the end. Images are used 
 - A changed text file (up to 1 MB) keeps up to 20 versions.
 - The preview serves the artifact's folder for relative links: files made in this session, and other files only with a style, script, font, picture, audio or video ending; no hidden files, nothing outside the folder (symlinks resolved), and never from the home folder or one above it except files made in this session.
 - HTML and SVG open the panel by themselves when finished; other kinds get a card in the chat, unless Qwen called `open_result`.
-- The list belongs to the chat: `/clear`, `/resume` and leaving laptop mode empty it. In the VM modes there are no artifacts and `snippet` is refused: text of the dark web must never run in the user's browser.
+- The list belongs to the chat: `/clear`, `/resume` and leaving laptop mode empty it. In the VM modes `snippet` is refused, and nothing but the pages below is shown: text of the dark web must never run in the user's browser.
+
+## Pages that the VM read (added on the owner's wish)
+
+The owner wants to see the web and dark web pages of a VM research in the side panel, while everything still runs in the VM.
+
+- Source: only `page_texts.jsonl` of a job whose gate passed and that was approved, the same texts the answer is written from. No new export, no new file from the VM, no picture, no HTML, no script of the page. Nothing is fetched on the host.
+- `turn/research.rs` sends `TurnEvent::Pages` just before the answer is written: per page its address, text, and the quotes of the notes from that page. The TUI ignores it.
+- `Artifacts::pages(Vec<(String, String, Vec<String>)>)` (address, text, quotes) adds them as kind `webpage`: `path` is the address, `name` a short title (first line of the text or the host), one version, `net` false. A page read again replaces the old one. They live in memory only and go away with `/clear` and with every change between laptop and VM modes.
+- The preview serves them as reader pages built by kestrel: everything escaped, paragraphs and headings by simple rules, quotes that the notes used marked with `<mark>`, the address as plain text on top. Content-Security-Policy: `sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'` (no scripts at all). The frame has `sandbox=""`.
+- `open_outside` is refused for them. `source` gives the plain text.
+- Addresses are never links in answers of the VM modes: a click would open them in the normal browser, from the user's real IP. `html::render_no_links` shows each as `<span class="address">…</span>`; the page makes such a span a button that shows the page in the panel if there is a `webpage` with that `path`, otherwise a click copies the address. `html::render` also never links to a `.onion` host.
+- The panel does not open by itself for them; the chat shows one compact card "N pages read", which opens a list.
