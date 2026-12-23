@@ -129,9 +129,9 @@ impl Server {
         let stop = Stop { shared: shared.clone(), ports: [app, view] };
         let app_side = write::Side::app(app, view);
         let s = shared.clone();
-        listen("gui-app", app_socket, shared.clone(), move |stream| serve_app(&s, &app_side, stream, &api, &first))?;
+        listen("gui-app", app_socket, shared.clone(), move |stream, guest| serve_app(&s, &app_side, stream, guest, &api, &first))?;
         let view_side = write::Side::preview(view);
-        listen("gui-preview", preview_socket, shared.clone(), move |stream| serve_preview(&view_side, stream, &preview, &limits))?;
+        listen("gui-preview", preview_socket, shared.clone(), move |stream, guest| serve_preview(&view_side, stream, guest, &preview, &limits))?;
         Ok(Server { app, preview: view, key, shared, _stop: stop })
     }
 
@@ -193,14 +193,55 @@ impl Drop for Slot {
     }
 }
 
+/// Connections that have not passed the checks yet. Any website can open many to 127.0.0.1 and leave them silent; they must
+/// not keep the user from pressing "Stop".
+#[derive(Default)]
+struct Waiting(Mutex<Vec<(u64, TcpStream)>>);
+
+impl Waiting {
+    /// None: out of file descriptors.
+    fn join(self: &Arc<Self>, id: u64, stream: &TcpStream) -> Option<Guest> {
+        lock(&self.0).push((id, stream.try_clone().ok()?));
+        Some(Guest(self.clone(), id))
+    }
+
+    /// Makes room. False: all have passed.
+    fn end_oldest(&self) -> bool {
+        let mut w = lock(&self.0);
+        if w.is_empty() {
+            return false;
+        }
+        // Its thread wakes up and ends. An error means that the other side was quicker.
+        let _ = w.remove(0).1.shutdown(std::net::Shutdown::Both);
+        true
+    }
+}
+
+/// One of them, until it is dropped or `passed`.
+struct Guest(Arc<Waiting>, u64);
+
+impl Guest {
+    fn passed(&self) {
+        lock(&self.0 .0).retain(|w| w.0 != self.1);
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        self.passed();
+    }
+}
+
 /// `Builder`, because `thread::spawn` panics when no thread can be made.
 fn thread(name: &str, stack: usize, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     std::thread::Builder::new().name(name.into()).stack_size(stack).spawn(run).map(|_| ())
 }
 
-fn listen(name: &str, socket: TcpListener, shared: Arc<Shared>, serve: impl Fn(&TcpStream) + Send + Sync + 'static) -> std::io::Result<()> {
+fn listen(name: &str, socket: TcpListener, shared: Arc<Shared>, serve: impl Fn(&TcpStream, &Guest) + Send + Sync + 'static) -> std::io::Result<()> {
     let serve = Arc::new(serve);
     let used = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::new(Waiting::default());
+    let mut id = 0;
     thread(name, ACCEPT_STACK, move || loop {
         let next = socket.accept();
         if shared.stop.load(Ordering::SeqCst) {
@@ -211,16 +252,24 @@ fn listen(name: &str, socket: TcpListener, shared: Arc<Shared>, serve: impl Fn(&
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        let Some(slot) = Slot::take(&used, shared.limits.connections) else {
+        let place = || Slot::take(&used, shared.limits.connections);
+        // The one that is ended needs a moment to give its place back.
+        let soon = || (0..100).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            place()
+        });
+        let Some(slot) = place().or_else(|| if waiting.end_oldest() { soon() } else { None }) else {
             write::busy(&stream);
             continue;
         };
+        id += 1;
+        let Some(guest) = waiting.join(id, &stream) else { continue };
         let serve = serve.clone();
         // If no thread can be made, this closes the connection.
         let _ = thread("gui-request", REQUEST_STACK, move || {
             let _slot = slot;
             let _ = stream.set_nodelay(true);
-            serve(&stream);
+            serve(&stream, &guest);
         });
     })
 }
@@ -231,9 +280,9 @@ enum Out {
     Events,
 }
 
-fn serve_app(s: &Shared, side: &write::Side, stream: &TcpStream, api: &Handler, first: &First) {
+fn serve_app(s: &Shared, side: &write::Side, stream: &TcpStream, guest: &Guest, api: &Handler, first: &First) {
     let mut wire = Wire::new(stream, s.limits.request);
-    let response = match app_request(s, side, &mut wire, api) {
+    let response = match app_request(s, side, &mut wire, guest, api) {
         Ok(Out::Answer(r)) => r,
         Ok(Out::Events) => {
             if s.hub.serve(stream, side, &**first, &s.limits) {
@@ -248,7 +297,7 @@ fn serve_app(s: &Shared, side: &write::Side, stream: &TcpStream, api: &Handler, 
     wire.drain();
 }
 
-fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, api: &Handler) -> Result<Out, Fail> {
+fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, guest: &Guest, api: &Handler) -> Result<Out, Fail> {
     const METHOD: Fail = Fail::No(405, "method not allowed");
     let head = wire.head()?;
     check_host(&head, side)?;
@@ -290,6 +339,7 @@ fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, api: &Handler) -
     if !head.one("x-kestrel-key").is_some_and(|k| keys::same(k, &s.key)) {
         return Err(Fail::No(401, "the key is missing or wrong: open the address that kestrel printed in the terminal"));
     }
+    guest.passed();
     if head.path == "/api/events" {
         return if post { Err(METHOD) } else { Ok(Out::Events) };
     }
@@ -336,9 +386,9 @@ fn login(s: &Shared, body: &[u8]) -> Result<Response, Fail> {
     Ok(Response { status: 200, kind: "application/json".into(), body: key.to_json().into(), ..Response::default() })
 }
 
-fn serve_preview(side: &write::Side, stream: &TcpStream, preview: &Handler, limits: &Limits) {
+fn serve_preview(side: &write::Side, stream: &TcpStream, guest: &Guest, preview: &Handler, limits: &Limits) {
     let mut wire = Wire::new(stream, limits.request);
-    let response = match preview_request(side, &mut wire, preview) {
+    let response = match preview_request(side, &mut wire, guest, preview) {
         Ok(r) => r,
         Err(Fail::No(status, text)) => side.refusal(status, text),
         Err(Fail::Gone) => return,
@@ -347,7 +397,7 @@ fn serve_preview(side: &write::Side, stream: &TcpStream, preview: &Handler, limi
     wire.drain();
 }
 
-fn preview_request(side: &write::Side, wire: &mut Wire, preview: &Handler) -> Result<Response, Fail> {
+fn preview_request(side: &write::Side, wire: &mut Wire, guest: &Guest, preview: &Handler) -> Result<Response, Fail> {
     let head = wire.head()?;
     check_host(&head, side)?;
     if head.method != "GET" && head.method != "HEAD" {
@@ -357,6 +407,7 @@ fn preview_request(side: &write::Side, wire: &mut Wire, preview: &Handler) -> Re
     if head.one("sec-fetch-dest") == Some("document") {
         return Err(Fail::No(403, "this is shown in the kestrel window only"));
     }
+    guest.passed();
     let range = head.one("range").map(str::to_string);
     let r = preview(Request { method: "GET".into(), path: head.path, query: head.query, body: Vec::new() });
     Ok(write::part(r, range.as_deref()))

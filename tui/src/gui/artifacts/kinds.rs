@@ -231,7 +231,7 @@ fn loads(before: &str, import_map: bool) -> bool {
         return true;
     }
     let Some(attribute) = bare.strip_suffix('=').map(str::trim_end) else { return false };
-    let start = attribute.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == ':')).map_or(0, |n| n + 1);
+    let start = attribute.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == ':').len();
     // the text of the tag up to here; empty in a script
     let tag = tail(&attribute[..start], 1000).rsplit_once('<').map_or("", |t| t.1);
     let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
@@ -318,5 +318,10 @@ mod tests {
             assert!(!uses_net(no), "{}", no);
         }
         assert!(!uses_net(&"é=//é".repeat(2000)));
+        // letters that are longer than one byte, right before an address
+        for odd in ["é=//a", "größe=\"https://x.org\"", "<p title=“src=http://x.org”>", "日本='//x'"] {
+            uses_net(odd);
+        }
+        assert!(uses_net("„src=http://x.org/a.js"));
     }
 }
