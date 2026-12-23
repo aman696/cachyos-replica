@@ -7,6 +7,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel: pasted text with several lines goes into the draft as a whole. Before, its first line was sent at once, and a paste could answer an open question.
+- kestrel: Up and Down move between the lines of a draft, and going through the history no longer loses it. New keys: Ctrl-A, Ctrl-E, Ctrl-W, Ctrl-Left/Right, Ctrl-Home/End, Alt-Backspace.
+- kestrel `/think auto`: from 40,000 characters of chat on, a proof or hard maths still gets `high` (Qwen then reads the chat again, once). For other hard questions the level stays, and a line says so.
 - kestrel, computer use: Qwen sends a whole list of steps at once (tool `steps`) instead of pausing after every click. Each step is still checked and asked about like a single one. A step that fails, or a page that does not appear, stops the rest. `wait_for` no longer takes the search word in its own field for the results.
 - kestrel `/copy`: a clipboard program that hangs no longer uses up the time of the next one.
 - The big source files are split by responsibility (`tui/src/*/`, `vm/launcher/`, `scripts/kestrel_watch/`; in deepscout the scout, agent, gate and tests).

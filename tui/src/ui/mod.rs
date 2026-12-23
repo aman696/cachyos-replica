@@ -11,7 +11,8 @@ use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Config, TurnEvent};
 use app::{Action, App};
 use catchup::{CatchUp, World};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind};
+use crossterm::execute;
 use ratatui::backend::Backend;
 use ratatui::Terminal;
 use std::io;
@@ -208,12 +209,21 @@ fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool {
 /// Run the TUI until the user quits. `stop` is set by SIGTERM/SIGHUP. No switch of the model runs any more afterwards.
 pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool) -> io::Result<()> {
     let mut term = ratatui::init(); // raw mode + alternate screen + panic hook that restores the terminal
+    // Pasted text comes as one event: line by line, each line end would be an Enter. Errors do not matter here: a terminal
+    // that cannot do this ignores it, and a closed window shows up when drawing.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        hook(info);
+    }));
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
     // Keys are read on their own thread: when the terminal window is closed, the reader can hang forever, and kestrel
     // must still stop Qwen and everything else it started.
     let (key_tx, keys) = mpsc::channel();
     thread::spawn(move || while event::read().is_ok_and(|e| key_tx.send(e).is_ok()) {});
     let world = cfg.memory.as_ref().map(|m| Arc::new(catchup::Real::new(m)) as Arc<dyn World>);
     let res = run_on(&mut term, &mut App::new(cfg), engine, CatchUp::new(world), &keys, stop);
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = ratatui::try_restore(); // restore() would panic on a closed window
     res
 }
@@ -257,6 +267,10 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
                     if act(app, action, w) {
                         return Ok(());
                     }
+                    dirty = true;
+                }
+                Event::Paste(text) => {
+                    app.on_paste(&text);
                     dirty = true;
                 }
                 Event::Resize(..) => dirty = true,
@@ -363,6 +377,17 @@ mod tests {
         assert_eq!(engine.now.unwrap().name, "miro");
         assert_eq!((app.cfg.model.as_str(), app.cfg.compact_at, app.history.len()), ("id-miro", 45_000, 3));
         assert!(app.blocks.iter().any(|b| matches!(b, Block::Log(l) if l.contains("Starting the model miro"))), "{:?}", app.blocks);
+    }
+
+    #[test]
+    fn a_paste_of_several_lines_is_not_sent() {
+        let (app, _) = session(Fake::new("qwen"), &AtomicBool::new(false), |k, _| {
+            k.send(Event::Paste("a\nb\n".into())).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            press(k, KeyCode::Char('c'));
+            k.send(Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))).unwrap();
+        });
+        assert!(app.input == "a\nb\nc" && app.input_hist.is_empty() && app.history.len() == 3, "{:?} {:?}", app.input, app.input_hist);
     }
 
     #[test]
