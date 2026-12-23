@@ -106,7 +106,7 @@ fn researched(cfg: &Config, prompt: &str, dec: &RouteDecision, net: &str, name: 
     let (job, last_err) = scout(cfg, dec, net, name.to_string(), net_label, cancel, tx)?;
     let gate_ok = job.gate.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
     if !gate_ok {
-        let msg = gate_problem(&job, last_err, tx);
+        let msg = gate_problem(&job, last_err, tx)?;
         let _ = tx.send(TurnEvent::Token(msg.clone()));
         return Ok(msg);
     }
@@ -188,17 +188,24 @@ fn scout(cfg: &Config, dec: &RouteDecision, net: &str, name: String, net_label: 
 }
 
 /// The gate did not pass: report it and say what the user can do.
-fn gate_problem(job: &Job, last_err: Option<String>, tx: &Sender<TurnEvent>) -> String {
+fn gate_problem(job: &Job, last_err: Option<String>, tx: &Sender<TurnEvent>) -> Result<String, String> {
     let gate_md = job.dir.join("gate.md");
     if gate_md.is_file() {
         stage(tx, "scout", "Scout finished", StageState::Done);
         stage(tx, "gate", "Gate reported PROBLEMS", StageState::Failed);
         let _ = tx.send(TurnEvent::Log(harness::format_gate_summary(&job.name, &job.dir, &job.gate)));
-        return "The check of the results found problems, so they are not used. They are deleted. Ask again, perhaps in other words.".into();
+        return Ok("The check of the results found problems, so they are not used. They are deleted. Ask again, perhaps in other words.".into());
     }
     let reason = last_err.unwrap_or_else(|| "cachy-research failed before writing gate.json".into());
     stage(tx, "scout", "Research failed", StageState::Failed);
-    format!("The research failed: {}", reason)
+    // an error and no answer: there is nothing to go on with or to save
+    if reason.contains("needs the tor service") {
+        return Err("Tor did not answer, so nothing was sent. Ask again in a moment. If it stays so: systemctl status tor".into());
+    }
+    if reason.contains("needs Cloudflare WARP") {
+        return Err("WARP is not connected, so nothing was sent. Turn it on with: warp-cli connect".into());
+    }
+    Err(format!("The research failed: {}", reason))
 }
 
 /// The gate passed. Returns the number of notes it kept.
@@ -395,6 +402,11 @@ mod tests {
             fs::write(&script, format!("#!/usr/bin/bash\ncd {}\necho \"$1 $2\" >> log\n[ $1 = run ] && echo '{}' > state\n[ $1 = searxng ] && echo searxng: $(cat state)\nexit 0\n", root.display(), after)).unwrap();
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
             fs::write(root.join("state"), before).unwrap();
+            // another test that starts a program just now can hold the new file open for a moment ("Text file busy")
+            while std::process::Command::new(&script).arg("try").status().is_err_and(|e| e.raw_os_error() == Some(26)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fs::remove_file(root.join("log")).unwrap();
             harness::stop_search_vm(&root);
             assert!(!root.join("log").exists(), "nothing ran yet");
             harness::run_cachy_research(&root, "t", "q", "tor", "short", false, &AtomicBool::new(false), &mut |_| {});
@@ -452,6 +464,19 @@ mod tests {
         assert!(!log.contains("build"), "{}", log);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "builder", .. })));
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.starts_with("Use it so.")), "{:?}", evs);
+    }
+
+    #[test]
+    fn a_failed_search_is_an_error_and_no_answer() {
+        let Some(d) = isolated("research", "a_failed_search_is_an_error_and_no_answer") else { return };
+        let route = r#"{"route":"dark","profile":"short","query":"q","needs_research":"dark","reason":""}"#;
+        for (says, want) in [("network = \"tor\" needs the tor service with its SOCKS port", "Tor did not answer"), ("needs Cloudflare WARP in proxy mode", "WARP is not connected"), ("no disk", "The research failed: no disk")] {
+            script(&d.join("bin/cachy-research"), &format!("#!/usr/bin/bash\n[ $1 = run ] || exit 0\nmkdir -p \"$KESTREL_TEST_DIR/jobs/$2\"\necho '{}' >&2\nexit 1\n", says));
+            let port = mock_server(vec![done(route, 0)]);
+            let (evs, _) = talk(&Config { port, model: "m".into(), repo_root: d.clone(), ..Default::default() }, "x", &[], None);
+            assert!(matches!(evs.last(), Some(TurnEvent::Error(e)) if e.starts_with(want)), "{:?}", evs);
+            assert_eq!(fs::read_dir(d.join("jobs")).unwrap().count(), 0);
+        }
     }
 
     #[test]

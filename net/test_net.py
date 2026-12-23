@@ -289,6 +289,18 @@ check('Tor mode: every session uses SOCKS credentials', len(socks_auth) == 3 and
 check('Tor mode: different hosts and different sessions get different credentials (separate circuits)', len(set(socks_auth)) == 3, socks_auth)
 t1.close(); t2.close()
 health['ok'] = False
+tries = []
+def shaky():
+    tries.append(1)
+    if len(tries) < 3: raise P.UpstreamError('SSLEOFError')
+    return {'exit': '192.0.2.7'}
+nap, P.time.sleep = P.time.sleep, lambda s: None
+try:
+    hn4 = P.HostNet(tmp / 'shaky.sock', tmp / 'shaky.log', logf=lambda *a: None, upstream=UP, health=shaky, mode='tor')
+    check('Tor: a check that fails twice is tried again', hn4._first_health() == {'exit': '192.0.2.7'} and len(tries) == 3)
+    tries.clear(); hn4.health = lambda: (tries.append(1), (_ for _ in ()).throw(P.UpstreamError('no')))
+    check('Tor: three failed checks refuse', raises(P.UpstreamError, hn4._first_health) is not None and len(tries) == 3 and not hn4.healthy)
+finally: P.time.sleep = nap
 e = raises(P.NetError, P.HostNet(tmp / 'notor.sock', tmp / 'notor.log', upstream=UP, health=hcheck, mode='tor').start)
 check('Tor mode: start refuses without verified Tor (no fallback)', e and 'tor' in e and 'no direct fallback' in e, e)
 health['ok'] = True

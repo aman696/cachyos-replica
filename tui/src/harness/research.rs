@@ -141,7 +141,8 @@ pub fn run_cachy_research(
     cancel: &AtomicBool,
     status: &mut dyn FnMut(&str),
 ) -> (PathBuf, Val, Option<String>) {
-    let was_up = search_vm(repo_root, "status") == "searxng: running";
+    // not known counts as up: only a VM that surely was down before is stopped later
+    let was_up = !["searxng:", "searxng: stopped"].contains(&search_vm(repo_root, "status").as_str());
     let bin = repo_root.join("bin").join("cachy-research");
     let mut cmd = Command::new(bin);
     cmd.args(["run", name, query, "--net", net, "--profile", profile, "--driver", "hybrid"]);

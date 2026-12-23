@@ -1051,6 +1051,7 @@ async function submit() {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
     const add = list => [...list.filter(t => t !== text), text].slice(-50);
     if (text) sent = add(sent);
+    if (vm()) fillShelf();          // "save this as NAME"
     if (text && laptop) { sentHere = add(sentHere); sessionStorage.setItem('sent', JSON.stringify(sentHere)); }
     if (input.value.trim() === text) setInput('');
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
