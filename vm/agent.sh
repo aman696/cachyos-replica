@@ -5,7 +5,7 @@
 # Exports (history, selected workspace files) go to virtio port "xfer" as framed, hashed files (xfer.py).
 set -uo pipefail
 echo -1000 > /proc/self/oom_score_adj     # the agent must survive a guest OOM; commands it runs get normal priority
-source /cachy/config.sh                       # host-written, shell-quoted: CACHY_NAME CACHY_SESSION CACHY_PI CACHY_IMPORT_TO CACHY_NET
+source /cachy/config.sh                       # host-written, shell-quoted: CACHY_NAME CACHY_SESSION CACHY_IMPORT_TO CACHY_NET
 log() { echo "AGENT $*"; }
 port() { local n; for n in /sys/class/virtio-ports/*; do [[ $(cat "$n/name" 2>/dev/null) == "$1" ]] && { echo "/dev/${n##*/}"; return 0; }; done; return 1; }
 CTL=$(port ctl) || { log "no ctl port"; exit 1; }
@@ -39,27 +39,6 @@ export PS1='[\u@\h \W]\\$ ' TERM=\${TERM:-xterm-256color}
 [ -f /cachy/env.sh ] && . /cachy/env.sh
 cd /workspace 2>/dev/null
 EOF
-if [[ -n $CACHY_PI ]]; then
-  mkdir -p /root/.pi/agent
-  cat > /root/.pi/agent/models.json <<'EOF'
-{"providers":{"strata-local":{"baseUrl":"http://127.0.0.1:8095/v1","api":"openai-completions","apiKey":"relay-no-key",
- "compat":{"maxTokensField":"max_tokens","supportsStore":false},
- "models":[{"id":"qwen4-35b-a3b-ud-iq3_xxs","name":"Qwen4 via host relay","reasoning":true,"input":["text"],
-   "contextWindow":131072,"maxTokens":32768,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},
-   "thinkingLevelMap":{"off":"off","minimal":null,"medium":null}}]}}}
-EOF
-  echo '{"enableInstallTelemetry":false,"quietStartup":true}' > /root/.pi/agent/settings.json
-  cat > /usr/local/bin/pi-agent <<EOF
-#!/usr/bin/bash
-# Pi with conversation history kept outside the OS and outside the workspace (exported to the host at stop/checkpoint)
-export HOME=/root PI_OFFLINE=1 PI_TELEMETRY=0
-exec node $CACHY_PI/node_modules/@mariozechner/pi-coding-agent/dist/cli.js --model strata-local/qwen4-35b-a3b-ud-iq3_xxs \\
-  --tools read,bash,edit,write --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes \\
-  --session-dir /var/lib/cachy/history "\$@"
-EOF
-  chmod 755 /usr/local/bin/pi-agent
-  echo '[[ $- == *i* ]] && echo "cachy: conversation history has $(ls /var/lib/cachy/history | wc -l) session(s); pi-agent -c continues the last one"' >> /etc/profile.d/zz-cachy.sh
-fi
 if [[ -n $RELAY ]]; then python3 /cachy/relay_guest.py > /tmp/relay.log 2>&1 & fi
 if [[ -n ${CACHY_NET:-} && -n $NET ]]; then
   # network = "internet": no network card; HTTP(S) proxy on 127.0.0.1:3128 whose only exit is the host filter (WARP, public sites only)

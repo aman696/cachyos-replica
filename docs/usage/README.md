@@ -21,7 +21,7 @@ Example manifests: `vm/examples/`.
 | Internet through WARP | `network = "internet"` (needs Cloudflare WARP in proxy mode on 127.0.0.1:40000) |
 | Onion research through Tor | `network = "tor"` (needs the local Tor service) |
 | Reach another session's service | `services = ["searxng"]` → `http://searxng.cachy/` inside the guest |
-| Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent\|hybrid] [--extras on\|off] [--model ID]`, then `cachy-research show NAME` (or read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`), `cachy-research approve NAME`, `cachy-research build NAME`; old job files: `cachy-research prune --days 30 [--dry-run]` |
+| Deep search | `cachy-research run NAME "question" [--net tor\|internet] [--profile plain\|short\|deep] [--driver script\|agent\|hybrid] [--extras on\|off] [--model ID]`, then `cachy-research show NAME` (or read `/mnt/shared/AI/vm/cachy-research-jobs/NAME/gate.md`), `cachy-research approve NAME`; old job files: `cachy-research prune --days 30 [--dry-run]` |
 | SearXNG VM | `cachy-research searxng start\|stop\|status` |
 | Daily use | `kestrel`, `kestrel deep`, `kestrel dark` (abliterated model, Tor VM), `kestrel abl` (abliterated model, laptop mode), `kestrel gui`, `kestrel watch`, `kestrel schedule`; options `--low-ram`, `--no-computer-use` (see `kestrel --help`) |
 

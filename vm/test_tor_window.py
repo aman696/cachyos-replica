@@ -73,7 +73,7 @@ check('a strange answer of the guest is an error', raises(settings.CachyError, r
 def m(text): (tmp / 'm.toml').write_text(text); return manifest.load_manifest(tmp / 'm.toml')
 cfg = m(real.manifest())
 check('the manifest is a Tor session without model, imports and disks', (cfg['network'], cfg['model'], cfg['import_files'], cfg['disks'], cfg['serve'], cfg['tool_profile']) == ('tor', False, [], [], 5900, 'tor-window'))
-for a, b in (('network = "tor"', 'network = "internet"'), ('network = "tor"', 'network = "none"'), ('model = false', 'services = ["searxng"]'), ('model = false', 'disks = ["pi-0.73.1"]')):
+for a, b in (('network = "tor"', 'network = "internet"'), ('network = "tor"', 'network = "none"'), ('model = false', 'services = ["searxng"]'), ('model = false', 'disks = ["bge-m3-int8"]')):
     check(f'sealed profile refuses {b.splitlines()[0]}', 'tor-window' in (raises(settings.CachyError, m, real.manifest().replace(a, b)) or ''))
 check('sealed profile refuses imports', 'tor-window' in (raises(settings.CachyError, m, real.manifest() + '[import]\nfiles = ["/etc/hostname"]\n') or ''))
 def sup(name, **kw):

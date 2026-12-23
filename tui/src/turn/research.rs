@@ -49,11 +49,6 @@ pub fn answer_inline(
     }
 }
 
-/// Research for code is always approved by the user before this, as `cachy-research build` requires.
-fn build_hint(name: &str) -> String {
-    format!("\n\nFor an offline VM with these notes: `cachy-research build {}`", name)
-}
-
 pub(super) fn run(cfg: &Config, prompt: &str, history: &[Turn], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(RouteDecision, String), String> {
     // Streaming chat: forwards thinking/tokens/usage to the UI as they arrive.
     let mut chat = |msgs: &[(String, String)], mt: u64, temp: f64, eff: &str| {
@@ -261,11 +256,6 @@ fn write_answer(prompt: &str, dec: &RouteDecision, job: &Job, notes_n: u64, hist
         answer.push_str(&sources);
     }
     stage(tx, "answer", "Answered", StageState::Done);
-    if dec.route == "code" {
-        let hint = build_hint(&job.name);
-        let _ = tx.send(TurnEvent::Token(hint.clone()));
-        answer.push_str(&hint);
-    }
     Ok(answer)
 }
 
@@ -437,8 +427,8 @@ mod tests {
     }
 
     #[test]
-    fn research_for_code_ends_with_a_hint_and_starts_no_builder() {
-        let Some(d) = isolated("research", "research_for_code_ends_with_a_hint_and_starts_no_builder") else { return };
+    fn research_for_code_is_approved_by_the_user() {
+        let Some(d) = isolated("research", "research_for_code_is_approved_by_the_user") else { return };
         script(
             &d.join("bin/cachy-research"),
             "#!/usr/bin/bash\ncd \"$KESTREL_TEST_DIR\"; echo \"$1 $2\" >> log\n[ $1 = run ] || exit 0\nmkdir -p jobs/$2/clean\necho '{\"ok\":true,\"notes\":1}' > jobs/$2/gate.json\n\
@@ -454,10 +444,10 @@ mod tests {
         assert!(asked.len() == 1 && !log.contains("approve"), "approved by the user only: {}", log);
         assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.starts_with("Stopped before approval")), "{:?}", evs);
         let ((evs, _), log) = run(true);
-        let name = log.lines().rev().find_map(|l| l.strip_prefix("approve ")).expect("approved").to_string();
+        assert!(log.lines().any(|l| l.starts_with("approve ")), "{}", log);
         assert!(!log.contains("build"), "{}", log);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Stage { id: "builder", .. })));
-        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.ends_with(&format!("`cachy-research build {}`", name))), "{:?}", evs);
+        assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer.starts_with("Use it so.")), "{:?}", evs);
     }
 
     #[test]

@@ -6,6 +6,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ## [Unreleased] — target 1.1.0
 
+### Removed
+- The Pi coding agent: its VM image, `vm/examples/pi-agent.toml` and `cachy-research build`. `model = true` needs no extra disk any more; the tool profile `pi` is now `coding`.
+
 ### Changed
 - kestrel, laptop mode: output of `bash` and `grep` over 8,000 bytes is kept whole (up to 8 MiB) in a file in `~/.cache/kestrel/output` that Qwen can search; the chat gets its start and end. Before, up to 30,000 bytes went into the chat and the middle of anything longer was lost. Only you can read the files, and they are removed when kestrel ends.
 - kestrel allows several tool calls in one reply (`parallel_tool_calls`) for llama-server models too; Strata never limited them.

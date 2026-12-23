@@ -162,7 +162,7 @@ class Supervisor:
         initrd, n_import = build_initramfs(self.sess, self.cfg, self.nonce, self.helper, self.run)
         relay = None
         if self.cfg['model'] and not self.helper:
-            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log, tool_profile=self.cfg.get('tool_profile', 'pi')); relay.start()
+            relay = GatedRelay(self.run / 'relay.sock', 8095, [], self.log, tool_profile=self.cfg.get('tool_profile', 'coding')); relay.start()
         self.net = None
         if self.cfg.get('network', 'none') in ('internet', 'tor') and not self.helper:
             self._start_net(relay)

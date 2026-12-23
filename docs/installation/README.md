@@ -47,7 +47,6 @@ git worktree add ../cachy-archive archive/pre-restructure-2026-12
 | Script (in `../cachy-archive`) | Builds |
 |---|---|
 | `m3/buildbase.py OUTDIR PKG...` | A base image from installed pacman packages. Only files that match the package's sha256 go in. Nothing is downloaded |
-| `m4/buildpi.py PI_TOOL_DIR OUTDIR` | The Pi tool image, from the local npm cache, checked against `package-lock.json` |
 
 `OUTDIR` must not exist yet. Its name is the image name, and base images must start with `base-`. Example with the packages of `base-20261216`:
 
