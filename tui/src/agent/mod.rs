@@ -18,13 +18,14 @@ pub use private::is_private_call;
 pub use spill::clean_up;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
-use crate::opener::{self, Target};
+use crate::opener::{self, Panel, Target};
 use crate::sanitize;
 use command_rules::{starts_server, uses_tor};
 use file_tools::{edit_file, read_file, write_file, PdfTexts};
 use memory_limit::mem_limit;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const BASH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -99,6 +100,8 @@ pub struct Agent {
     spill: Option<PathBuf>,
     /// `read` and `edit` work with tagged lines.
     hashline: bool,
+    /// The side panel of `kestrel gui` hears of written files.
+    panel: Option<Arc<dyn Panel>>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -112,7 +115,7 @@ fn short(s: &str, n: usize) -> String {
 }
 
 /// The file a tool means by this path. Also used to decide what is private, so both always look at the same file.
-fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
     match p.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => home.unwrap_or(Path::new("")).join(rest.trim_start_matches('/')),
         _ => cwd.join(p), // an absolute path stays as it is
@@ -121,7 +124,13 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel() }
+    }
+
+    /// Tests give the agent a panel of its own.
+    #[cfg(test)]
+    pub(crate) fn set_panel(&mut self, p: Arc<dyn Panel>) {
+        self.panel = Some(p);
     }
 
     /// Keep long output in files, for the user's own chat.
@@ -183,6 +192,7 @@ impl Agent {
                     self.undo.record(&full);
                     step.record(&full);
                 }
+                let new = !full.exists();
                 let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
                 let tagged = if self.hashline && call.name == "read" { hashline::read(&full, num("offset"), num("limit")) } else { None };
                 let res = match call.name.as_str() {
@@ -203,6 +213,9 @@ impl Agent {
                     },
                 };
                 self.step_diff = step.finish().map(|s| s.step_diff(&self.cwd)).filter(|d| !d.is_empty());
+                if let Some(w) = self.panel.as_ref().filter(|_| call.name != "read" && res.is_ok()) {
+                    w.wrote(&full, new, &label);
+                }
                 (label, res)
             }
             "open_result" => match self.open_target(&args) {
@@ -292,6 +305,33 @@ mod tests {
         a.run(&call("edit", r#"{"path":"a.txt","old":"nope","new":"2"}"#), &no);
         a.run(&call("read", r#"{"path":"a.txt"}"#), &no);
         assert!(a.step_diff.is_none());
+    }
+
+    #[test]
+    fn the_panel_hears_of_written_files() {
+        struct Fake(std::sync::Mutex<Vec<String>>);
+        impl Panel for Fake {
+            fn show_file(&self, _: &Path, _: bool, _: &str) -> Option<&'static str> {
+                None
+            }
+            fn show_server(&self, _: &str, _: &str) {}
+            fn wrote(&self, file: &Path, new: bool, label: &str) {
+                self.0.lock().unwrap().push(format!("{} {} {}", file.display(), new, label));
+            }
+            fn close(&self) {}
+        }
+        let d = tmpdir("panel");
+        let mut a = Agent::new(d.clone());
+        assert!(a.panel.is_none(), "only kestrel gui has one");
+        let w = Arc::new(Fake(Default::default()));
+        a.set_panel(w.clone());
+        let no = AtomicBool::new(false);
+        a.run(&call("write", r#"{"path":"a.html","content":"one"}"#), &no);
+        a.run(&call("edit", r#"{"path":"a.html","old":"one","new":"1"}"#), &no);
+        a.run(&call("edit", r#"{"path":"a.html","old":"nope","new":"1"}"#), &no);
+        a.run(&call("read", r#"{"path":"a.html"}"#), &no);
+        let f = d.join("a.html");
+        assert_eq!(*w.0.lock().unwrap(), [format!("{} true ✎ write a.html", f.display()), format!("{} false ✎ edit a.html", f.display())]);
     }
 
     #[test]
