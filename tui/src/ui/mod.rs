@@ -11,8 +11,9 @@ use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Config, TurnEvent};
 use app::{Action, App};
 use catchup::{CatchUp, World};
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, MouseEventKind};
 use crossterm::execute;
+use crossterm::style::Print;
 use ratatui::backend::Backend;
 use ratatui::Terminal;
 use std::io;
@@ -21,6 +22,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
+
+/// Clicks and the wheel, without the moves of the mouse (crossterm's own command asks for those, too).
+const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -213,17 +218,17 @@ pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool) -> io
     // that cannot do this ignores it, and a closed window shows up when drawing.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = execute!(io::stdout(), DisableBracketedPaste, Print(MOUSE_OFF));
         hook(info);
     }));
-    let _ = execute!(io::stdout(), EnableBracketedPaste);
+    let _ = execute!(io::stdout(), EnableBracketedPaste, Print(MOUSE_ON));
     // Keys are read on their own thread: when the terminal window is closed, the reader can hang forever, and kestrel
     // must still stop Qwen and everything else it started.
     let (key_tx, keys) = mpsc::channel();
     thread::spawn(move || while event::read().is_ok_and(|e| key_tx.send(e).is_ok()) {});
     let world = cfg.memory.as_ref().map(|m| Arc::new(catchup::Real::new(m)) as Arc<dyn World>);
     let res = run_on(&mut term, &mut App::new(cfg), engine, CatchUp::new(world), &keys, stop);
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    let _ = execute!(io::stdout(), DisableBracketedPaste, Print(MOUSE_OFF));
     let _ = ratatui::try_restore(); // restore() would panic on a closed window
     res
 }
@@ -273,6 +278,10 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
                     app.on_paste(&text);
                     dirty = true;
                 }
+                Event::Mouse(m) if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => {
+                    app.on_wheel(m.kind == MouseEventKind::ScrollUp);
+                    dirty = true;
+                }
                 Event::Resize(..) => dirty = true,
                 _ => {}
             }
@@ -316,6 +325,7 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
 
 #[cfg(test)]
 mod tests {
+    use super::app::WHEEL_LINES as WHEEL;
     use super::*;
     use crate::harness::Turn;
     use crate::model::testutil::Fake;
@@ -324,6 +334,24 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     pub type Log = Arc<Mutex<Vec<String>>>;
+
+    #[test]
+    fn the_wheel_reaches_the_chat() {
+        let stop = AtomicBool::new(false);
+        let (app, _) = session(Fake::new("qwen"), &stop, |keys, _| {
+            let wheel = |kind| Event::Mouse(crossterm::event::MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::NONE });
+            for c in "/help".chars() {
+                keys.send(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))).unwrap();
+            }
+            keys.send(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))).unwrap();
+            thread::sleep(FRAME * 4); // drawn, so that there is something to scroll
+            keys.send(wheel(MouseEventKind::Moved)).unwrap();
+            keys.send(wheel(MouseEventKind::ScrollUp)).unwrap();
+            thread::sleep(FRAME * 4);
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(app.top.is_some_and(|t| t + WHEEL <= app.max_top) && app.input.is_empty(), "{:?} of {}", app.top, app.max_top);
+    }
 
     /// Runs the screen with a fake engine; `user` acts beside it and can watch which models start.
     fn session(fake: Fake, stop: &AtomicBool, user: impl FnOnce(&Sender<Event>, &Log) + Send) -> (App, Fake) {

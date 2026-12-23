@@ -7,6 +7,8 @@
 mod commands;
 mod edit;
 mod keys;
+#[cfg(test)]
+pub use keys::WHEEL_LINES;
 mod model;
 mod paste;
 mod saved;

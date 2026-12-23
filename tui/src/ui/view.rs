@@ -220,7 +220,7 @@ fn hint(app: &App, area: Rect, f: &mut Frame) {
         parts.push(format!("{} {}s", spinner(app), app.busy_t0.elapsed().as_secs()));
     }
     parts.extend(app.busy_hint().map(str::to_string));
-    parts.push("esc stop · ctrl-t thinking · pgup/pgdn scroll · /help".to_string());
+    parts.push("esc stop · ctrl-t thinking · wheel/pgup/pgdn scroll · /help".to_string());
     if app.top.is_some() {
         parts.push("↓ more below".to_string());
     }
@@ -434,6 +434,37 @@ mod tests {
             let cells = &t.backend().buffer().content()[y * 80..][..80];
             assert_eq!(cells[x - 3..x].iter().map(|c| c.symbol()).collect::<String>(), "END", "{}", s);
         }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_chat_and_not_the_prompts() {
+        let render = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(60, 20)).unwrap();
+            t.draw(|f| draw(f, app)).unwrap();
+            screen(&t)
+        };
+        let mut app = App::new(Config::default());
+        app.input_hist = vec!["old prompt".into()];
+        app.input = "draft".into();
+        for i in 0..60 {
+            app.blocks.push(Block::Meta(format!("line {}", i)));
+        }
+        let bottom = render(&mut app);
+        assert!(bottom.contains("line 59"));
+        app.on_wheel(true);
+        app.on_wheel(true);
+        let up = render(&mut app);
+        assert!(!up.contains("line 59") && app.input == "draft" && app.top == Some(app.max_top - 6), "{}", up);
+        app.blocks.push(Block::Meta("line 60".into()));
+        assert!(!render(&mut app).contains("line 60"), "new text does not pull the view down");
+        for _ in 0..5 {
+            app.on_wheel(false);
+        }
+        assert!(render(&mut app).contains("line 60") && app.top.is_none(), "at the end it follows again");
+        for _ in 0..100 {
+            app.on_wheel(true);
+        }
+        assert!(render(&mut app).contains("line 0"));
     }
 
     #[test]

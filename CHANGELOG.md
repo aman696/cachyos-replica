@@ -132,6 +132,7 @@ Released versions are never edited after tagging; corrections go in a later entr
   providers, is accepted only through other evidence (`selected`) or an explicit `prefer`; otherwise it is refused and reported.
 
 ### Fixed
+- kestrel: the mouse wheel scrolls the chat. It went through earlier prompts, because terminals send Up and Down for it. To select text with the mouse, hold Shift.
 - kestrel no longer repeats itself endlessly: a call that gave the same result 3 times is not run again.
 - An empty reply from Qwen is asked again (twice at most) instead of ending the turn as an answer.
 - Summaries for compacting keep room for their text: thinking is limited to 1,500 of 6,000 tokens.

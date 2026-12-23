@@ -7,6 +7,8 @@ use std::time::Instant;
 /// A question may appear while the user types: a "y" counts only after this long without another key.
 const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
+pub const WHEEL_LINES: usize = 3;
+
 impl App {
     pub(super) fn set_input(&mut self, s: String) {
         self.cursor = s.len();
@@ -119,6 +121,17 @@ impl App {
             return if self.quit { Action::Quit } else { Action::None };
         }
         Action::Submit(text)
+    }
+
+    /// The mouse wheel moves the chat, or a long question. Without this, terminals send Up and Down for it.
+    pub fn on_wheel(&mut self, up: bool) {
+        if self.confirm.is_some() {
+            self.confirm_scroll = if up { self.confirm_scroll.saturating_sub(WHEEL_LINES) } else { self.confirm_scroll + WHEEL_LINES };
+        } else if up {
+            self.top = Some(self.top.unwrap_or(self.max_top).saturating_sub(WHEEL_LINES));
+        } else if let Some(t) = self.top {
+            self.top = Some(t.saturating_add(WHEEL_LINES)); // as with PageDown
+        }
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
