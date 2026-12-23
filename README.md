@@ -47,7 +47,7 @@ Inside kestrel:
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
 | `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
-| `/resume` | Lists saved chats; `/resume NUMBER` goes on with one (L) |
+| `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
 | `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one (L) |
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |

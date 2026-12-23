@@ -5,6 +5,7 @@
 
 mod chats;
 mod dossiers;
+mod rank;
 mod recall;
 pub(crate) mod secrets;
 mod store;
@@ -12,6 +13,7 @@ mod store;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
+use rank::Doc;
 use secrets::secret_like;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,13 +29,15 @@ pub struct Memory {
     /// The notes' first lines, as given to Qwen. Read once per chat: a changed prompt start would make the engine
     /// read the whole chat again.
     pub index: String,
+    /// What the newest chats were about, read at the same time.
+    pub recent: String,
 }
 
 pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
- {"type":"function","function":{"name":"remember","description":"Save one lasting fact, preference or decision of the user or their projects for later sessions. 'name' is a short title; an existing name is replaced. Never passwords or keys.","parameters":{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"}},"required":["name","text"]}}},
- {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words. Returns the best matches with dates; without words the newest chats.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"remember","description":"Save one lasting fact, preference or decision of the user or their projects for later sessions. 'name' is a short title; an existing name is replaced. If the fact makes a note with another name out of date, give that name in 'replaces'. Never passwords or keys.","parameters":{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"},"replaces":{"type":"string"}},"required":["name","text"]}}},
+ {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words, best with rare ones: names, parts, files, error texts. Returns the best matches with dates; without words the newest chats. It finds words, not meanings: if nothing fits, try once more with 2 or 3 synonyms or other terms before you say that you do not know.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
  {"type":"function","function":{"name":"forget","description":"Delete one saved note by its name.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
 ]"#,
     )
@@ -52,13 +56,14 @@ pub fn is_memory_tool(name: &str) -> bool {
 
 impl Memory {
     pub fn open(root: PathBuf) -> Self {
-        let mut m = Memory { root, chat: String::new(), index: String::new() };
+        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new() };
         m.new_chat();
         m
     }
 
     /// Read the index again, for a new chat.
     fn refresh(&mut self) {
+        self.recent = self.titles();
         self.index.clear();
         for n in self.notes() {
             let line = index_line(&n);
@@ -89,7 +94,7 @@ impl Memory {
         let res = match call.name.as_str() {
             "recall" => Ok(self.recall(&what)),
             _ if from_web => Err("web pages were read in this chat, so memory is not changed. Ask the user whether to remember this".into()),
-            "remember" => self.remember(&what, &s("text")),
+            "remember" => self.remember(&what, &s("text")).map(|r| r + &self.outdated(&what, &s("text"), &s("replaces"))),
             _ => self.forget(&what),
         };
         match res {
@@ -112,6 +117,35 @@ impl Memory {
         }
         self.replace("memory", &file, &format!("{}\n", text.trim()))?;
         Ok(format!("Saved as {}.", slug(name)))
+    }
+
+    /// After a note was saved: delete the one it replaces, or point out one that looks like the same subject.
+    fn outdated(&self, name: &str, text: &str, replaces: &str) -> String {
+        let (new, old) = (slug(name), slug(replaces));
+        if !old.is_empty() && old != new {
+            // the text may have been there already, under the very name that should go
+            if self.show(&new).map_or(true, |t| t.trim() != sanitize::clean(text).trim()) {
+                return format!(" The note {} was kept.", old);
+            }
+            return match self.forget(&old) {
+                Ok(_) => format!(" The outdated note {} is deleted.", old),
+                Err(_) => format!(" There is no note {} to replace.", old),
+            };
+        }
+        let notes = self.notes();
+        let doc = |n: &Note| Doc::new(&n.name, &n.text);
+        let Some(this) = notes.iter().find(|n| n.name == new).map(doc) else { return String::new() };
+        let alike = notes.iter().filter(|n| n.name != new).find(|n| {
+            let other = doc(n);
+            let (a, b) = (this.stems(), other.stems());
+            // nearly every note is about what the user wants
+            let common = |w: &&&String| ["user", "prefer", "want", "like", "use", "alway", "never"].contains(&w.as_str());
+            let both = a.iter().filter(|w| !common(w) && other.has(w)).count();
+            both >= 2 && both * 2 >= a.len().min(b.len())
+        });
+        alike.map_or(String::new(), |n| {
+            format!(" The note {} ({}) looks similar: \"{}\". If the new one makes it wrong, delete it with forget; if both are true, leave it.", n.name, n.date, cut(n.text.lines().next().unwrap_or(""), 160))
+        })
     }
 
     pub fn forget(&self, name: &str) -> Result<String, String> {
@@ -142,7 +176,7 @@ impl Memory {
 }
 
 fn index_line(n: &Note) -> String {
-    format!("- {}: {}\n", n.name, cut(n.text.lines().next().unwrap_or(""), 160))
+    format!("- {} ({}): {}\n", n.name, n.date, cut(n.text.lines().next().unwrap_or(""), 160))
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -204,13 +238,52 @@ mod tests {
     }
 
     #[test]
+    fn an_outdated_note_does_not_stay_beside_the_new_one() {
+        let m = mem("outdated");
+        let remember = |args: &str| m.run(&ToolCall { id: "c".into(), name: "remember".into(), arguments: args.into() }, false).1;
+        let names = || m.notes().into_iter().map(|n| n.name).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        assert_eq!(remember(r#"{"name":"rover motor","text":"The rover uses a JGA25 motor."}"#), "Saved as rover-motor.");
+        assert_eq!(remember(r#"{"name":"editor","text":"Uses helix."}"#), "Saved as editor.");
+        let r = remember(r#"{"name":"drive","text":"The rover now uses a brushless motor."}"#);
+        assert!(r.contains("rover-motor (") && r.contains("JGA25") && r.contains("forget") && names().len() == 3, "{}", r);
+        let r = remember(r#"{"name":"drive","text":"The rover uses a N20 motor.","replaces":"Rover Motor"}"#);
+        assert!(r.contains("rover-motor is deleted") && names() == ["drive", "editor"], "{}", r);
+        // nothing is lost by a wrong name
+        assert!(remember(r#"{"name":"drive","text":"Four N20.","replaces":"nope"}"#).contains("no note nope"));
+        assert!(remember(r#"{"name":"drive","text":"Six N20.","replaces":"drive"}"#).starts_with("Saved as drive.") && names() == ["drive", "editor"]);
+        // the same text under another name was not saved, so the old note must stay
+        remember(r#"{"name":"wheels","text":"Six N20.","replaces":"drive"}"#);
+        assert_eq!(names(), ["drive", "editor"]);
+        assert!(remember(r#"{"name":"x","text":"password: hunter2","replaces":"editor"}"#).starts_with("Error") && names().len() == 2);
+    }
+
+    #[test]
+    fn a_fact_is_never_lost_by_replacing() {
+        let m = mem("lost");
+        let remember = |args: &str| m.run(&ToolCall { id: "c".into(), name: "remember".into(), arguments: args.into() }, false).1;
+        m.remember("wheels", "Four N20.").unwrap();
+        m.remember("drive", "Six N20.").unwrap();
+        // the text is only in the note that should go: "wheels" exists, but was not changed
+        let r = remember(r#"{"name":"wheels","text":"Six N20.","replaces":"drive"}"#);
+        assert!(m.notes().iter().any(|n| n.text.trim() == "Six N20."), "{}", r);
+    }
+
+    #[test]
+    fn notes_about_the_user_are_not_all_alike() {
+        let m = mem("alike");
+        m.remember("answer style", "The user prefers short answers.").unwrap();
+        let r = m.run(&ToolCall { id: "c".into(), name: "remember".into(), arguments: r#"{"name":"dark mode","text":"The user prefers dark mode."}"#.into() }, false).1;
+        assert_eq!(r, "Saved as dark-mode.");
+    }
+
+    #[test]
     fn notes_saved_in_this_chat_are_known() {
         let mut m = mem("added");
         m.remember("old", "From before.").unwrap();
         m.refresh();
         assert_eq!(m.added(), "");
         m.remember("units", "Wants kelvin.").unwrap();
-        assert_eq!(m.added(), "- units: Wants kelvin.\n");
+        assert_eq!(m.added(), format!("- units ({}): Wants kelvin.\n", &crate::harness::now_iso_utc()[..10]));
         assert!(m.remember("other name", "Wants kelvin.").unwrap().contains("already saved as units"));
         assert_eq!(files(m.root.join("memory")).len(), 2);
         m.refresh();

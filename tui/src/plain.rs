@@ -169,6 +169,7 @@ fn print_events(
                 let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass the check (unread sources or a broken tool call)]\n");
             }
             TurnEvent::Compacted { turns, summary } => compact::apply(history, turns, &summary),
+            TurnEvent::Unfinished(t) => history.push(t),
             TurnEvent::Confirm(summary, reply) => {
                 let _ = reply.send(confirm(&summary));
             }

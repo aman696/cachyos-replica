@@ -33,15 +33,19 @@ impl App {
 
     pub(super) fn resume(&mut self, arg: &str) {
         let Some(m) = &mut self.cfg.memory else { return self.push(Block::Error("There is no memory folder to resume from.".into())) };
-        if arg.is_empty() {
-            let chats = m.chats();
+        let words = !arg.is_empty() && arg.parse::<usize>().is_err() && !m.has_chat(arg);
+        if arg.is_empty() || words {
+            let chats = if words { m.find_chats(arg) } else { m.chats() };
+            if words && chats.is_empty() {
+                return self.push(Block::Error(format!("No saved chat with \"{}\". /resume lists the newest ones.", arg)));
+            }
             self.listed = chats.iter().map(|c| c.name.clone()).collect();
             let list: String = chats
                 .iter()
                 .enumerate()
-                .map(|(i, c)| format!("{}  {}  {} turns  {}\n", i + 1, c.time, c.turns, c.first.chars().take(80).collect::<String>()))
+                .map(|(i, c)| format!("{}  {}  {} turns  {}\n", i + 1, c.time, c.turns, c.title))
                 .collect();
-            return self.meta(if list.is_empty() { "No saved chats yet.".into() } else { format!("Saved chats (UTC), newest first:\n{}Go on with one: /resume NUMBER", list) });
+            return self.meta(if list.is_empty() { "No saved chats yet.".into() } else { format!("Saved chats (UTC), {} first:\n{}Go on with one: /resume NUMBER. Search all: /resume WORDS", if words { "best match" } else { "newest" }, list) });
         }
         if self.listed.is_empty() {
             self.listed = m.chats().into_iter().map(|c| c.name).collect();
@@ -91,8 +95,13 @@ impl App {
     }
 
     /// Laptop mode only, checked by run_slash.
+    /// The last turn with an answer: not one that was stopped or failed.
+    fn last_answered(&self) -> Option<&crate::harness::Turn> {
+        self.history.iter().rfind(|t| !t.assistant.starts_with(crate::turn::UNFINISHED))
+    }
+
     pub(super) fn copy(&mut self, arg: &str) {
-        let answer = self.history.last().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()).map(|t| crate::sanitize::clean(&t.assistant));
+        let answer = self.last_answered().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()).map(|t| crate::sanitize::clean(&t.assistant));
         let (what, text) = match (arg, answer) {
             ("" | "code", None) => return self.push(Block::Error("There is no answer to copy in this chat.".into())),
             ("", Some(a)) => ("the last answer", a),
@@ -141,7 +150,7 @@ impl App {
         let res = match (cmd, name) {
             ("" | "list", "") => Ok(Some(m.dossiers()).filter(|l| !l.is_empty()).unwrap_or("No dossiers yet. Keep the last answer with /dossier save NAME".into())),
             ("show", n) if !n.is_empty() => m.show_dossier(n),
-            ("save", n) if !n.is_empty() => match self.history.last().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()) {
+            ("save", n) if !n.is_empty() => match self.last_answered().filter(|t| t.user != crate::compact::MARK && !t.assistant.trim().is_empty()) {
                 Some(t) => {
                     let body = format!("## Question\n\n{}\n\n## Answer\n\n{}", t.user.trim(), t.assistant.trim());
                     let q: String = t.user.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -278,6 +287,14 @@ mod tests {
         assert!(last(&a).contains("1  ") && last(&a).contains("build the rover") && last(&a).contains("2 turns"), "{}", last(&a));
         enter(&mut a, "/resume 7");
         assert!(is_error(&a) && a.history.is_empty());
+        enter(&mut a, "/resume zebra");
+        assert!(is_error(&a) && last(&a).contains("zebra"));
+        enter(&mut a, "/resume rovers motor");
+        assert!(last(&a).contains("best match first") && last(&a).contains("1  "), "{}", last(&a));
+        for odd in ["/resume 0", "/resume 2", "/resume -1", "/resume #1", "/resume the", "/resume ../memory/x", "/resume 99999999999999999999999"] {
+            enter(&mut a, odd);
+            assert!(is_error(&a) && a.history.is_empty(), "{}: {}", odd, last(&a));
+        }
         enter(&mut a, "/resume 1");
         assert_eq!(a.history.len(), 2);
         assert_eq!(a.history[0].assistant, "Motor pin 17.");
@@ -303,6 +320,9 @@ mod tests {
             assert!(is_error(&a) && last(&a).contains(why), "{}", last(&a));
         }
         assert_eq!(f.got(), "ls -l");
+        a.history.push(Turn { user: "q".into(), assistant: format!("{}; the user stopped it.)", crate::turn::UNFINISHED) });
+        enter(&mut a, "/copy");
+        assert_eq!(f.got(), "plain", "a stopped turn is no answer");
         a.clipboard = Default::default();
         enter(&mut a, "/copy");
         assert!(is_error(&a) && last(&a).contains("no clipboard program"), "{}", last(&a));

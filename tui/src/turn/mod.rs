@@ -18,6 +18,7 @@ mod testutil;
 
 pub use context::{compact_now, handoff_now};
 pub use gui::stop_mcp;
+pub use laptop::UNFINISHED;
 #[cfg(test)]
 pub use research::answer_inline;
 
@@ -144,6 +145,9 @@ pub enum TurnEvent {
     Idle,
     /// What the laptop tools changed in this turn, for `/diff` and `/undo`.
     Files(crate::undo::Snapshot),
+    /// The turn ends without an answer, but steps were done: this goes into the chat, so that Qwen knows of them. An
+    /// `Error` follows.
+    Unfinished(Turn),
     Finished { route: RouteDecision, answer: String },
     Error(String),
 }

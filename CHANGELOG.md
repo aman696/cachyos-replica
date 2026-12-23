@@ -7,6 +7,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- kestrel memory: `recall` compares whole words by their stem and ranks with BM25, so rare words such as part names count most. It shows the turns around a match too, takes at most 3 matches per chat, and asks Qwen to try other words after a weak result.
+- kestrel memory: Qwen sees the titles of the newest 8 chats (your questions only, never its answers) at the start of a chat. `/resume WORDS` searches all saved chats.
+- kestrel memory: a turn that you stop or that fails after its first step stays in the chat and is saved, with the steps that were done.
+- kestrel memory: notes carry their date, `remember` can replace an outdated note of another name, and similar notes are pointed out.
 - kestrel: pasted text with several lines goes into the draft as a whole. Before, its first line was sent at once, and a paste could answer an open question.
 - kestrel: Up and Down move between the lines of a draft, and going through the history no longer loses it. New keys: Ctrl-A, Ctrl-E, Ctrl-W, Ctrl-Left/Right, Ctrl-Home/End, Alt-Backspace.
 - kestrel `/think auto`: from 40,000 characters of chat on, a proof or hard maths still gets `high` (Qwen then reads the chat again, once). For other hard questions the level stays, and a line says so.

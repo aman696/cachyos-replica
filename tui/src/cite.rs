@@ -85,7 +85,8 @@ pub fn known(prompt: &str, history: &[crate::harness::Turn]) -> String {
     let mut s = prompt.to_string();
     for h in history {
         s = s + "\n" + &h.user;
-        if !h.assistant.contains(CAREFUL) {
+        // the steps of a turn without an answer are no citations: a link can stand there in a curl command
+        if !h.assistant.contains(CAREFUL) && !h.assistant.starts_with(crate::turn::UNFINISHED) {
             s = s + "\n" + &unread(&h.assistant, &[], "").join("\n"); // without those under "Not read"
         }
     }

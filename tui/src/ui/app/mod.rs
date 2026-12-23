@@ -272,6 +272,7 @@ impl App {
                 crate::compact::apply(&mut self.history, turns, &summary);
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
+            TurnEvent::Unfinished(t) => self.history.push(t),
             TurnEvent::Files(s) => {
                 self.undo.push(s);
                 if self.undo.len() > MAX_UNDO {
@@ -414,7 +415,9 @@ mod tests {
         let mut a = App::new(Config::default());
         a.start_turn("q");
         a.apply(TurnEvent::Stage { id: "answer", label: "Answering".into(), state: StageState::Running });
+        a.apply(TurnEvent::Unfinished(Turn { user: "q".into(), assistant: "(x)".into() }));
         a.apply(TurnEvent::Error("stopped".into()));
+        assert_eq!(a.history.last().unwrap().assistant, "(x)", "Qwen knows of it");
         assert!(!a.blocks.iter().any(|b| matches!(b, Block::Stage { state: StageState::Running, .. })), "{:?}", a.blocks);
     }
 
