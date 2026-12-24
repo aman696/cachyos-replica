@@ -365,7 +365,9 @@ mod tests {
         assert!(said.len() == 1 && said[0].starts_with("Waiting"));
         assert!(!dir.join("starts").exists());
         drop(leaving);
-        assert!(new().only_user());
+        // a program that another test starts right now holds a copy of the lock until its exec
+        let free = |_| new().only_user() || { std::thread::sleep(Duration::from_millis(10)); false };
+        assert!((0..200).any(free));
         let _ = fs::remove_dir_all(dir);
     }
 }
