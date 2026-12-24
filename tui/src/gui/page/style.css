@@ -78,9 +78,9 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #bird:hover { background: var(--tint); color: var(--ink); }
 #bird svg { width: 15px; height: 15px; }
 /* A new result (the start page names it instead), work, an error; and a ring for a question. */
-:is(#app:not(.start) #bird.news, #bird.flies, #bird.ruffled)::after { content: ""; position: absolute; right: -4px; top: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--eye); box-shadow: 0 0 0 2px var(--sheet); forced-color-adjust: none; }
-#app #bird.ruffled::after { background: var(--red); }
-#app #bird.flies::after { background: var(--accent); animation: pulse 1.8s ease-in-out infinite; }
+:where(#app:not(.start) #bird.news, #bird.flies, #bird.ruffled)::after { content: ""; position: absolute; right: -4px; top: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--eye); box-shadow: 0 0 0 2px var(--sheet); forced-color-adjust: none; }
+#bird.ruffled::after { background: var(--red); }
+#bird.flies::after { background: var(--accent); animation: pulse 1.8s ease-in-out infinite; }
 #bird.leans { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); color: var(--ink); }
 
 /* ---- the conversation and the input below it ---- */
