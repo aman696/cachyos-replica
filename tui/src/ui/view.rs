@@ -28,7 +28,7 @@ fn col(theme: &Theme, c: Color) -> Style {
     if theme.color { Style::default().fg(c) } else { Style::default() }
 }
 
-fn truncate(s: &str, w: usize) -> String {
+pub(super) fn truncate(s: &str, w: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
     for ch in s.chars() {
@@ -337,7 +337,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     let in_rows = app.input.split('\n').count().clamp(1, 5) as u16;
     // the chat keeps a line of its own
-    let above = waiting(app, area.width, area.height.saturating_sub(in_rows + 5) as usize);
+    let room = area.height.saturating_sub(in_rows + 5) as usize;
+    let wait = waiting(app, area.width, room);
+    let mut above = super::goal_bar::lines(app, area.width, room - wait.len());
+    above.extend(wait);
     let [top, body, wait, inp, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),

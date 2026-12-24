@@ -7,8 +7,11 @@ Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
   scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit
          novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
-  ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
+         goal goalneeds goalpaused goaldone
+  ui:    model mode think depth more slash files side notes tasks panel code pages page full goal   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
+/goal TEXT plans, works through its steps, meets a blocked one, changes the list and ends well. Words in TEXT: "fast", "ask" (a question
+for approval), "stuck" (pauses, because Qwen needs the user), "silent" (a message that is added leaves no question in the chat).
 """
 import html, json, os, re, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -217,6 +220,20 @@ The directory was checked in the last 30 days: {PAGES[1][0]}
 Not read, only named there: http://nnotreadexamplemock.onion/
 """
 
+# text, check
+GOAL = [("Read src/filter.py and its tests", "both files were read"), ("Put the right corner into filter.py", "python3 src/filter.py prints 995 Hz"),
+        ("Run the tests", "python3 -m pytest -q ends without a failure"), ("Draw the circuit as low-pass.svg", "the file opens in the browser"),
+        ("Measure the sweep from 10 Hz to 100 kHz and keep it as a table", "docs/measured/sweep.csv has 14 rows"), ("Write the numbers into README.md", "README.md names 995 Hz"), ("Commit the work", "git status shows nothing")]
+GOAL_NEW = [("Run the tests with unittest, because pytest is not installed", "python3 -m unittest ends with OK"), ("Draw the circuit as low-pass.svg", "the file opens in the browser"),
+            ("Measure the sweep from 10 Hz to 100 kHz and keep it as a table", "docs/measured/sweep.csv has 14 rows"), ("Write the numbers and how to run the tests into README.md", "README.md names 995 Hz and unittest"), ("Commit the work", "git status shows nothing")]
+GOAL_NOTE = ("python3 -m pytest -q: No module named pytest. It is not installed here, and installing something needs your yes. The tests are plain unittest classes, "
+             "so they also run without it.\nTried: python3 -m pytest -q, python -m pytest -q")
+GOAL_WHY = "Qwen needs you: two values fit, 995 Hz and 1061 Hz. Which one do you want in the README?"
+
+
+def goal_steps(texts, done=0, note=""):
+    return [{"text": t, "check": c, "state": "done" if i < done else "pending", "note": note if i < done else ""} for i, (t, c) in enumerate(texts)]
+
 
 def reader(address, text, quote):
     parts = [p for p in text.split("\n\n")]
@@ -255,7 +272,8 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True}
+                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True, "goal": None}
+        self.goal_pause = False
         self.blocks, self.number = [], 0
         self.hears, self.wav = "", b""
 
@@ -417,6 +435,123 @@ class Kestrel:
         else:
             self.write(job, LONG, pace=0.3 if "slow" in t else 0.05)
 
+    # ---- a goal
+    def goal(self, **kw):
+        self.set(goal={**self.s["goal"], **kw})
+
+    def goal_step(self, n, **kw):
+        self.goal(steps=[{**x, **kw} if i == n else x for i, x in enumerate(self.s["goal"]["steps"])])
+
+    def goal_run(self, pace=None):
+        """Starts it, or goes on with it."""
+        self.job += 1
+        self.goal_pause = False
+        self.set(busy=True, busy_secs=0.0)
+        threading.Thread(target=self.goal_guard, args=(self.job, pace or (0.25 if "fast" in self.s["goal"]["objective"] else 1.6)), daemon=True).start()
+
+    def goal_guard(self, job, pace):
+        try:
+            while self.goal_round(job, pace):
+                self.set(busy=False, busy_secs=0.0)      # the page may see a moment without work between two rounds
+                self.wait(job, 0.05)
+                waiting = self.s["queued"]
+                self.set(busy=True, busy_secs=0.0, queued=waiting[1:])
+                if waiting and "silent" not in self.s["goal"]["objective"]:
+                    self.put({"k": "user", "text": waiting[0]["text"]})
+        except InterruptedError:
+            return
+        self.set(busy=False, busy_secs=0.0, queued=[])
+
+    def goal_work(self, job, secs):
+        """A pause ends the round a little later, also a very long one."""
+        end = time.time() + secs
+        while time.time() < end and not self.goal_pause:
+            self.wait(job, 0.05)
+        self.wait(job, min(secs, 0.6))
+
+    def goal_round(self, job, pace):
+        """False: nothing new starts."""
+        g = self.s["goal"]
+        n = next((i for i, x in enumerate(g["steps"]) if x["state"] in ("pending", "in_progress")), None)
+        if g["state"] == "planning":
+            self.put({"k": "step", "text": "read src/filter.py", "ok": True})
+            self.goal_work(job, pace)
+            self.goal(steps=goal_steps(GOAL), **({} if self.goal_pause else {"state": "running"}))
+        elif n is None:
+            self.write(job, "The goal is reached: the filter has its corner at **995 Hz**, the tests pass, and the work is committed.", pace=0.02)
+            self.goal(state="done", why="")
+            return False
+        else:
+            text = g["steps"][n]["text"]
+            self.goal(round=g["round"] + 1)
+            self.put({"k": "note", "text": f"Goal, round {g['round'] + 1} of {g['max']}"})
+            self.goal_step(n, state="in_progress")
+            self.put({"k": "step", "text": f"$ step {n + 1}: {text}", "ok": text != "Run the tests"})
+            self.goal_work(job, pace)
+            if text == "Run the tests":
+                self.goal_step(n, state="blocked", note=GOAL_NOTE)
+                self.wait(job, pace)
+                self.goal(steps=self.s["goal"]["steps"][:n + 1] + goal_steps(GOAL_NEW))
+            elif "ask" in g["objective"] and n == 4:
+                self.goal_step(n, state="done", note="" if self.ask(job, ASK) else "You said no, so this was left out.")
+            elif "stuck" in g["objective"] and n == 6 and not g["steps"][n]["note"]:
+                self.goal_step(n, state="blocked", note="It waits for your choice.")
+                self.goal(state="paused", why=GOAL_WHY)
+                return False
+            else:
+                self.goal_step(n, state="done", note="" if n % 2 else "Took 2 tries.")
+        if self.goal_pause:
+            self.goal_pause = False
+            self.goal(why="You paused it.")
+            return False
+        return True
+
+    def goal_command(self, text):
+        """While nothing runs, a refusal is an error in the chat and the answer is fine, as in the real one."""
+        busy = self.s["busy"]
+        status, answer = self.goal_order(text)
+        if status == 200 or busy:
+            return status, answer
+        self.put({"k": "error", "text": answer["error"]})
+        return 200, {"ok": True}
+
+    def goal_order(self, text):
+        g, busy = self.s["goal"], self.s["busy"]
+        if text in ("pause", "resume", "cancel", "status", "") and not g:
+            return 409, {"error": "There is no goal."}
+        if text == "pause":
+            if g["state"] not in ("planning", "running"):
+                return 409, {"error": "The goal does not run."}
+            self.goal_pause = True
+            self.goal(state="paused", why="The present round still ends, then nothing new starts.")
+            return 200, {"ok": True, "text": "The goal pauses when this round ends. Esc stops the round now."}
+        elif text == "resume" and self.goal_pause and busy:      # takes the pause back
+            self.goal_pause = False
+            self.goal(state="running" if g["steps"] else "planning", why="")
+        elif text == "resume":
+            if g["state"] != "paused" or busy:
+                return 409, {"error": "The goal is not paused." if g["state"] != "paused" else "Qwen is still working."}
+            self.goal(state="running" if g["steps"] else "planning", why="", steps=[{**x, "state": "pending"} if x["note"] == "It waits for your choice." else x for x in g["steps"]])
+            self.goal_run()
+        elif text == "cancel" and g["state"] in ("done", "stopped"):
+            self.set(goal=None)
+        elif text == "cancel":
+            if g["state"] != "paused" or self.goal_pause:
+                self.job += 1
+                self.set(confirm=None, busy=False, busy_secs=0.0)
+            self.goal(state="stopped", why="You cancelled it.")
+        elif text in ("status", ""):
+            return 200, {"ok": True, "text": f"Goal: {g['state']}, round {g['round']} of {g['max']}."}
+        elif busy:
+            return 409, {"error": "Commands work when Qwen is done. Wait for the answer, or stop it first."}
+        elif "refuse" in text or g and g["state"] in ("planning", "running", "paused"):
+            return 409, {"error": "There is a goal in this chat already." if g else "No model is running. /model NAME starts one."}
+        else:
+            self.put({"k": "user", "text": "/goal " + text})
+            self.set(goal={"objective": text, "state": "planning", "why": "", "steps": [], "round": 1, "max": 25})
+            self.goal_run()
+        return 200, {"ok": True}
+
     def finished(self, prompt, md, *before, links=True):
         self.blocks += [self.numbered({"k": "user", "text": prompt}), *before, {"k": "answer", "html": md_html(md, links), "md": md}]
         self.s["turns"] += 1
@@ -472,6 +607,23 @@ class Kestrel:
                 self.begin("What does a slow capacitor do to the corner?")
                 for t in ("And with 10 nF?", "Put these values into src/filter.py, run the tests and tell me which of them fail and why", "Then:\n- make a drawing\n- commit it"):
                     self.queue(t)
+            if name.startswith("goal"):
+                self.finished("I need a low-pass for the ADC of my ESP32, about 1 kHz. Which parts?", LONG, *work)
+                self.blocks += [{"k": "user", "text": "/goal Get the filter right, with tests, a drawing and the numbers in the README"}, *work[1:4], {"k": "step", "text": "$ python3 -m pytest -q", "ok": False}]
+                steps = [{**x, "state": "done", "note": "" if i else "There are 6 tests, all for corner()."} for i, x in enumerate(goal_steps(GOAL)[:2])]
+                state = {"goal": "running", "goalneeds": "paused", "goalpaused": "paused", "goaldone": "done"}[name]
+                if name == "goal":
+                    steps += [{**goal_steps(GOAL)[2], "state": "blocked", "note": GOAL_NOTE}, *goal_steps(GOAL_NEW)]
+                    steps[3]["state"] = "in_progress"
+                else:
+                    steps += goal_steps(GOAL_NEW, 5 if name == "goaldone" else 3)
+                    if name == "goalneeds":
+                        steps[5].update(state="blocked", note="It waits for your choice.")
+                s.update(context={"used": 31200, "limit": 50000}, goal={"objective": "Get the filter right, with tests, a drawing and the numbers in the README", "state": state, "why": {"goalneeds": GOAL_WHY, "goalpaused": "You paused it."}.get(name, ""), "steps": steps, "round": 4 if name == "goal" else 9, "max": 25})
+                if name == "goal":           # stays at this step for an hour
+                    self.goal_run(3600)
+                elif name == "goaldone":
+                    self.blocks.append({"k": "answer", "html": "<p>The goal is reached: the corner is at <strong>995 Hz</strong>.</p>", "md": "The goal is reached: the corner is at **995 Hz**."})
             if name == "many":
                 for i in range(40):
                     self.finished(f"Question {i + 1}: what about the corner at {i + 1} kHz?", LONG if i % 4 == 0 else f"At {i + 1} kHz use `C = {round(100 / (i + 1), 1)} nF`.", *work[:3])
@@ -488,9 +640,12 @@ class Kestrel:
             t = o["text"].strip()
             if s["switching"]:
                 return 409, {"error": f"The model {s['switching']} is still starting. Send it when it is ready, or stop first."}
-            if s["busy"] and t.startswith("/"):
+            if t.split(" ")[0] == "/goal" and (not s["busy"] or t[6:].strip() in ("pause", "resume", "cancel", "status")):
+                return self.goal_command(t[6:].strip())
+            busy = s["busy"] or (s["goal"] or {}).get("state") in ("planning", "running")       # also between two rounds
+            if busy and t.startswith("/"):
                 return 409, {"error": "Commands work when Qwen is done. Wait for the answer, or stop it first."}
-            if s["busy"]:
+            if busy:
                 if "@/etc/" in t:
                     return 403, {"error": "This file may not be read."}
                 if len(s["queued"]) >= 5:
@@ -532,6 +687,8 @@ class Kestrel:
         elif d in ("edit_turn", "regenerate"):
             if s["busy"]:
                 return 409, {"error": "Qwen is still working. Stop it first, or wait."}
+            if s["goal"] and s["goal"]["state"] in ("planning", "running", "paused"):
+                return 409, {"error": "There is a goal in this chat that is not over. /goal cancel ends it; then earlier questions can be edited or asked again."}
             if d == "regenerate" and not s["regenerate"]:
                 return 400, {"error": "There is no answer to make again."}
             turns = {b["turn"]: n for n, b in enumerate(self.blocks) if "turn" in b}
@@ -547,6 +704,8 @@ class Kestrel:
             self.begin(text, at=n)
         elif d == "stop":
             self.job += 1
+            if s["goal"] and (self.goal_pause or s["goal"]["state"] in ("planning", "running")):
+                self.goal(state="paused", why="You stopped it.")
             self.set(confirm=None, queued=[])
             if s["busy"]:
                 threading.Timer(0.4, self.end_stop, (self.job,)).start()
@@ -629,7 +788,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None)
+        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None, goal=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
@@ -701,7 +860,7 @@ const inMenu = (...t) => { $$('#bird').click(); t.forEach((x, i) => setTimeout((
 const word = t => [...document.querySelectorAll('#art-bar .word')].find(b => b.textContent === t)?.click();
 const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => $$('#mode').click(), chats: () => $$('#chats').click(), think: () => inMenu('Thinking'), more: () => inMenu('More'),
   del: () => $$('#shelf-list .chat:not(:has([aria-current])) .bin').click(), notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
-  panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
+  goal: () => $$('#goal-open').click(), panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
   page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));
 """

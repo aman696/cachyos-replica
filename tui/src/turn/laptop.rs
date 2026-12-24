@@ -93,6 +93,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut plan = Plan::default();
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
+            _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
                 let out = m.run(c, (from_web || chat_web) && !asked);
                 if c.name == "recall" {

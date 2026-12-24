@@ -26,6 +26,9 @@ pub(super) fn chat_tool_defs(cfg: &Config, mcp: &[json::Val]) -> Option<json::Va
             v.extend(crate::schedule::tool_defs());
         }
         v.extend_from_slice(mcp);
+        // Last, so that the engine keeps what stands before it. It stays while the goal is paused or over: each change of the
+        // tools makes the engine read the whole chat again.
+        v.extend(cfg.goal.is_some().then(crate::goal::tool_def));
     } else {
         v.retain(|d| allowed(cfg, tool_name(d)));
     }
@@ -121,6 +124,15 @@ pub(super) fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
 /// The prompt with kestrel's own remarks. They are here and not in the system prompt: a changed start would make the
 /// engine read the whole chat again.
 pub(super) fn user_text(cfg: &Config, prompt: &str) -> String {
+    let mut s = with_remarks(cfg, prompt);
+    // only here: the chat keeps the bare prompt, so there is never more than one checklist in it
+    if let Some(b) = super::goal::block(cfg) {
+        s.push_str(&format!("\n\n{}", b));
+    }
+    s
+}
+
+fn with_remarks(cfg: &Config, prompt: &str) -> String {
     let mut s = prompt.to_string();
     if cfg.tools == ToolScope::None {
         return s; // the remarks are about tools

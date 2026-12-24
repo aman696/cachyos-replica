@@ -200,6 +200,7 @@ impl Wire {
             ("regenerate", app.can_regenerate().to_string()),
             ("confirm", app.question().map_or_else(null, |(id, t)| format!(r#"{{"id":{},"text":{}}}"#, id, text(t.trim_end())))),
             ("queued", format!("[{}]", app.queued().iter().map(|q| format!(r#"{{"id":{},"text":{}}}"#, q.id, text(&q.text))).collect::<Vec<_>>().join(","))),
+            ("goal", app.goal_json()),
             ("artifacts", v.artifacts.list().to_json()),
             ("preview", escape_str(v.preview)),
             ("tor", tor),

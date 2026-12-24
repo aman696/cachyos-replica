@@ -199,6 +199,9 @@ fn print_events(
 /// Run one turn on a worker thread and print it in plain mode. `stop` (Ctrl-C, SIGTERM, SIGHUP) cancels the turn, so
 /// its commands and scout VM are stopped and main still cleans up.
 fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
+    if prompt.split_whitespace().next() == Some("/goal") {
+        return Err("/goal works on the full screen and in kestrel gui only, where you see its rounds and can stop them.".into());
+    }
     let (tx, rx) = mpsc::channel();
     let before = history.clone();
     let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -268,6 +271,12 @@ fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
 mod tests {
     use super::*;
     use crate::model::testutil::{find, Fake};
+
+    #[test]
+    fn plain_mode_has_no_goals() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        assert!(plain_turn(&Config::default(), "/goal make it", &mut Vec::new(), &STOP).unwrap_err().contains("/goal works"));
+    }
 
     #[test]
     fn plain_mode_compacts_its_history() {

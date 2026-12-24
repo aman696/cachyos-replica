@@ -102,9 +102,13 @@ impl App {
         self.max_blocks = self.max_blocks.max(2 * turns.len() + 1 + DROP);
         self.meta(what);
         for (i, t) in turns.iter().enumerate() {
-            self.push(Block::User(crate::attach::typed(&t.user).to_string()));
-            if let Some((at, image)) = places.get(left_out + i) {
-                self.add_asked(i, *at, *image);
+            if t.user == crate::goal::GO_ON {
+                self.meta("The next round of the goal");
+            } else {
+                self.push(Block::User(crate::attach::typed(&t.user).to_string()));
+                if let Some((at, image)) = places.get(left_out + i) {
+                    self.add_asked(i, *at, *image);
+                }
             }
             self.push(Block::Answer(t.assistant.clone()));
         }

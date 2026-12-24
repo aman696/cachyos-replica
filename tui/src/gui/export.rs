@@ -32,6 +32,11 @@ pub fn export(app: &App) -> Option<Export> {
         e.text.push_str(&format!("*The oldest turns ({}) are not in this file: they were left out when the chat was opened again.*\n\n", app.left_out()));
     }
     for t in older {
+        // a round of a goal goes on under the question before it
+        if t.user == crate::goal::GO_ON && e.questions > 0 {
+            e.answer(&t.assistant);
+            continue;
+        }
         e.question(crate::attach::typed(&t.user));
         if !e.answer(&t.assistant) {
             e.text.push_str("(No answer.)\n\n");

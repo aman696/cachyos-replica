@@ -139,6 +139,7 @@ fn default_config() -> Config {
         past: Default::default(),
         gui: false,
         no_open: false,
+        goal: None,
     }
 }
 

@@ -24,6 +24,8 @@ pub enum Job {
     Compact,
     Handoff(Box<Draft>),
     Switch(Model),
+    /// A round of the goal that no message of the user starts.
+    Round,
 }
 
 /// What the threads beside the screen do.
@@ -68,6 +70,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             Job::See(p, _) => app.start_see(p),
             Job::Compact | Job::Handoff(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
+            Job::Round => app.start_round(),
         }
         self.catchup.pause();
         self.waiting = Some(job);
@@ -80,6 +83,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         }
         match self.waiting.take() {
             Some(Job::Turn(p)) => self.start_turn(app, p),
+            Some(Job::Round) => self.start_turn(app, crate::goal::GO_ON.into()),
             Some(Job::See(_, s)) => self.start_see(app, s),
             Some(Job::Compact) => self.start_compact(app),
             Some(Job::Handoff(d)) => self.start_handoff(app, d),
@@ -217,10 +221,14 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             }
         }
         if ended_well {
-            self.start_queued(app);
+            self.start_queued(app); // a message of the user steers the goal: its turn is the next round
+            if app.goal_goes_on() {
+                self.begin(app, Job::Round);
+            }
         }
         // before the scheduled tasks get the engine
         if !app.busy {
+            app.goal_stands_still();
             app.give_back();
         }
         let idle = !app.busy && !self.quit_after_stop;
@@ -269,7 +277,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
     match action {
         // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
         Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
+        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) | Action::Round if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
         // "/stop" while nothing of the user runs
         Action::Cancel if !app.busy => {
@@ -308,6 +316,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
         Action::Compact => w.begin(app, Job::Compact),
         Action::Handoff(d) => w.begin(app, Job::Handoff(d)),
         Action::Switch(m) => w.begin(app, Job::Switch(*m)),
+        Action::Round => w.begin(app, Job::Round),
         Action::RunTask(name) => w.catchup.run_task(app, name),
         Action::Confirm(_) | Action::None => {}
     }

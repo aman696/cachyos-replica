@@ -21,10 +21,18 @@ pub(super) struct Asked {
     saved: usize,
     /// `/see`: the image is gone.
     image: bool,
+    /// It started a goal or went into one: no question that can be asked again by itself.
+    goal: bool,
     /// The history before it, if the chat was compacted while this turn ran: the summary can tell of the turn itself.
     whole: Option<Vec<Turn>>,
     /// `App::compacted` before it.
     compacted: usize,
+}
+
+impl Asked {
+    fn fixed(&self) -> bool {
+        self.image || self.goal
+    }
 }
 
 impl App {
@@ -37,7 +45,8 @@ impl App {
     /// The newest block is a question of this chat.
     pub(super) fn add_asked(&mut self, before: usize, saved: usize, image: bool) {
         self.asked_id += 1;
-        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, whole: None, compacted: self.compacted });
+        let goal = self.goal_active() || matches!(self.blocks.last(), Some(Block::User(t)) if t.starts_with(crate::goal::COMMAND));
+        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, goal, whole: None, compacted: self.compacted });
     }
 
     /// `start_turn` for `/see`.
@@ -68,11 +77,11 @@ impl App {
     /// The number of the question in this block, if it can be edited.
     pub fn turn_at(&self, block: usize) -> Option<u64> {
         let i = self.asked.binary_search_by_key(&block, |a| a.block).ok()?;
-        Some(&self.asked[i]).filter(|a| !a.image).map(|a| a.id)
+        Some(&self.asked[i]).filter(|a| !a.fixed()).map(|a| a.id)
     }
 
     fn place(&self, turn: u64) -> Result<usize, String> {
-        self.asked.iter().position(|a| a.id == turn && !a.image).ok_or("This question cannot be edited any more.".into())
+        self.asked.iter().position(|a| a.id == turn && !a.fixed()).ok_or("This question cannot be edited any more.".into())
     }
 
     pub fn has_turn(&self, turn: u64) -> Result<(), String> {
@@ -81,7 +90,7 @@ impl App {
 
     /// The last question of this chat as the user typed it: files that it names are read again.
     pub fn last_question(&self) -> Option<(u64, String)> {
-        let a = self.asked.last().filter(|a| !a.image)?;
+        let a = self.asked.last().filter(|a| !a.fixed())?;
         match &self.blocks[a.block] {
             Block::User(t) => Some((a.id, t.clone())),
             _ => None,
@@ -89,7 +98,7 @@ impl App {
     }
 
     pub fn can_regenerate(&self) -> bool {
-        !self.busy && self.switching.is_none() && !self.cfg.no_model && self.asked.last().is_some_and(|a| !a.image)
+        !self.busy && self.switching.is_none() && !self.cfg.no_model && self.goal_in_the_way().is_ok() && self.asked.last().is_some_and(|a| !a.fixed())
     }
 
     /// The text as it would be sent. Err: it cannot start a turn now.
@@ -113,7 +122,9 @@ impl App {
     /// Back to before this question, on the screen, in the history and in the saved chat. The caller has checked that
     /// nothing runs. Err: nothing has changed.
     pub fn rewind(&mut self, turn: u64) -> Result<(), String> {
+        self.goal_in_the_way()?;
         let i = self.place(turn)?;
+        let goal = self.asked[i..].iter().any(|a| a.goal);
         if let Some(m) = self.cfg.mem() {
             let a = &self.asked[i];
             let gone: Vec<&str> = self.history[a.before.min(self.history.len())..].iter().map(|t| crate::attach::typed(&t.user)).collect();
@@ -140,6 +151,7 @@ impl App {
         (self.last_usage, self.first_prompt) = (None, None);
         self.step_diff = None;
         self.clear_queue();
+        self.goal_after_cut(goal);
         Ok(())
     }
 }

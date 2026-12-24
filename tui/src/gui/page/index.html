@@ -24,6 +24,12 @@
   <symbol id="i-mic" viewBox="0 0 20 20"><rect x="7.5" y="2.8" width="5" height="9" rx="2.5"/><path d="M4.8 9.5a5.2 5.2 0 0 0 10.4 0M10 14.7v2.5"/></symbol>
   <symbol id="i-square" viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor"/></symbol>
   <symbol id="i-bin" viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10M8.5 9v4.5M11.5 9v4.5"/></symbol>
+  <symbol id="i-pending" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.2"/></symbol>
+  <symbol id="i-in_progress" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.2"/><path d="M10 10h.01" stroke-width="5.5"/></symbol>
+  <symbol id="i-done" viewBox="0 0 20 20"><path d="m4.5 10.5 3.6 3.6 7.4-8"/></symbol>
+  <symbol id="i-blocked" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.2"/><path d="m5.7 5.7 8.6 8.6"/></symbol>
+  <symbol id="i-paused" viewBox="0 0 20 20"><path d="M7.5 5v10M12.5 5v10"/></symbol>
+  <symbol id="i-needs" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.3v4.2M10 13.6h.01" stroke-width="2"/></symbol>
   <symbol id="i-send" viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></symbol>
 </svg>
 
@@ -53,6 +59,11 @@
       <button id="jump" type="button" hidden>Go to the newest</button>
       <p id="doing"></p>
       <ul id="queue" aria-label="Waiting messages"></ul>
+      <div id="goal" role="group" aria-label="Goal" hidden>
+        <button id="goal-open" type="button" title="Show the steps"></button>
+        <button id="goal-flip" class="word" type="button"></button>
+        <button id="goal-more" class="icon" type="button" aria-label="More for this goal" title="More for this goal" aria-haspopup="menu"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+      </div>
       <form id="perch">
         <div id="picker" role="listbox" hidden></div>
         <div id="files"></div>

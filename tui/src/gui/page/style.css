@@ -134,6 +134,21 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #queue .icon { width: 28px; height: 28px; }
 #queue .icon svg { width: 14px; height: 14px; }
 #queue button:focus-visible { outline-offset: -2px; }
+/* The goal that Qwen works towards: one line here, its steps in the panel. The yellow is that of a question. */
+#goal { display: flex; align-items: center; gap: 2px; margin-bottom: 8px; padding: 2px 4px 2px 2px; border: 1px solid var(--hair); border-radius: 10px; font-size: 14px; }
+#goal-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+#goal-open:hover { background: var(--tint); }
+#goal-open svg { width: 16px; height: 16px; color: var(--soft); }
+#goal:is([data-state=planning], [data-state=running]) #goal-open svg { color: var(--accent); }
+#goal[data-state=done] #goal-open svg { color: var(--good); }
+#goal b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+#goal span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+#goal[data-state=needs] { border-color: var(--eye); box-shadow: inset 3px 0 0 var(--eye); }
+#goal[data-state=needs] :is(span, svg) { color: var(--ink); }
+#goal[data-state=needs] span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+#goal-flip { padding: 4px 10px; font-weight: 500; }
+#goal-flip:hover { background: var(--tint); }
+#goal[data-state=needs] #goal-flip { background: var(--fill); color: var(--on-accent); }
 #files { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 #files:empty { display: none; }
 .file { display: flex; align-items: center; gap: 8px; padding: 3px 3px 3px 8px; font-size: 14px; max-width: 100%; border: 1px solid var(--hair); border-radius: 8px; }
@@ -404,6 +419,35 @@ button.name:hover { background: var(--tint); }
 .pages button:hover { background: var(--tint); }
 .pages b { display: block; font-weight: 500; overflow-wrap: anywhere; }
 .pages span { font: 13px var(--code); color: var(--soft); overflow-wrap: anywhere; }
+
+#stage.goal { padding: 18px 20px 24px; }
+.goal > div { max-width: 40rem; }
+.goal h2 { font: 500 17px/1.45 var(--read); overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; margin-top: 6px; font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.goal-why { display: flex; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 8px; background: var(--well); }
+.goal-why svg { margin-top: 2px; }
+.goal-why b { font-weight: 500; }
+.goal-why p { overflow-wrap: anywhere; white-space: pre-line; }
+.goal-why p:empty { display: none; }
+.goal-why .soft { color: var(--soft); font-size: 14px; margin-top: 2px; }
+.goal ol { margin: 14px 0 0; padding: 0; list-style: none; }
+.goal li { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-top: 1px solid var(--hair); }
+.goal li > svg { margin-top: 2px; color: var(--soft); }
+.goal li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.goal li > i { flex: none; font-style: normal; font-size: 13.5px; line-height: 1.67; color: var(--soft); }
+.goal :is(.check, .goal-note) { margin-top: 2px; font-size: 13.5px; line-height: 1.45; color: var(--soft); }
+.goal-note { white-space: pre-line; }
+.goal-note summary { display: flex; font-size: inherit; white-space: pre-line; }
+.goal-note:not([open]) summary span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.goal [data-state=in_progress] > :is(svg, i) { color: var(--accent); }
+.goal [data-state=in_progress] p:first-child { font-weight: 500; }
+.goal [data-state=done] > svg { color: var(--good); }
+.goal [data-state=blocked] > :is(svg, i) { color: var(--bad); }
+.goal-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.goal-acts .btn { padding: 4px 12px; font-size: 14px; }
+[data-goal=needs] .goal-why { border-color: var(--eye); box-shadow: inset 3px 0 0 var(--eye); }
+[data-goal=done] .goal-why svg { color: var(--good); }
+@media (min-width: 900px) { #stage:is([data-goal=planning], [data-goal=running]) .goal-acts { display: none; } }      /* the line above the input has them */
 
 @media (max-width: 899px) {
   #panel { position: fixed; inset: var(--bar) 0 0; width: auto; z-index: 15; }

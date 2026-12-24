@@ -3,7 +3,6 @@
 use super::edits::{Edits, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
-use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
@@ -51,6 +50,7 @@ fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&j
 /// One prompt on its way to the answer: the messages so far and what was counted on the way.
 struct ChatTurn<'a> {
     cfg: &'a Config,
+    prompt: &'a str,
     think: Think,
     /// Tokens that start compacting.
     limit: usize,
@@ -94,6 +94,10 @@ impl ChatTurn<'_> {
             if compact::est_tokens(&self.msgs) != before {
                 self.counted = (0, 0); // the messages are others now
                 self.guard = LoopGuard::default(); // results are gone, so asking for them again is right
+                if super::goal::round(self.cfg).is_some() {
+                    // the checklist as it is now: the calls that changed it can be gone
+                    self.msgs[self.turn_start] = engine::msg("user", &user_text(self.cfg, self.prompt));
+                }
             }
         }
         Ok(())
@@ -201,7 +205,9 @@ impl ChatTurn<'_> {
 
     /// Run one call, unless it is a repetition or arrived incomplete, and return its result.
     fn run_call(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> String {
-        let (label, result) = if self.guard.blocks(c) {
+        let (label, result) = if let Some(no) = super::goal::refused(self.cfg, c) {
+            no
+        } else if self.guard.blocks(c) {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
@@ -217,6 +223,7 @@ impl ChatTurn<'_> {
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
         };
         self.edits.note(c, &result);
+        super::goal::note(self.cfg, c, &result);
         let _ = self.tx.send(TurnEvent::Activity(label));
         result
     }
@@ -240,7 +247,8 @@ pub(super) fn run_chat(
     msgs.push(engine::msg("user", &user_text(cfg, prompt)));
     let defs = chat_tool_defs(cfg, mcp);
     let mcp_tokens = compact::est_tokens(mcp); // can be many, and the engine has not counted them at first
-    let (think, long_chat) = cfg.think.choose(own_words(cfg, prompt), history, deep(cfg), cfg.abliterated && cfg.chat);
+    let wanted = super::goal::wanted(cfg, prompt);
+    let (think, long_chat) = cfg.think.choose(&wanted, history, deep(cfg), cfg.abliterated && cfg.chat);
     let _ = match long_chat {
         Some(LongChat::Kept) => tx.send(TurnEvent::Activity(format!("thinking stays {}: a change makes Qwen read this long chat again; /think high raises it", think.name()))),
         Some(LongChat::ReadAgain) => tx.send(TurnEvent::Activity(format!("thinking: {}; Qwen reads this long chat again for it, once", think.name()))),
@@ -263,6 +271,7 @@ pub(super) fn run_chat(
     };
     let mut turn = ChatTurn {
         cfg,
+        prompt,
         think,
         limit,
         mcp,
@@ -276,7 +285,7 @@ pub(super) fn run_chat(
         guard: LoopGuard::default(),
         rewrites: 0,
         empty: 0,
-        edits: Edits::new(own_words(cfg, prompt)),
+        edits: Edits::new(&wanted),
         did: Did::default(),
     };
     let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };

@@ -21,6 +21,11 @@ pub fn laptop_with_all_tools(cfg: &Config, cmd: &str) -> Result<(), String> {
     }
 }
 
+/// `/goal`: its rounds are turns with all tools, and the user is there to answer their questions.
+pub fn goal(cfg: &Config) -> Result<(), String> {
+    laptop_with_all_tools(cfg, "goal")
+}
+
 /// Files of the laptop go only to a chat that has the laptop's tools.
 pub fn files(cfg: &Config) -> Result<(), String> {
     match cfg.chat && cfg.tools == ToolScope::Full {

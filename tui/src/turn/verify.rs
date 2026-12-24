@@ -100,7 +100,8 @@ fn middle(s: &str, max: usize) -> String {
 pub(super) fn may_check(cfg: &Config, history: &[Turn]) -> bool {
     let chars: usize = history.iter().map(|t| t.user.chars().count() + t.assistant.chars().count()).sum();
     // llama-server knows no limit for thinking, so a check there would only run into its time limit
-    auto_verify() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
+    // the answer of a round is a report, no answer to a question; the goal has a check of its own
+    auto_verify() && super::goal::round(cfg).is_none() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
 }
 
 /// Is a check worth the wait? `own`: the user's own words. `unsure`: Qwen's words had a low probability.

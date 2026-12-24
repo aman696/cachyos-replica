@@ -78,11 +78,14 @@ impl App {
         } else {
             self.meta(format!("{} It ended with:", what));
             if let Some(t) = turns.last().cloned() {
-                self.push(Block::User(t.user));
+                if t.user != crate::goal::GO_ON {
+                    self.push(Block::User(t.user));
+                }
                 self.push(Block::Answer(t.assistant));
             }
         }
         self.history = turns;
+        self.load_goal();
         Ok(())
     }
 

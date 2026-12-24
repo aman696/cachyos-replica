@@ -3,6 +3,7 @@
 
 pub mod app;
 mod catchup;
+mod goal_bar;
 pub mod view;
 mod work;
 

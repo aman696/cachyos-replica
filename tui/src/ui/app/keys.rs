@@ -129,6 +129,18 @@ impl App {
             self.line_taken(text);
             return Action::Cancel;
         }
+        if let Some(res) = self.goal_now(&text) {
+            let (line, action) = match res {
+                Ok(done) => {
+                    self.line_taken(text);
+                    done
+                }
+                Err(why) => (why, Action::None),
+            };
+            // the list shows the rest of `/goal status`
+            self.notice = line.lines().next().map(str::to_string);
+            return action;
+        }
         if self.switching.is_none() {
             match self.queue_line(&text) {
                 Ok(()) => self.line_taken(text),
@@ -177,6 +189,9 @@ impl App {
             }
             if cmd.eq_ignore_ascii_case("model") {
                 return self.model(arg.trim());
+            }
+            if cmd.eq_ignore_ascii_case("goal") {
+                return self.goal_command(arg.trim());
             }
             if cmd.eq_ignore_ascii_case("schedule") {
                 return self.schedule(arg.trim());
@@ -243,6 +258,7 @@ impl App {
             }
             KeyCode::Char('t') if ctrl => self.show_thinking = !self.show_thinking,
             KeyCode::Char('r') if ctrl => self.start_voice(),
+            KeyCode::Char('g') if ctrl => self.goal_open = !self.goal_open,
             KeyCode::Char('u') if ctrl => self.set_input(String::new()),
             KeyCode::Esc => {
                 if self.busy {

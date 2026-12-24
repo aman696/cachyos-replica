@@ -12,6 +12,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::PathBuf;
 
+mod goal;
+
 struct Client<'a> {
     api: &'a Api,
     desk: &'a Mutex<Desk>,

@@ -152,6 +152,11 @@ impl Desk {
                 if App::wants_to_stop(&text) {
                     return Ok((Told::Done, act(app, Action::Cancel, w)));
                 }
+                if let Some(res) = app.busy.then(|| app.goal_now(&text)).flatten() {
+                    let code = if rules::goal(&app.cfg).is_err() { 403 } else { 409 };
+                    let (line, action) = res.map_err(status(code))?;
+                    return Ok((Told::Text(line), act(app, action, w)));
+                }
                 if app.busy && app.switching.is_none() {
                     // what would refuse it later refuses it now
                     let res = app.queue_from_page(&text);
@@ -165,11 +170,13 @@ impl Desk {
                 return self.send(&text, w);
             }
             Ask::EditTurn { turn, text } => {
+                app.goal_in_the_way().map_err(status(409))?;
                 self.idle()?;
                 self.app.has_turn(turn).map_err(status(404))?;
                 return self.ask_again(turn, &text, w);
             }
             Ask::Regenerate => {
+                app.goal_in_the_way().map_err(status(409))?;
                 self.idle()?;
                 let (turn, text) = self.app.last_question().ok_or(Refused(404, "There is no question in this chat that can be asked again.".into()))?;
                 return self.ask_again(turn, &text, w);

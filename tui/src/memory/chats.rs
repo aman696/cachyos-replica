@@ -211,6 +211,23 @@ impl Memory {
         }
     }
 
+    /// Keep the goal of the open chat (`/goal`), as JSON that is redacted already, in a line of its own like a summary. The
+    /// last one counts, and `null` is none. False: not written, or the chat has no file yet. The index does not need it.
+    pub fn save_goal(&self, goal: &str) -> bool {
+        let file = self.root.join("chats").join(&self.chat);
+        let time = json::escape_str(&iso_utc(SystemTime::now()).replace('T', " ")[..16]);
+        let line = format!("{{\"time\":{},\"goal\":{}}}\n", time, goal);
+        file.exists() && self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).is_ok()
+    }
+
+    /// The goal that was saved last in the open chat.
+    pub fn saved_goal(&self) -> Option<json::Val> {
+        let data = fs::read(self.root.join("chats").join(&self.chat)).ok()?;
+        let has = |l: &&[u8]| l.windows(7).any(|w| w == b"\"goal\":"); // in a text the quotes would have backslashes
+        let goal = data.rsplit(|b| *b == b'\n').filter(has).find_map(|l| json::parse(&String::from_utf8_lossy(l)).ok()?.get("goal").cloned())?;
+        (goal != json::Val::Null).then_some(goal)
+    }
+
     fn add_line(&self, line: &str) -> Result<(), String> {
         let file = self.root.join("chats").join(&self.chat);
         self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| format!("{}: {}", file.display(), e))?;
@@ -223,7 +240,7 @@ impl Memory {
 /// The first question that says something ("hi buddy" does not), and the last one if the chat went on to something else.
 pub(super) fn title(turns: &[Turn]) -> String {
     let line = |t: &Turn| cut(&sanitize::clean(&t.user).split_whitespace().collect::<Vec<_>>().join(" "), TITLE_CHARS);
-    let says = |t: &&Turn| t.user != crate::compact::MARK && search_words(&t.user).len() >= 3;
+    let says = |t: &&Turn| ![crate::compact::MARK, crate::goal::GO_ON].contains(&t.user.as_str()) && search_words(&t.user).len() >= 3;
     let first = turns.iter().find(says).unwrap_or(&turns[0]);
     match turns.iter().rfind(says) {
         Some(last) if !std::ptr::eq(first, last) => format!("{} … {}", line(first), line(last)),

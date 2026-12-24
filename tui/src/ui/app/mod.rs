@@ -4,10 +4,11 @@
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
-//! again, `voice.rs` speaking instead of typing.
+//! again, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`.
 
 mod commands;
 mod edit;
+mod goal;
 mod keys;
 pub use keys::is_command;
 #[cfg(test)]
@@ -68,6 +69,8 @@ pub enum Action {
     Switch(Box<Model>),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
+    /// The next round of the goal.
+    Round,
     Confirm(bool),
 }
 
@@ -140,6 +143,10 @@ pub struct App {
     /// The oldest turns of a resumed chat, which did not fit.
     left_out: usize,
     voice: voice::Voice,
+    /// The list of steps above the input line is open.
+    pub goal_open: bool,
+    /// The goal as it was written into the chat file last.
+    goal_saved: String,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -193,6 +200,8 @@ impl App {
             asked_id: 0,
             left_out: 0,
             voice: Default::default(),
+            goal_open: false,
+            goal_saved: "null".into(),
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -219,6 +228,8 @@ impl App {
         crate::agent::forget_crops();
         self.asked.clear();
         self.left_out = 0;
+        self.leave_goal();
+        self.goal_saved = "null".into();
         (self.last_usage, self.first_prompt) = (None, None);
         self.compacted = 0; // a resumed chat has its turns again, not the summary
         self.cfg.past = Past::New;
@@ -252,6 +263,9 @@ impl App {
     /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
     pub fn begin_stop(&mut self) {
         self.give_back();
+        if let Some(mut g) = self.goal() {
+            g.pause("You stopped it."); // now: the round can still end well before the stop reaches it
+        }
         if self.switching.is_some() {
             return self.cancel_switch();
         }
@@ -307,6 +321,11 @@ impl App {
     pub fn start_turn(&mut self, prompt: &str) {
         self.push(Block::User(prompt.to_string()));
         self.note_asked();
+        self.join_goal(prompt);
+        self.begin_turn(prompt);
+    }
+
+    fn begin_turn(&mut self, prompt: &str) {
         self.vm_pages.clear();
         self.notice = None;
         self.turn_start = self.blocks.len();
@@ -387,6 +406,7 @@ impl App {
                 }
                 self.last_route = route.route.clone();
                 self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
+                self.goal_turn_over(Ok(()));
             }
             TurnEvent::Compacted { turns, summary } => {
                 self.compact_asked(turns);
@@ -423,7 +443,8 @@ impl App {
                 self.busy = false;
                 self.confirm = None;
                 self.give_back();
-                self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e }));
+                self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e.clone() }));
+                self.goal_turn_over(Err(&e));
             }
         }
     }

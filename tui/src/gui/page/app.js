@@ -217,6 +217,8 @@ function render(changed, first) {
   renderPerch();
   if (first || 'queued' in changed) renderQueue();
   if (first || 'confirm' in changed) renderConfirm();
+  goalNews = '';
+  if (first || 'goal' in changed || 'busy' in changed) renderGoal(first);
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
   fitShelf();
   const now = titleOf(slots);
@@ -225,12 +227,13 @@ function render(changed, first) {
   $('title').textContent = $('title').title = chatTitle || 'New chat';
   if (first || other || changed.busy === false || 'mode' in changed || 'turns' in changed) fillShelf();
   if (first || changed.busy === false || 'mode' in changed) lookForResults().then(fillOffers);
-  if (!first && changed.busy === false) {
+  if (!first && changed.busy === false && !goalOn() && Date.now() - goalSaid > 2000) {
     const b = slots.at(-1)?.b;
     $('live').textContent = b?.k === 'answer' ? 'The answer is ready.' : b?.k === 'error' ? b.text : 'Finished.';
   }
+  if (!first && goalNews) { $('live').textContent = goalNews; goalSaid = Date.now(); }
   if (S.stopping) say('kestrel is closing…', true);
-  document.title = S.confirm ? 'Your OK is needed: kestrel' : S.switching ? 'Starting a model: kestrel' : S.busy ? 'Working: kestrel' : 'kestrel';
+  document.title = S.confirm ? 'Your OK is needed: kestrel' : S.switching ? 'Starting a model: kestrel' : S.busy ? 'Working: kestrel' : goalNeeds() ? goalHead() + ': kestrel' : 'kestrel';
   if (document.hidden && ('busy' in changed || 'confirm' in changed || first)) sleepSoon();
   toBottom();
 }
@@ -331,7 +334,7 @@ function layout() {
     s.el.classList.toggle('last', s === last);
     const b = s.el.querySelector('.again');
     if (b) b.hidden = !(s === last && s.id > lastTurn && canRepeat());
-  } else if (s.b.k === 'user') s.el.querySelector('.act').hidden = s.b.turn == null || !idle();
+  } else if (s.b.k === 'user') s.el.querySelector('.act').hidden = s.b.turn == null || !idle() || goalOpen();
   const undoable = slots.findLast(s => s.b.k === 'diff');
   for (const s of slots) if (s.b.k === 'diff') s.el.querySelector('.undo').hidden = !(s === undoable && S.undo > 0 && allTools());
   showStart();
@@ -424,7 +427,7 @@ function update(s, old) {
 
 // A question again, with other words or as it was. The server takes everything from there on out of the chat.
 
-const canRepeat = () => !!S.regenerate && idle();
+const canRepeat = () => !!S.regenerate && idle() && !goalOpen();     // that would cut rounds of the goal out of the chat
 async function regenerate() {
   if (!await act({ do: 'regenerate' })) return;
   follow = true;
@@ -781,9 +784,10 @@ function renderPerch() {
   bird.classList.toggle('leans', !!S.confirm);
   bird.classList.toggle('ruffled', error);
   document.body.classList.toggle('busy', on);
-  input.placeholder = S.switching ? '' : on ? 'Write the next message' : 'Ask, or / for everything';
-  $('stop').hidden = !on;
+  input.placeholder = S.switching ? '' : goalOn() ? 'Add something for the next step' : on ? 'Write the next message' : goalNeeds() ? (ASKS.test(S.goal.why) ? 'Answer Qwen here' : 'Tell Qwen what to change') : 'Ask, or / for everything';
+  $('stop').hidden = !on && !goalOn();
   $('stop').textContent = S.switching ? 'Cancel' : 'Stop';
+  $('stop').title = goalOn() ? 'Stop now and pause the goal (Esc)' : 'Esc';
   fit();
   clearInterval(busyTimer);
   $('doing').textContent = '';
@@ -933,6 +937,8 @@ const MORE = {
 const mainRows = () => [
   { name: 'New chat', value: 'Alt+N', keys: 'clear', run: newChat },
   allTools() && { name: 'Chats', keys: 'resume', page: CHATS },
+  S.goal && { name: 'Goal', value: goalPlace() || cap(S.goal.state), keys: 'steps checklist', run: openGoal },
+  allTools() && !goalOpen() && { name: 'Work towards a goal…', keys: 'goal', off: S.busy, run: newGoal },
   { name: 'Where Qwen works', value: modeName(S.mode), keys: 'mode', gap: true, page: WHERE },
   { name: 'Model', value: S.no_model ? 'none' : S.model, page: MODELS },
   { name: 'Thinking', value: cap(S.think), page: THINKING },
@@ -946,7 +952,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help)\b/;
+const COMMANDS = /^(mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -955,7 +961,7 @@ const MAIN = {
     const all = [...mainRows(), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
     const first = r => `${r.name} ${r.keys || ''}`.toLowerCase().split(' ').some(w => w === q) ? 0 : r.name.toLowerCase().startsWith(q) ? 1 : 2;
     const typed = find.value.trim().replace(/^\//, '');
-    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: S.busy, run: () => run('/' + typed) }].filter(Boolean);
+    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: S.busy && !GOAL_NOW.test('/' + typed), run: () => run('/' + typed) }].filter(Boolean);
   },
   async more(q) {
     if (!allTools()) return [];
@@ -1202,7 +1208,7 @@ async function submit() {
   if (pic && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   const laptop = S.mode === 'chat';  // before a /mode changes it
-  const waits = !!S.busy;            // then kestrel queues it, and the reader stays where they are
+  const waits = !!S.busy && !GOAL_NOW.test(text);     // then kestrel queues it, and the reader stays where they are
   sending = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
@@ -1214,7 +1220,7 @@ async function submit() {
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];
     showFiles();
-    if (waits) $('live').textContent = 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
+    if (waits) $('live').textContent = goalOn() ? 'Your message waits for the next step.' : 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
     say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
@@ -1255,9 +1261,11 @@ function lookAtQueue(old, mode) {
   }
   newestAsk = asks.at(-1)?.id || 0;
   // One that needs no answer ("save this as NAME") goes in the moment the next one starts, and leaves no user block.
-  if (S.busy) { if (gone.length === all && !S.queued.length) held.push(...gone); return; }
+  // A goal takes them into its next round, with or without one.
+  if (S.busy) { if (gone.length === all && !S.queued.length && (stopping || !goalOn())) held.push(...gone); return; }
   const last = slots.at(-1)?.b, failed = last?.k === 'error' || last?.state === 'failed';
-  if (!failed && !stopping && !held.length) gone = [];
+  // A goal that pauses gives them back, too.
+  if (!failed && !stopping && S.goal?.state !== 'paused' && !held.length) gone = [];
   const lost = [...held, ...gone];
   if (lost.length && lastUsed && mode === S.mode) {
     giveBack(lost.map(q => q.text));
@@ -1458,7 +1466,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (e.repeat) return;         // held down it does one thing, and does not go on to the next
     if (popupBtn) { const b = popupBtn; closePopup(); b.focus(); }
-    else if (S.busy) stop();
+    else if (S.busy || goalOn()) stop();
     else if (document.body.classList.contains('full')) setFull(false);
     else if (covers() && !$('panel').hidden) showPanel(false);
     return;
@@ -1680,7 +1688,8 @@ const BINARY = new Set(['image', 'pdf', 'audio', 'video', 'server']);
 const PLAIN = new Set(['code', 'text']);
 const webpages = () => S.artifacts.filter(a => a.kind === 'webpage');
 const covers = () => innerWidth < 900;
-let art = null;                   // id of what is shown, 'pages' for the list of web pages, 'tor' for the Tor window
+let art = null;                   // id of what is shown, 'pages' for the list of web pages, 'tor' for the Tor window, 'goal' for its steps
+let chosen = false;               // opened by the user, and not by itself
 let codeView = false, reloads = 0, filter = '';
 const oldVersion = new Map();     // artifact id -> the version that the user went back to
 
@@ -1690,7 +1699,9 @@ function openWanted(byUser) {
   wantOpen = null;
   // On a narrow window the panel covers the input: not while the user writes. The card in the chat is there.
   if (!byUser && covers() && input.value && document.activeElement === input) return say('Ready. Open it from its line in the chat.');
+  if (!byUser && art === 'goal' && goalOpen() && !$('panel').hidden) return say('Ready. Open it from its line in the chat.');   // the steps stay in sight
   openArtifact(id);
+  if (byUser) chosen = true;
 }
 function openArtifact(id, focus) {
   if (id !== art) codeView = false;
@@ -1701,10 +1712,12 @@ function openArtifact(id, focus) {
 function openPages() { art = 'pages'; showPanel(true, true); }
 function togglePanel() { showPanel($('panel').hidden, true); }
 function showPanel(open, focus) {
+  chosen = open && !!focus;
   $('panel').hidden = $('grip').hidden = !open;
   if (!open) { setFull(false); leaveScreen(); $('stage').replaceChildren(); stageKey = ''; if (covers() || focus) input.focus(); }
   fitShelf();
   renderPanel();
+  showGoalOpen();
   if (open && focus) $('art-bar').querySelector('button')?.focus({ preventScroll: true });
 }
 function setFull(on) {
@@ -1717,12 +1730,12 @@ function renderPanel() {
   if ($('panel').hidden) return;
   const pages = webpages(), files = S.artifacts.filter(a => a.kind !== 'webpage'), tor = vm() && S.tor;
   let a = S.artifacts.find(x => x.id === art);
-  if (!a && !(art === 'pages' && pages.length) && !(art === 'tor' && tor)) { a = files.at(-1); art = a ? a.id : pages.length || vm() ? 'pages' : null; codeView = false; }
+  if (!a && !(art === 'pages' && pages.length) && !(art === 'tor' && tor) && !(art === 'goal' && S.goal)) { a = files.at(-1); art = a ? a.id : pages.length || vm() ? 'pages' : S.goal ? 'goal' : null; codeView = false; }
   const inTor = art === 'tor' && tor, inPages = art === 'pages' || a?.kind === 'webpage';
   const version = a ? Math.min(oldVersion.get(a.id) || a.versions, a.versions) : 0;
   const code = !!a && !BINARY.has(a.kind) && (codeView || PLAIN.has(a.kind));
 
-  const bar = JSON.stringify([art, a?.name, a?.versions, version, code, files.map(f => f.name), pages.length, torReady(), !!tor, inTor && [tor.url, tor.pictures, tor.scripts, tor.state === 'error']]);
+  const bar = JSON.stringify([art, a?.name, a?.versions, version, code, files.map(f => f.name), pages.length, !!S.goal, torReady(), !!tor, inTor && [tor.url, tor.pictures, tor.scripts, tor.state === 'error']]);
   if (bar !== barKey) {
     barKey = bar;
     const f = document.activeElement, had = $('art-bar').contains(f) && (f.getAttribute('aria-label') || f.textContent);
@@ -1736,15 +1749,16 @@ function renderPanel() {
   $('art-hint').textContent = hint;
 
   const stage = JSON.stringify([art, version, version === a?.versions && a.rev, code, reloads, a ? S.preview : pages.map(p => p.id), inTor && [tor.state, tor.text]]);
+  if (art === 'goal') { stageKey = ''; leaveScreen(); return goalStage(); }
   if (stage !== stageKey) { stageKey = stage; leaveScreen(); if (inTor) torStage(tor); else fillStage(a, version, code, pages, stage); }
 }
 
 /** The name (a click lists the rest), two words, one small list, close. */
 function barOf(a, version, code, files, pages, tor) {
   const inTor = art === 'tor' && tor, page = a?.kind === 'webpage';
-  const others = [...files.map(f => ({ name: f.name, on: f.id === art, run: () => openArtifact(f.id, true) })),
+  const others = [S.goal && { name: 'Goal', note: goalPlace(), on: art === 'goal', run: openGoal }, ...files.map(f => ({ name: f.name, on: f.id === art, run: () => openArtifact(f.id, true) })),
     pages.length && { name: `Pages read (${pages.length})`, on: page || art === 'pages', run: openPages }, tor && { name: 'Tor window', on: inTor, run: () => { art = 'tor'; showPanel(true, true); } }].filter(Boolean);
-  const name = inTor ? 'Tor window' : a ? a.name : art === 'pages' ? 'Pages read' : 'Side panel';
+  const name = inTor ? 'Tor window' : art === 'goal' ? 'Goal' : a ? a.name : art === 'pages' ? 'Pages read' : 'Side panel';
   const word = (text, on, set) => h('button.word', { 'aria-pressed': String(on), onclick: () => { codeView = set; renderPanel(); } }, text);
   const out = [others.length > (page ? 0 : 1) ? h('button.name', { 'aria-haspopup': 'menu', title: 'Show something else', onclick: e => openPopup(e.currentTarget, others) }, name) : h('span.name', {}, name)];
   if (inTor) out.push(h('span.badge', {}, h('i.dot'), 'Tor VM · ephemeral'), torState, torAgain);
@@ -1815,6 +1829,106 @@ function torStage(tor) {
       h('button.btn', { onclick: () => torOpen(tor.url, tor.pictures, tor.scripts) }, 'Try again'));
   } else st.replaceChildren(h('p.empty', { role: 'status' }, tor.text || (tor.state === 'starting' ? 'Starting the Tor VM. This takes a while.' : 'The Tor window is ready.')));
 }
+
+// ---------------------------------------------------------------- a goal that Qwen works towards by itself
+
+/** These are taken at once, also while Qwen works. */
+const GOAL_NOW = /^\/goal\s+(pause|resume|cancel|status)$/i;
+const goalOn = () => /^(planning|running)$/.test(S.goal?.state);
+const goalOpen = () => goalOn() || S.goal?.state === 'paused';
+const ASKS = /^Qwen needs you: */;
+/** Paused, and not by the user: Qwen asks something, or it cannot go on. */
+const goalNeeds = () => S.goal?.state === 'paused' && !!S.goal.why && !/^(You |The present round|The chat was opened)/.test(S.goal.why);
+const goalHead = () => ASKS.test(S.goal.why) ? 'Qwen needs you' : 'Goal paused';
+const goalWhy = () => cap(S.goal.why.replace(ASKS, ''));
+let goalWas = null, goalNews = '', goalSaid = 0;   // the goal as it was shown last, and what a screen reader says about the change
+const openNotes = new Set();      // text of the steps whose note is shown whole
+
+/** The step that Qwen is at, counted from 0. -1: all are behind it. */
+function goalAt() {
+  const { steps } = S.goal, now = steps.findIndex(s => s.state === 'in_progress');
+  return now >= 0 ? now : steps.findIndex(s => s.state === 'pending');
+}
+const goalPlace = () => { const { steps, state } = S.goal, i = goalAt(); return steps.length && state !== 'done' ? `${(i < 0 ? steps.length : i + 1)} of ${steps.length}` : ''; };
+const goalDone = () => S.goal.steps.filter(s => s.state === 'done').length;
+
+function renderGoal(first) {
+  const g = S.goal, was = goalWas;
+  goalWas = g;
+  goalNews = g === was ? '' : newsOfGoal(g, was);
+  const began = goalOn() && (!was || was.objective !== g.objective || /^(done|stopped)$/.test(was.state));
+  if (began) openNotes.clear();
+  if (began && !first && !covers() && ($('panel').hidden || !chosen)) { art = 'goal'; showPanel(true); }
+  if (!g && art === 'goal') { art = null; if (!$('panel').hidden) showPanel(false, $('panel').contains(document.activeElement)); }
+  renderPanel();
+  showGoalOpen();
+  const bar = $('goal'), had = bar.contains(document.activeElement);
+  bar.hidden = !g;
+  if (!g) { if (had) input.focus(); return; }
+  bar.dataset.state = goalNeeds() ? 'needs' : g.state;
+  const i = goalAt(), place = goalPlace(), step = i < 0 ? '' : g.steps[i].text;
+  const [name, text] = g.state === 'done' ? ['Goal reached', `${goalDone()} of ${plural(g.steps.length, 'step')} done`] : g.state === 'stopped' ? ['Goal stopped', g.why]
+    : g.state === 'paused' ? [goalHead(), goalWhy() || (place && `at step ${place}`)] : !g.steps.length ? ['Goal', 'making a plan'] : [`Goal ${place}`, step || 'checking the result'];
+  $('goal-open').replaceChildren(icon(bar.dataset.state === 'needs' ? 'needs' : { done: 'done', stopped: 'blocked', paused: 'paused' }[g.state] || 'in_progress'), h('span', {}, h('b', {}, name + (text ? ': ' : '')), text));
+  $('goal-flip').textContent = goalFlip();
+  $('goal-more').hidden = !goalOpen();
+}
+const goalFlip = () => !goalOpen() ? 'Put away' : S.goal.state === 'paused' ? 'Resume' : 'Pause';
+const flipGoal = () => S.goal && run('/goal ' + { Pause: 'pause', Resume: 'resume', 'Put away': 'cancel' }[goalFlip()]);
+/** Is the card in sight? */
+function showGoalOpen() { $('goal-open').setAttribute('aria-expanded', String(art === 'goal' && !$('panel').hidden)); }
+
+/** Said once for each change of a step, not for each round. */
+function newsOfGoal(g, was) {
+  if (!g) return 'The goal is gone.';
+  if (g.state !== was?.state || g.objective !== was.objective) {
+    return { planning: 'Qwen makes a plan for the goal.', running: was?.state === 'paused' ? 'The goal goes on.' : `The plan has ${plural(g.steps.length, 'step')}.`, paused: `The goal is paused. ${g.why}`, done: 'The goal is reached.', stopped: `The goal has stopped. ${g.why}` }[g.state];
+  }
+  const old = new Map(was.steps.map(s => [s.text, s.state])), at = goalAt();
+  const is = state => g.steps.filter(s => s.state === state && old.get(s.text) !== state).map(s => s.text);
+  const say = (word, list) => list.length ? `${word}: ${list.join(', ')}.` : '';
+  return [say('Done', is('done')), say('Blocked', is('blocked')), g.steps.some(s => !old.has(s.text)) && `The plan has changed, now ${plural(g.steps.length, 'step')}.`,
+    is('in_progress').length && `Step ${at + 1} of ${g.steps.length}: ${g.steps[at].text}.`].filter(Boolean).join(' ');
+}
+
+function openGoal() { setFull(false); art = 'goal'; showPanel(true, true); }
+async function newGoal() {
+  const text = await question('Work towards a goal', 'Qwen makes a list of steps, works through it by itself and checks each step. It still asks before anything risky, and you can pause or stop it at any time.', 'Start', { ask: 'What should be done?', need: true });
+  if (!text) return;
+  const before = S.goal;
+  follow = true;
+  // A refusal can also come as an error in the chat, with an answer that is fine. Then no goal is there, and the words go into the input.
+  if (!await run('/goal ' + text) || !await until(() => S.goal && S.goal !== before)) { giveBack(['/goal ' + text]); input.focus(); }
+  toBottom();
+}
+$('goal-open').onclick = () => { if (art === 'goal' && !$('panel').hidden) showPanel(false); else openGoal(); };
+$('goal-flip').onclick = flipGoal;
+$('goal-more').onclick = e => openPopup(e.currentTarget, [{ name: 'Show the steps', run: openGoal }, { name: 'Cancel this goal', note: 'What is done already stays as it is', run: () => run('/goal cancel') }]);
+
+const STEP = { pending: 'to do', in_progress: 'now', done: 'done', blocked: 'blocked' };
+/** The card is changed in place, so the reader's place, the keyboard and a screen reader stay where they are. */
+function goalStage() {
+  const st = $('stage'), g = S.goal;
+  const note = s => s.note.length > 120 || s.note.includes('\n') ? h('details.goal-note', { open: openNotes.has(s.text) }, h('summary', {}, h('span', {}, s.note))) : s.note && h('p.goal-note', {}, s.note);
+  const neu = h('div', {}, h('h2', {}, g.objective),
+    h('p.facts', {}, h('span', {}, g.steps.length ? `${goalDone()} of ${plural(g.steps.length, 'step')} done` : ''), h('span', {}, `Round ${g.round} of ${g.max}`)),
+    h('div.goal-why', { hidden: goalOn() }, icon(g.state === 'done' ? 'done' : g.state === 'stopped' ? 'blocked' : goalNeeds() ? 'needs' : 'paused'),
+      h('div', {}, h('b', {}, g.state === 'done' ? 'The goal is reached.' : g.state === 'stopped' ? 'The goal has stopped.' : goalHead()),
+        h('p', {}, goalWhy()), h('p.soft', {}, !goalNeeds() ? '' : ASKS.test(g.why) ? 'Answer in the input, then press Resume.' : 'Press Resume to go on. In the input you can say first what to change.'))),
+    h('div.goal-acts', {}, h('button.btn', {}, goalFlip()), goalOpen() && h('button.btn', {}, goalNeeds() ? 'Answer' : 'Cancel this goal')),
+    g.steps.length ? h('ol', {}, ...g.steps.map(s => h('li', { 'data-state': s.state in STEP ? s.state : 'pending', 'aria-current': s.state === 'in_progress' ? 'step' : null }, icon(s.state in STEP ? s.state : 'pending'),
+      h('div', {}, h('p', {}, s.text), s.check && h('p.check', {}, 'Check: ' + s.check), note(s)), h('i', {}, STEP[s.state] || STEP.pending)))) : h('p.empty', {}, 'Qwen writes the list of steps.'));
+  const acts = () => [...st.querySelectorAll('.goal-acts button')], had = acts().indexOf(document.activeElement);
+  st.dataset.goal = goalNeeds() ? 'needs' : g.state;
+  if (st.className === 'goal' && st.firstChild) morph(st.firstChild, neu); else { st.className = 'goal'; st.replaceChildren(neu); }
+  if (had >= 0) (acts()[had] || acts()[0]).focus({ preventScroll: true });
+}
+$('stage').addEventListener('click', e => {
+  const b = e.target.closest('.goal-acts button');
+  if (!b) return;
+  if (!b.previousSibling) flipGoal(); else if (!goalNeeds()) run('/goal cancel'); else if (covers()) showPanel(false, true); else input.focus();
+});
+$('stage').addEventListener('toggle', e => { if (e.target.matches('.goal-note')) openNotes[e.target.open ? 'add' : 'delete'](e.target.closest('li').querySelector('p').textContent); }, true);
 
 /** Only what is shown exists: a preview that is left stops, and its memory is free again. */
 async function fillStage(a, version, code, pages, key) {
