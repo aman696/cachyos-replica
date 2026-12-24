@@ -120,6 +120,7 @@ fn marks(v: &View, i: usize) -> (u64, u64) {
             Block::Thinking { secs, .. } => secs.map(f64::to_bits).hash(h),
             Block::Answer(_) => answer(v.app, i).0.hash(h),
             Block::Activity(t) => step_artifact(v, i, t).hash(h),
+            Block::User(_) => v.app.turn_at(i).hash(h),
             _ => {}
         }
     });
@@ -129,7 +130,10 @@ fn marks(v: &View, i: usize) -> (u64, u64) {
 fn block(v: &View, i: usize, html: &str) -> String {
     let plain = |k: &str, t: &str| format!(r#"{{"k":"{}","text":{}}}"#, k, text(t));
     match &v.app.blocks[i] {
-        Block::User(t) => plain("user", t),
+        Block::User(t) => {
+            let turn = v.app.turn_at(i).map_or(String::new(), |n| format!(r#","turn":{}"#, n));
+            format!(r#"{{"k":"user","text":{}{}}}"#, text(t), turn)
+        }
         Block::Log(t) => plain("log", &clean(t).replace('\n', " ")),
         Block::Diff(t) => plain("diff", t),
         Block::Error(t) => plain("error", t),
@@ -189,6 +193,7 @@ impl Wire {
             ("speed", usage.filter(|u| u.2 > 0.0).map_or_else(null, |u| num(u.1 as f64 / u.2))),
             ("undo", app.undos().to_string()),
             ("turns", app.history.len().to_string()),
+            ("regenerate", app.can_regenerate().to_string()),
             ("confirm", app.question().map_or_else(null, |(id, t)| format!(r#"{{"id":{},"text":{}}}"#, id, text(t.trim_end())))),
             ("queued", format!("[{}]", app.queued().iter().map(|q| format!(r#"{{"id":{},"text":{}}}"#, q.id, text(&q.text))).collect::<Vec<_>>().join(","))),
             ("artifacts", v.artifacts.list().to_json()),
@@ -471,6 +476,36 @@ pub mod tests {
         b.app.start_turn("q");
         b.apply(TurnEvent::Token("x".into()));
         assert!(html(&b, 1).starts_with("links:") && html(&b, 2).starts_with("plain:"));
+    }
+
+    #[test]
+    fn the_page_after_an_edit_is_that_of_a_fresh_one() {
+        let mut b = Both::new(laptop());
+        let turns = |b: &Both| b.page.blocks.iter().filter(|x| x.get_str("k") == Some("user")).map(|x| x.get("turn").and_then(Val::as_u64)).collect::<Vec<_>>();
+        b.sync();
+        assert_eq!(b.page.state["regenerate"], Val::Bool(false));
+        for q in ["one", "two", "three"] {
+            b.app.start_turn(q);
+            b.sync();
+            assert_eq!(b.page.state["regenerate"], Val::Bool(false), "still running");
+            b.apply(finished(&format!("to {}", q)));
+        }
+        assert_eq!((turns(&b), b.page.state["regenerate"].as_bool()), (vec![Some(1), Some(2), Some(3)], Some(true)));
+        let n = RENDERED.get();
+        b.app.rewind(2).unwrap();
+        assert_eq!(b.sync(), Some(2));
+        assert_eq!((b.page.texts("answer"), b.page.state["turns"].as_u64(), RENDERED.get()), (vec!["to one"], Some(1), n));
+        b.app.start_turn("two");
+        assert_eq!((b.sync(), turns(&b)), (Some(2), vec![Some(1), Some(4)]));
+        b.apply(finished("again"));
+        // the numbers go when the questions become a summary or belong to an older chat
+        b.app.start_job();
+        b.app.apply(TurnEvent::Compacted { turns: 1, summary: "SUM".into() });
+        b.apply(TurnEvent::Idle);
+        assert_eq!((turns(&b), b.page.state["regenerate"].as_bool()), (vec![None, Some(4)], Some(true)));
+        b.app.send_line("/mode auto").unwrap();
+        b.sync();
+        assert_eq!((turns(&b), b.page.state["regenerate"].as_bool()), (vec![None, None], Some(false)));
     }
 
     #[test]

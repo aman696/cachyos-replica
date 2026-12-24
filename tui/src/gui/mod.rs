@@ -156,6 +156,16 @@ impl Desk {
                 }
                 return self.send(&text, w);
             }
+            Ask::EditTurn { turn, text } => {
+                self.idle()?;
+                self.app.has_turn(turn).map_err(status(404))?;
+                return self.ask_again(turn, &text, w);
+            }
+            Ask::Regenerate => {
+                self.idle()?;
+                let (turn, text) = self.app.last_question().ok_or(Refused(404, "There is no question in this chat that can be asked again.".into()))?;
+                return self.ask_again(turn, &text, w);
+            }
             Ask::New => {
                 self.idle()?;
                 return self.send("/clear", w);
@@ -208,6 +218,13 @@ impl Desk {
             Ask::Quit => return Ok((Told::Done, act(app, Action::Quit, w))),
         };
         Ok((told, false))
+    }
+
+    /// The chat goes back to before this question, and `text` is asked instead. Nothing is cut unless it can start.
+    fn ask_again<S: Switcher>(&mut self, turn: u64, text: &str, w: &mut Work<S>) -> Result<(Told, bool), Refused> {
+        let text = self.app.check_question(text).map_err(status(400))?;
+        self.app.rewind(turn).map_err(status(500))?;
+        Ok((Told::Done, act(&mut self.app, Action::Submit(text), w)))
     }
 
     fn send<S: Switcher>(&mut self, text: &str, w: &mut Work<S>) -> Result<(Told, bool), Refused> {

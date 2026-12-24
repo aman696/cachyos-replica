@@ -136,6 +136,7 @@ fn default_config() -> Config {
         low_ram: false,
         tools: Default::default(),
         cwd: None,
+        past: Default::default(),
         gui: false,
         no_open: false,
     }

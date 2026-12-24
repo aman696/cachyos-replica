@@ -4,6 +4,7 @@
 use super::{rules, Action, App, Block};
 use crate::handoff::{self, Draft};
 use crate::memory::Memory;
+use crate::turn::Past;
 
 pub(super) const NO_CHANGES: &str = "No file changes to show or undo in this chat.";
 
@@ -67,11 +68,12 @@ impl App {
         self.listed.clear();
         self.clear_blocks();
         self.begin_chat();
+        self.cfg.past = Past::Resumed;
         self.cfg.load_project();
         let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
         let what = format!("Resumed the chat {} with {} turns.{}", name, turns.len(), old);
         if self.gui {
-            self.show_turns(what, &turns);
+            self.show_turns(what, &turns, left_out);
         } else {
             self.meta(format!("{} It ended with:", what));
             if let Some(t) = turns.last().cloned() {
@@ -220,7 +222,7 @@ fn add_pages(body: &mut String, pages: &[crate::turn::Page]) {
 
 /// "save this", "Please save the results as pi zero": the name, empty without one. None when the text is anything else,
 /// so that a question that only begins with "save" still goes to Qwen.
-fn asked_to_save(text: &str) -> Option<String> {
+pub(super) fn asked_to_save(text: &str) -> Option<String> {
     const BEFORE: [&str; 11] = ["ok", "okay", "yes", "and", "now", "hey", "qwen", "please", "pls", "can", "you"];
     const WHAT: [&str; 25] = [
         "this", "it", "that", "these", "those", "the", "my", "all", "last", "answer", "answers", "result", "results", "research", "page", "pages", "finding", "findings", "notes", "of", "for", "me", "please",

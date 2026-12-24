@@ -11,7 +11,7 @@ pub(super) const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_
 pub const WHEEL_LINES: usize = 3;
 
 /// The name and the rest of a slash command. "/usr/lib/foo.py: error" is a pasted path and no command.
-fn command(text: &str) -> Option<(&str, &str)> {
+pub(super) fn command(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;
     Some(rest.split_once(char::is_whitespace).unwrap_or((rest, ""))).filter(|(cmd, _)| !cmd.contains(['/', '.', ':']))
 }

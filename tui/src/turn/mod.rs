@@ -47,6 +47,19 @@ pub enum ToolScope {
     None,
 }
 
+/// What a chat held beside the turns in its history. An empty history alone does not make a new chat: the first question
+/// may have been edited, and what was read before that can still act, for example through a downloaded file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Past {
+    /// Nothing.
+    #[default]
+    New,
+    /// Turns that ran here and were cut off.
+    Cut,
+    /// It was resumed, so nobody knows.
+    Resumed,
+}
+
 #[derive(Clone, Default)]
 pub struct Config {
     pub abliterated: bool,
@@ -92,6 +105,8 @@ pub struct Config {
     pub tools: ToolScope,
     /// Where file tools start, for a scheduled task with its own folder; None: the present folder.
     pub cwd: Option<PathBuf>,
+    /// Of the present chat; `App` keeps it right.
+    pub past: Past,
     /// `kestrel gui`: a page in the browser instead of the screen.
     pub gui: bool,
     /// Print the address of the page only.

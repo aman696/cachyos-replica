@@ -119,6 +119,7 @@ pub(super) fn restricted_turn(cfg: &Config, prompt: &str, history: &[Turn], canc
 #[cfg(test)]
 mod tests {
     use super::super::consent::WEB_SEEN;
+    use super::super::Past;
     use super::super::gate::tests::LAST;
     use super::super::gate::{LONG, LONG_WORD, NEW_ADDRESS};
     use super::super::prompt::{chat_msgs, user_text};
@@ -361,9 +362,9 @@ mod tests {
         let Some(_d) = isolated("restricted", "the_mark_of_the_users_chat_is_not_touched") else { return };
         let state = || {
             let mut s = lock(&WEB_SEEN);
-            (s.web, s.downloads.len(), s.start_turn("mine", &past(&["mine"])))
+            (s.web, s.downloads.len(), s.start_turn(Past::New, "mine", &past(&["mine"])))
         };
-        lock(&WEB_SEEN).start_turn("mine", &[]);
+        lock(&WEB_SEEN).start_turn(Past::New, "mine", &[]);
         run(scoped("mark", ToolScope::Web, 1), "go", &[("open", r#"{"url":"file:///x"}"#)]);
         assert_eq!(state(), (false, 0, false), "not marked by the run");
         lock(&WEB_SEEN).web = true;

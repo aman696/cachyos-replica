@@ -143,6 +143,89 @@ fn an_answer_streams_to_the_page() {
     assert!(rest.len() < 5 + (t0.elapsed().as_millis() / 85) as usize);
 }
 
+const REGENERATE: &str = r#"{"do":"regenerate"}"#;
+
+fn edit(turn: u64, text: &str) -> String {
+    format!(r#"{{"do":"edit_turn","index":{},"text":{}}}"#, turn, escape_str(text))
+}
+
+fn turn_of(p: &Page, q: &str) -> u64 {
+    p.blocks.iter().rfind(|b| b.get_str("k") == Some("user") && b.get_str("text") == Some(q)).and_then(|b| b.get("turn")).and_then(Val::as_u64).unwrap()
+}
+
+#[test]
+fn a_question_is_edited_and_an_answer_made_again() {
+    let file = std::env::temp_dir().join(format!("kestrel-gui-again-{}.txt", std::process::id()));
+    std::fs::write(&file, "old words").unwrap();
+    let last = format!("sum up @{}", file.display());
+    let (port, log) = mock_server_log(["A", "B", "C", "D", "E"].iter().map(|t| reply(&[t], 50)).collect());
+    let cfg = Config { port, ..laptop("again") };
+    let chats = cfg.memory.as_ref().unwrap().folder().join("chats");
+    let (desk, ..) = session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        assert_eq!((c.act(REGENERATE).0, c.act(&edit(1, "x")).0), (404, 404), "an empty chat");
+        for q in ["first", "second"] {
+            assert_eq!(ok(c.send(q)), OK);
+            c.catch_up();
+            c.until_idle();
+        }
+        let (first, second) = (turn_of(&c.page, "first"), turn_of(&c.page, "second"));
+        for (body, code) in [
+            (edit(99, "x"), 404), (edit(second, " "), 400), (edit(second, "/clear"), 400), (r#"{"do":"edit_turn","text":"x"}"#.into(), 400),
+            (r#"{"do":"edit_turn","index":-1,"text":"x"}"#.into(), 400), (format!(r#"{{"do":"edit_turn","index":{}}}"#, second), 400),
+        ] {
+            let r = c.act(&body);
+            assert!(r.0 == code && !error(&r).is_empty(), "{}: {:?}", body, r);
+        }
+        assert_eq!(lock(c.desk).app.history.len(), 2, "nothing was cut");
+        assert_eq!(ok(c.act(&edit(second, &last))), OK);
+        assert_eq!((c.act(&edit(first, "x")).0, c.act(REGENERATE).0), (409, 409), "it is working");
+        c.catch_up();
+        assert_eq!((c.page.texts("user"), c.page.texts("answer")[0], c.page.state["regenerate"].as_bool()), (vec!["first", last.as_str()], "A", Some(false)));
+        c.until_idle();
+        assert_eq!((c.page.texts("answer"), c.page.state["regenerate"].as_bool()), (vec!["A", "C"], Some(true)));
+        assert_eq!(c.act(&edit(second, "x")).0, 404, "an old page");
+        // the file is read again
+        std::fs::write(&file, "new words").unwrap();
+        assert_eq!(ok(c.act(REGENERATE)), OK);
+        c.catch_up();
+        c.until_idle();
+        assert_eq!((c.page.texts("user").len(), c.page.texts("answer")), (2, vec!["A", "D"]));
+        assert_eq!(ok(c.act(&edit(first, "FIRST"))), OK);
+        c.catch_up();
+        c.until_idle();
+        assert_eq!((c.page.texts("user"), c.page.texts("answer")), (vec!["FIRST"], vec!["E"]));
+    });
+    std::fs::remove_file(&file).unwrap();
+    let log = log.lock().unwrap();
+    assert!(log[2].contains("old words") && !log[2].contains("second"));
+    assert!(log[3].contains("new words") && !log[3].contains("old words"));
+    assert!(log[4].contains("FIRST") && !log[4].contains("sum up"));
+    assert_eq!(desk.app.history.len(), 1);
+    let saved: Vec<String> = std::fs::read_dir(chats).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+    assert!(saved.len() == 1 && saved[0].lines().count() == 1 && saved[0].contains(r#""user":"FIRST""#), "{:?}", saved);
+}
+
+#[test]
+fn a_question_is_not_edited_while_a_model_starts_or_when_the_file_was_changed() {
+    let (port, _) = mock_server_log(vec![reply(&["A"], 0)]);
+    let fake = Fake { slow: vec!["miro"], ..Fake::new("qwen") };
+    session(Config { port, ..laptop("noedit") }, fake, &AtomicBool::new(false), |c| {
+        c.send("first");
+        c.catch_up();
+        c.until_idle();
+        let turn = turn_of(&c.page, "first");
+        lock(c.desk).app.cfg.mem().unwrap().save_turn("of another kestrel", "x", &[]).unwrap();
+        for body in [edit(turn, "x"), REGENERATE.into()] {
+            let r = c.act(&body);
+            assert!(r.0 == 500 && error(&r).contains("nothing was changed"), "{:?}", r);
+        }
+        assert_eq!(lock(c.desk).app.history.len(), 1);
+        c.send("/model miro");
+        c.until("the switch", |p| p.state.get("switching").and_then(Val::as_str) == Some("miro"));
+        assert_eq!((c.act(&edit(turn, "x")).0, c.act(REGENERATE).0, c.page.state["regenerate"].as_bool()), (409, 409, Some(false)));
+    });
+}
+
 fn waiting(p: &Page) -> Vec<(u64, String)> {
     let list = p.state["queued"].as_arr().unwrap();
     list.iter().map(|q| (q.get("id").unwrap().as_u64().unwrap(), q.get_str("text").unwrap().to_string())).collect()

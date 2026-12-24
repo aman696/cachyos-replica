@@ -64,7 +64,8 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     /// Shows the job as running; it really starts as soon as the engine is free.
     pub fn begin(&mut self, app: &mut App, job: Job) {
         match &job {
-            Job::Turn(p) | Job::See(p, _) => app.start_turn(p),
+            Job::Turn(p) => app.start_turn(p),
+            Job::See(p, _) => app.start_see(p),
             Job::Compact | Job::Handoff(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
         }

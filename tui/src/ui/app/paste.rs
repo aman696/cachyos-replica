@@ -5,12 +5,16 @@ use crate::sanitize;
 use std::time::Instant;
 
 /// Bytes of a draft. More would not fit into the context of any model here.
-const MAX_DRAFT: usize = 400_000;
+pub(super) const MAX_DRAFT: usize = 400_000;
+
+/// Terminals send Enter as \r inside a paste.
+pub(super) fn plain(text: &str) -> String {
+    sanitize::clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
+}
 
 impl App {
     pub fn on_paste(&mut self, text: &str) {
-        // terminals send Enter as \r inside a paste
-        let text = sanitize::clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let text = plain(text);
         let mut n = text.len().min(MAX_DRAFT.saturating_sub(self.input.len()));
         while !text.is_char_boundary(n) {
             n -= 1;

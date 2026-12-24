@@ -36,6 +36,9 @@ pub enum Ask {
     Config,
     Status,
     Send(String),
+    /// `turn`: the number that the page got with the question.
+    EditTurn { turn: u64, text: String },
+    Regenerate,
     See { path: PathBuf, name: String, question: String },
     Stop,
     /// A message that waits, by its number.
@@ -137,6 +140,11 @@ impl Api {
         let named = |k: &str| text(k).and_then(|t| if t.trim().is_empty() { refuse(400, format!("{:?} is empty", k)) } else { Ok(t) });
         let ask = match v.get_str("do").unwrap_or("") {
             "send" => Ask::Send(named("text")?),
+            "edit_turn" => match v.get("index").and_then(Val::as_u64) {
+                Some(turn) => Ask::EditTurn { turn, text: named("text")? },
+                None => return refuse(400, "\"index\" is needed"),
+            },
+            "regenerate" => Ask::Regenerate,
             "see" => {
                 let (path, name) = self.uploads.find(&text("image")?).ok_or(Refused(404, "There is no such upload.".into()))?;
                 Ask::See { path, name, question: v.get_str("question").unwrap_or("").into() }

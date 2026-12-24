@@ -22,7 +22,9 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 - Laptop mode has a green dot. The VM modes have an amber bar over the whole window, an amber border around the input and an amber mark at the top: `VM · Tor` for the dark web, else `VM · ephemeral`.
 - The menu button shows what goes on: a blue dot that pulses while Qwen works, an amber ring when it needs your OK, a red dot after an error, a yellow dot when a task has a new result (the start page names them instead).
 - The start page offers the last chat and new results of tasks, or examples.
-- Code blocks have Copy and Preview in their top line. Copy under an answer and Undo at a change appear when the mouse is over them, or with Tab.
+- Code blocks have Copy and Preview in their top line. Copy under an answer, Edit at a question and Undo at a change appear when the mouse is over them, or with Tab.
+- **Edit** at one of your questions (only while Qwen does nothing): change the text and press Enter or Save & send; Shift+Enter makes a new line, Esc cancels. That question and everything below it leave the chat, and the new one is answered. Files that were changed stay as they are: Undo is separate.
+- **Regenerate** under the last answer, or menu: More, Answer the last question again: the answer is removed and made again.
 
 ## The side panel
 

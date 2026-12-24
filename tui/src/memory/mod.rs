@@ -11,7 +11,7 @@ pub(crate) mod secrets;
 mod store;
 mod words;
 
-pub use chats::Chat;
+pub use chats::{Chat, IMAGE};
 
 use crate::engine::ToolCall;
 use crate::json::{self, Val};

@@ -96,11 +96,16 @@ impl App {
         self.resume_named(name)
     }
 
-    pub(super) fn show_turns(&mut self, what: String, turns: &[Turn]) {
+    /// `left_out`: older turns that are only in the file.
+    pub(super) fn show_turns(&mut self, what: String, turns: &[Turn], left_out: usize) {
+        let places = self.cfg.mem().map(|m| m.turn_places()).unwrap_or_default();
         self.max_blocks = self.max_blocks.max(2 * turns.len() + 1 + DROP);
         self.meta(what);
-        for t in turns {
+        for (i, t) in turns.iter().enumerate() {
             self.push(Block::User(crate::attach::typed(&t.user).to_string()));
+            if let Some((at, image)) = places.get(left_out + i) {
+                self.add_asked(i, *at, *image);
+            }
             self.push(Block::Answer(t.assistant.clone()));
         }
     }

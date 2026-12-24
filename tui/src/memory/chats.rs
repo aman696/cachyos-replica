@@ -1,4 +1,5 @@
-//! Saved chats: one JSON line per finished turn in `chats/`, the list for `/resume`, and going on with an old chat.
+//! Saved chats: one JSON line per finished turn in `chats/`, the list for `/resume`, going on with an old
+//! chat, and cutting the open one back when a question is edited.
 
 use super::index::find;
 use super::secrets::redact;
@@ -9,7 +10,7 @@ use crate::json;
 use crate::sanitize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,8 @@ const RESUME_CAP: usize = 200_000;
 /// Chats named at the start of a new one, so that Qwen knows what there is to look up.
 const TITLES: usize = 8;
 const TITLE_CHARS: usize = 70;
+/// How the steps of a turn about an image begin.
+pub const IMAGE: &str = "image: ";
 /// Chats shown by `/resume`.
 const CHATS_LISTED: usize = 10;
 
@@ -95,8 +98,8 @@ impl Memory {
     /// The turns of one saved chat (never empty), not of the open one.
     fn saved(&self, name: &str) -> Result<Vec<Turn>, String> {
         let file = format!("{}.jsonl", name);
-        let text = if name.contains('/') || file == self.chat { None } else { fs::read(self.root.join("chats").join(file)).ok() };
-        let turns = chat_turns(&String::from_utf8_lossy(&text.unwrap_or_default()));
+        let data = if name.contains('/') || file == self.chat { None } else { fs::read(self.root.join("chats").join(file)).ok() };
+        let turns: Vec<Turn> = turn_lines(&data.unwrap_or_default()).map(|(_, t, _)| t).collect();
         if turns.is_empty() { Err(format!("no saved chat named {}", cut(&sanitize::clean(name), 60))) } else { Ok(turns) }
     }
 
@@ -117,6 +120,44 @@ impl Memory {
         self.chat = format!("{}.jsonl", name);
         self.refresh();
         Ok((turns, old))
+    }
+
+    /// Bytes of the open chat's file: where its next turn will begin.
+    pub fn chat_size(&self) -> usize {
+        fs::metadata(self.root.join("chats").join(&self.chat)).map_or(0, |m| m.len() as usize)
+    }
+
+    /// Where each turn of the open chat begins in its file, and whether it was about an image (`/see`).
+    pub fn turn_places(&self) -> Vec<(usize, bool)> {
+        let data = fs::read(self.root.join("chats").join(&self.chat)).unwrap_or_default();
+        turn_lines(&data).map(|(at, _, tools)| (at, tools.starts_with(IMAGE))).collect()
+    }
+
+    /// Cut the open chat's file back to its first `at` bytes. A summary after them goes, too: it can tell of what is cut.
+    /// `asked`: what the user asked in the turns that go. Err: the file is as it was, also when it holds other turns there,
+    /// because it was edited or another kestrel goes on with the same chat.
+    pub fn cut_chat(&self, at: usize, asked: &[&str]) -> Result<(), String> {
+        let file = self.root.join("chats").join(&self.chat);
+        let data = match fs::read(&file) {
+            Ok(d) => d,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()), // nothing was saved, or the user deleted it
+            Err(e) => return Err(format!("{}: {}", file.display(), e)),
+        };
+        if data.len() == at {
+            return Ok(());
+        }
+        let mut asked = asked.iter().map(|q| redact(q).0);
+        let tail = data.get(at..).filter(|_| at == 0 || data[at - 1] == b'\n');
+        if !tail.is_some_and(|t| turn_lines(t).all(|(_, turn, _)| asked.any(|q| q == turn.user))) {
+            return Err(format!("{} was changed by something else", file.display()));
+        }
+        let keep = std::str::from_utf8(&data[..at]).map_err(|e| format!("{}: {}", file.display(), e))?;
+        self.replace("chats", &file, keep).map_err(|e| {
+            let _ = fs::remove_file(file.with_extension("tmp"));
+            format!("{}: {}", file.display(), e)
+        })?;
+        self.reindex();
+        Ok(())
     }
 
     /// Add one finished turn to this session's chat file.
@@ -160,13 +201,16 @@ pub(super) fn title(turns: &[Turn]) -> String {
     }
 }
 
-fn chat_turns(text: &str) -> Vec<Turn> {
-    text.lines()
-        .filter_map(|l| {
-            let t = json::parse(l).ok()?;
-            Some(Turn { user: t.get_str("user")?.to_string(), assistant: t.get_str("assistant")?.to_string() })
-        })
-        .collect()
+/// The turns in a chat file: where the line begins, the turn, and its steps.
+fn turn_lines(data: &[u8]) -> impl Iterator<Item = (usize, Turn, String)> + '_ {
+    let mut next = 0;
+    data.split_inclusive(|b| *b == b'\n').filter_map(move |l| {
+        let at = next;
+        next += l.len();
+        let t = json::parse(String::from_utf8_lossy(l).trim_end()).ok()?;
+        let turn = Turn { user: t.get_str("user")?.to_string(), assistant: t.get_str("assistant")?.to_string() };
+        Some((at, turn, t.get_str("tools").unwrap_or("").to_string()))
+    })
 }
 
 #[cfg(test)]
@@ -257,6 +301,53 @@ mod tests {
         assert!(m.find_chats("gearbox")[0].name == name && m.find_chats("hunter2").is_empty());
         assert!(!m.recent.contains("EVIL") && !m.recall("gearbox axles").contains("EVIL"), "{}", m.recent);
         assert_eq!((m.chats()[0].turns, m.resume(&name).unwrap().0.len()), (2, 2), "it is no turn");
+    }
+
+    #[test]
+    fn a_cut_leaves_the_rest_of_the_file_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut m = mem("cut");
+        let file = m.root.join("chats").join(&m.chat);
+        assert_eq!((m.chat_size(), m.cut_chat(0, &[]), file.exists()), (0, Ok(()), false), "nothing was saved yet");
+        m.save_turn("plan the rover wheels", "password: hunter2", &[]).unwrap();
+        m.save_summary("gearboxes");
+        let (at, start) = (m.chat_size(), fs::read(&file).unwrap());
+        m.save_turn("which zebra?\npassword: hunter3", "x", &["image: y".into()]).unwrap();
+        m.save_summary("zebras");
+        m.save_turn("next", "x", &[]).unwrap();
+        assert_eq!(m.turn_places().iter().map(|p| p.1).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!((m.turn_places()[0].0, m.turn_places()[1].0), (0, at));
+        // turns that are not known here, or a place inside a line
+        let whole = fs::read(&file).unwrap();
+        for (at, asked) in [(at, &["next"][..]), (at, &["next", "which zebra?"]), (at + 1, &["which zebra?\npassword: hunter3", "next"]), (whole.len() + 1, &[])] {
+            assert!(m.cut_chat(at, asked).is_err());
+        }
+        assert!(fs::read(&file).unwrap() == whole && files(m.root.join("chats")).len() == 1);
+        m.cut_chat(at, &["which zebra?\npassword: hunter3", "never saved", "next"]).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), start);
+        assert_eq!((fs::metadata(&file).unwrap().permissions().mode() & 0o777, files(m.root.join("chats")).len()), (0o600, 1));
+        let name = m.chat.trim_end_matches(".jsonl").to_string();
+        let mut other = Memory::open(m.root.clone());
+        assert!(other.find_chats("zebra").is_empty() && other.find_chats("gearbox").len() == 1 && other.chats()[0].turns == 1);
+        // the first question: an empty chat is not listed, and the next turn goes into the same file
+        m.cut_chat(0, &["plan the rover wheels"]).unwrap();
+        assert!(other.chats().is_empty() && other.resume(&name).is_err());
+        m.save_turn("new start", "x", &[]).unwrap();
+        assert_eq!((other.chats()[0].name.as_str(), other.chats()[0].title.as_str()), (name.as_str(), "new start"));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(m.cut_chat(at, &[]), Ok(()), "deleted by the user");
+        m.new_chat();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_stays_whole() {
+        let m = mem("cutfail");
+        m.save_turn("q", "x", &[]).unwrap();
+        // in the place of the temporary file
+        let file = m.root.join("chats").join(&m.chat);
+        fs::create_dir(file.with_extension("tmp")).unwrap();
+        let before = fs::read(&file).unwrap();
+        assert!(m.cut_chat(0, &["q"]).is_err() && fs::read(&file).unwrap() == before);
     }
 
     #[test]

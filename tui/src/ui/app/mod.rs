@@ -3,7 +3,8 @@
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
-//! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does.
+//! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
+//! again.
 
 mod commands;
 mod edit;
@@ -16,6 +17,7 @@ mod page;
 mod paste;
 mod picker;
 mod queue;
+mod rewind;
 pub(crate) mod rules;
 pub(crate) mod saved;
 pub(crate) mod schedule;
@@ -26,7 +28,7 @@ use crate::clipboard::Clipboard;
 use crate::handoff::Draft;
 use crate::harness::Turn;
 use crate::markdown::Theme;
-use crate::turn::{Config, StageState, TurnEvent};
+use crate::turn::{Config, Past, StageState, TurnEvent};
 use crate::undo::Snapshot;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -125,6 +127,9 @@ pub struct App {
     chat_no: u64,
     /// Where in `blocks` each stretch of laptop mode (true) or VM mode begins; a new chat begins one, too.
     zones: Vec<(usize, bool)>,
+    /// The questions of this chat that are on the screen and in the history, the oldest first: `rewind.rs`.
+    asked: Vec<rewind::Asked>,
+    asked_id: u64,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -172,6 +177,8 @@ impl App {
             max_blocks: MAX_BLOCKS,
             confirm_id: 0,
             chat_no: 0,
+            asked: Vec::new(),
+            asked_id: 0,
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -188,12 +195,15 @@ impl App {
             self.blocks.drain(0..n);
             self.turn_start = self.turn_start.saturating_sub(n);
             self.zones.iter_mut().for_each(|z| z.0 = z.0.saturating_sub(n));
+            self.drop_asked(n);
         }
     }
 
     /// The blocks that come now belong to a new chat.
     fn begin_chat(&mut self) {
         self.chat_no += 1;
+        self.asked.clear();
+        self.cfg.past = Past::New;
         self.zones.retain(|z| z.0 < self.blocks.len());
         self.zones.push((self.blocks.len(), self.cfg.chat));
     }
@@ -263,6 +273,7 @@ impl App {
     /// Record a submitted prompt and mark the app busy (the caller spawns the worker).
     pub fn start_turn(&mut self, prompt: &str) {
         self.push(Block::User(prompt.to_string()));
+        self.note_asked();
         self.vm_pages.clear();
         self.notice = None;
         self.turn_start = self.blocks.len();
@@ -341,6 +352,7 @@ impl App {
                 self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
             }
             TurnEvent::Compacted { turns, summary } => {
+                self.compact_asked(turns);
                 crate::compact::apply(&mut self.history, turns, &summary);
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }

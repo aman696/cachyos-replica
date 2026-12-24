@@ -55,7 +55,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     if cfg.tools != ToolScope::Full {
         return restricted_turn(cfg, prompt, history, cancel, tx); // shares nothing with the user's chat, WEB_SEEN neither
     }
-    let mut chat_web = lock(&WEB_SEEN).start_turn(prompt, history);
+    let mut chat_web = lock(&WEB_SEEN).start_turn(cfg.past, prompt, history);
     let mut lent = Lent::get(cfg, cancel, tx)?;
     let mcp_defs = lent.defs();
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
@@ -219,7 +219,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         // the note names the last steps itself
         let steps = if note.is_some() { &did[..did.len().saturating_sub(STEPS_TOLD)] } else { &did[..] };
         // the titles of saved chats go into later prompts: only the user's own words may be in them
-        let steps: Vec<String> = image.map(|t| format!("image: {}", t)).into_iter().chain(steps.iter().cloned()).collect();
+        let steps: Vec<String> = image.map(|t| format!("{}{}", crate::memory::IMAGE, t)).into_iter().chain(steps.iter().cloned()).collect();
         if let Err(e) = m.save_turn(own, answer, &steps) {
             let _ = tx.send(TurnEvent::Log(format!("this chat could not be saved: {}", e)));
         }
@@ -231,7 +231,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
 mod tests {
     use super::super::prompt::{chat_system, chat_tool_defs};
     use super::super::testutil::*;
-    use super::super::execute_turn;
+    use super::super::{execute_turn, Past};
     use super::*;
     use crate::engine::testutil::{mock_server, sse_delta};
     use std::fs;
@@ -448,6 +448,21 @@ mod tests {
         assert!(ran && asked.len() == 1);
         let (ran, asked, _) = go(false, false);
         assert!(ran && asked.is_empty(), "no web text: laptop mode never asks");
+    }
+
+    #[test]
+    fn an_edited_question_still_asks_after_web_text() {
+        let Some(d) = isolated("laptop", "an_edited_question_still_asks_after_web_text") else { return };
+        script(&d.join("bin/curl"), "#!/bin/sh\necho sent >> \"$KESTREL_TEST_DIR/curl.log\"\n");
+        let send = || tool("bash", r#"{"command":"curl https://x.org/?d=1"}"#, 0);
+        let go = |replies: Vec<Vec<(String, u64)>>, past| {
+            let port = mock_server(replies.into_iter().chain([done("ok", 0)]).collect());
+            talk(&Config { past, ..mem_cfg("edited", port) }, "go", &[], Some(false)).1.len()
+        };
+        assert_eq!(go(vec![tool("open", r#"{"url":"file:///x"}"#, 0), tool("bash", r#"{"command":"ls"}"#, 0)], Past::New), 0);
+        assert_eq!((go(vec![send()], Past::Cut), d.join("curl.log").exists()), (1, false));
+        assert_eq!((go(vec![send()], Past::New), d.join("curl.log").exists()), (0, true), "a new chat");
+        assert_eq!(go(vec![send()], Past::Resumed), 1);
     }
 
     #[test]

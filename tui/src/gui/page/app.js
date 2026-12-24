@@ -85,6 +85,9 @@ function say(text, bad = false) {
   if (text && !bad) sayTimer = setTimeout(() => say(''), 5000);
 }
 
+/** A refusal is read when the text it was about changes. */
+const forgive = () => { if ($('say').classList.contains('bad') && !offline) say(''); };
+
 async function copy(text, what, btn) {
   try {
     await navigator.clipboard.writeText(text);
@@ -192,9 +195,9 @@ function onMessage(m) {
     if (offline) { offline = false; say(''); }
   }
   const { queued, mode } = S;
+  if (blocks) setBlocks(0, blocks);          // compares with the files as they were
   Object.assign(S, changed);
   if ('busy_secs' in changed || changed.busy) busyFrom = Date.now() - (S.busy_secs || 0) * 1000;
-  if (blocks) setBlocks(0, blocks);
   lookAtQueue(queued, mode);
   render(changed, !!blocks);
 }
@@ -202,18 +205,20 @@ function onMessage(m) {
 const vm = () => S.mode !== 'chat';
 const allTools = () => !vm() && S.tools === 'full';
 const usable = () => !S.busy && !S.stopping;
+const idle = () => usable() && !S.confirm;
 let busyFrom = 0, busyTimer = 0;
 
 function render(changed, first) {
   document.documentElement.classList.toggle('dusk', vm());
   document.body.classList.toggle('limited', !allTools());
+  checkEdit();
   layout();
   renderPerch();
   if (first || 'queued' in changed) renderQueue();
   if (first || 'confirm' in changed) renderConfirm();
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
   fitShelf();
-  const now = slots.find(s => s.b.k === 'user')?.b.text.split('\n')[0].slice(0, 90) || '';
+  const now = titleOf(slots);
   const other = !now || !chatTitle ? now !== chatTitle : false;
   if (other) chatTitle = now;
   $('title').textContent = $('title').title = chatTitle || 'New chat';
@@ -235,6 +240,9 @@ let slots = [];                   // one per block: {b, el, id}
 let nextId = 1;
 const log = $('log');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const titleOf = list => list.find(s => s.b.k === 'user')?.b.text.split('\n')[0].slice(0, 90) || '';
+/** Is `b` another block in the place of `a`, and not `a` that grew or ended? So it is when a question is asked again. */
+const replaced = (a, b) => a.k !== b.k || (a.k === 'user' ? a.text !== b.text : a.k === 'thinking' ? a.secs != null && a.text !== b.text : a.k === 'answer' && a.md != null && a.md !== b.md);
 
 function setBlocks(from, list) {
   if (from > slots.length) return;           // right after connecting a change can come twice; the next message repairs it
@@ -245,19 +253,32 @@ function setBlocks(from, list) {
     else if (d < 0) chatTitle = '';
     if (d < 0 && slots[0].b.k !== list[0].k) follow = true;     // another chat
   }
+  const other = list.findIndex((b, i) => slots[from + i] && replaced(slots[from + i].b, b));
+  leave(slots.splice(from + (other < 0 ? list.length : other)));
   list.forEach((b, i) => {
     const s = slots[from + i];
     if (!s) slots[from + i] = { b, id: nextId++ };
-    else if (s.b.k !== b.k) slots[from + i] = { b, id: nextId++ };
     else if (!same(s.b, b)) { const old = s.b; s.b = b; if (s.el) update(s, old); }
   });
-  slots.length = from + list.length;
+}
+/** These blocks are gone from the end of the chat: what was made there is not of the answer that comes now, nor is the name of the chat. */
+function leave(lost) {
+  const asked = lost.some(s => s.b.k === 'user'), turn = slots.findLast(s => s.b.k === 'user')?.id || 0;
+  if (!asked && !lost.some(s => s.b.md != null || s.b.k === 'error' || s.b.k === 'note')) return;
+  for (const a of S.artifacts) {
+    const t = cardAt.get(a.id);
+    if (a.kind !== 'webpage' && t !== turn && !lost.some(s => s.id === t)) continue;
+    cardAt.delete(a.id);
+    left.set(a.id, a.rev);
+  }
+  if (asked && !turn && titleOf(lost) === chatTitle) chatTitle = null;
 }
 
 const WORK = new Set(['stage', 'step', 'log', 'thinking']);
 const groups = new Map();         // first slot id -> fold of steps
 const cards = new Map();          // id of the user slot -> what was made in that turn
 const cardAt = new Map();         // artifact id -> id of the user slot, for those without a step
+const left = new Map();           // artifact id -> its `rev` when its turn was taken back: without a line until it changes
 
 /** What stands in the chat, in order. Elements that stay are not moved, so the reader's place and selection stay, too. */
 function layout() {
@@ -265,12 +286,13 @@ function layout() {
   let turn = 0, made = [];
   const lastTurn = slots.findLast(s => s.b.k === 'user')?.id || 0;
   const inSteps = new Set(slots.map(s => s.b.artifact).filter(Boolean));
-  const shown = S.artifacts.filter(a => a.path && a.kind !== 'webpage');
+  const here = a => left.get(a.id) !== a.rev;
+  const shown = S.artifacts.filter(a => a.path && a.kind !== 'webpage' && (inSteps.has(a.id) || here(a)));
   for (const a of shown) if (!cardAt.has(a.id)) cardAt.set(a.id, lastTurn);
   const endTurn = () => {
     const ids = new Set([...made, ...shown.filter(a => !inSteps.has(a.id) && cardAt.get(a.id) === turn).map(a => a.id)]);
     const list = shown.filter(a => ids.has(a.id));
-    const pages = turn === lastTurn ? webpages() : [];
+    const pages = turn === lastTurn ? webpages().filter(here) : [];
     if (list.length || pages.length) { want.push(cardRow(turn, list, pages)); live.add(turn); }
     made = [];
   };
@@ -297,13 +319,18 @@ function layout() {
   }
   endTurn();
   for (const m of [groups, cards]) for (const id of m.keys()) if (!live.has(id)) m.delete(id);
-  for (const id of cardAt.keys()) if (!S.artifacts.some(a => a.id === id)) cardAt.delete(id);
+  for (const m of [cardAt, left]) for (const id of m.keys()) if (!S.artifacts.some(a => a.id === id)) m.delete(id);
+  if (editing && !slots.includes(editing.slot)) want.push(editing.box);
   const keep = new Set(want);
   for (const c of [...log.children]) if (!keep.has(c)) c.remove();
   let at = log.firstChild;
   for (const e of want) if (e === at) at = at.nextSibling; else log.insertBefore(e, at);
   const last = slots.findLast(s => s.b.k === 'answer');
-  for (const s of slots) if (s.b.k === 'answer') s.el.classList.toggle('last', s === last);
+  for (const s of slots) if (s.b.k === 'answer') {
+    s.el.classList.toggle('last', s === last);
+    const b = s.el.querySelector('.again');
+    if (b) b.hidden = !(s === last && s.id > lastTurn && canRepeat());
+  } else if (s.b.k === 'user') s.el.querySelector('.act').hidden = s.b.turn == null || !idle();
   const undoable = slots.findLast(s => s.b.k === 'diff');
   for (const s of slots) if (s.b.k === 'diff') s.el.querySelector('.undo').hidden = !(s === undoable && S.undo > 0 && allTools());
   showStart();
@@ -344,7 +371,7 @@ function workGroup(part) {
 function view(s) {
   const b = s.b;
   switch (b.k) {
-    case 'user': s.el = h('h2.user', {}, b.text); break;
+    case 'user': s.el = h('div.question', {}, h('h2.user', {}, b.text), h('button.act', { onclick: () => edit(s), title: 'Change this question and ask it again' }, 'Edit')); break;
     case 'stage': case 'step': case 'log': s.el = h('div'); update(s); break;
     case 'thinking': {
       const f = fold('think', body => { if (body.firstChild) grow(body.firstChild, s.b.text); else body.append(document.createTextNode(s.b.text)); });
@@ -386,12 +413,103 @@ function update(s, old) {
     if (el.open) el.set(true);
   } else if (b.k === 'answer') {
     if (b.html !== old?.html || !!b.md !== !!old?.md) morph(el.firstChild, fromServer(b.html, b.md != null));
-    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy'), h('button.act.save', { onclick: saveDossier, title: 'Keep this answer with its question and sources' }, 'Save')));
+    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy'), h('button.act.again', { onclick: regenerate, title: 'Answer this question again', hidden: true }, 'Regenerate'), h('button.act.save', { onclick: saveDossier, title: 'Keep this answer with its question and sources' }, 'Save')));
   } else if (b.k === 'diff') {
     const { names, plus, minus } = diffSum(b.text);
     el.fold.firstChild.replaceChildren(names.join(', ') || 'Changes', h('span.add', { 'aria-label': plural(plus, 'line') + ' added' }, '+' + plus), h('span.del', { 'aria-label': plural(minus, 'line') + ' removed' }, '−' + minus));
     if (el.fold.open) el.fold.set(true);
-  } else el.textContent = b.text;
+  } else if (b.k !== 'user') el.textContent = b.text;          // of a question only `turn` can change, see `replaced`
+}
+
+// A question again, with other words or as it was. The server takes everything from there on out of the chat.
+
+const canRepeat = () => !!S.regenerate && idle();
+async function regenerate() {
+  if (!await act({ do: 'regenerate' })) return;
+  follow = true;
+  toBottom();
+  input.focus();
+}
+
+let editing = null;               // the one open editor: {slot, box, area, note, yes, no, about, sending}
+function edit(s) {
+  if (editing) {
+    if (editing.area.value !== editing.slot.b.text) { editing.area.focus(); return say('Send or cancel your other edit first.', true); }
+    endEdit();
+  }
+  const below = slots.slice(slots.indexOf(s) + 1), has = k => below.some(x => x.b.k === k);
+  const about = [has('answer') && 'The answers below are removed.', has('diff') && 'Changed files stay as they are.'].filter(Boolean).join(' ');
+  const area = h('textarea', { rows: 1, value: s.b.text, 'aria-label': 'Edit the question', 'aria-describedby': 'edit-note', oninput: () => { sizeEdit(); showEdit(); forgive(); } });
+  const note = h('p', { id: 'edit-note' }), yes = h('button.btn.main', { onclick: sendEdit }, 'Save & send'), no = h('button.btn', { onclick: cancelEdit }, 'Cancel');
+  const box = h('div.edit', { onkeydown: editKey }, area, h('div', {}, note, yes, no));
+  editing = { slot: s, box, area, note, yes, no, about };
+  s.el.classList.add('editing');
+  s.el.append(box);
+  follow = false;                 // or the next message scrolls it away
+  showEdit();
+  sizeEdit();
+  area.focus({ preventScroll: true });
+  area.setSelectionRange(area.value.length, area.value.length);
+  box.scrollIntoView({ block: 'nearest' });
+}
+function sizeEdit() {
+  if (!editing) return;
+  const { area } = editing, top = scroller.scrollTop;
+  area.style.height = 'auto';
+  area.style.height = area.scrollHeight + 'px';
+  scroller.scrollTop = top;
+}
+function showEdit() {
+  const { slot, area, note, yes, no, about, sending } = editing;
+  area.readOnly = no.disabled = !!sending;
+  yes.disabled = sending || !area.value.trim() || !idle() || slot.b.turn == null || !slots.includes(slot);
+  note.textContent = sending ? about : !slots.includes(slot) ? 'This question is no longer in the chat. Your text stays here until you cancel.' : idle() ? about : 'Qwen is working. Your text stays here.';
+}
+function endEdit() {
+  editing.box.remove();
+  editing.slot.el?.classList.remove('editing');
+  editing = null;
+}
+function cancelEdit() {
+  const b = editing.slot.el?.querySelector('.act');
+  endEdit();
+  layout();
+  forgive();
+  if (b?.isConnected && !b.hidden) b.focus({ preventScroll: true }); else input.focus();
+}
+async function sendEdit() {
+  if (editing.yes.disabled) return;
+  editing.sending = true;
+  showEdit();
+  const ok = await act({ do: 'edit_turn', index: editing.slot.b.turn, text: editing.area.value.trim() });
+  editing.sending = false;
+  if (ok) { endEdit(); say(''); follow = true; } else checkEdit();
+  layout();
+  toBottom();
+  (editing?.area || input).focus({ preventScroll: true });
+}
+/** Work began, or the question is gone: the text goes on in the input, if that is free. Also when kestrel was quicker than its reply. */
+function checkEdit() {
+  if (!editing || editing.sending) return;
+  const { slot, box, area } = editing, text = area.value, lost = !!text.trim() && text !== slot.b.text;
+  const gone = !slots.includes(slot), had = box.contains(document.activeElement);
+  if (!(S.busy || gone) || (lost && input.value)) {
+    if (gone && box.parentNode !== log) { log.append(box); if (had) area.focus({ preventScroll: true }); }
+    return showEdit();
+  }
+  endEdit();
+  if (lost) {
+    input.value = text;           // not `setInput`: an edit is not kept in the session of the browser
+    fit();
+    say('Your edited question is in the input now.');
+  }
+  if (had) input.focus();
+}
+function editKey(e) {
+  if (e.key === 'Escape') { e.stopPropagation(); if (!e.isComposing && !editing.sending) { e.preventDefault(); cancelEdit(); } return; }
+  if (e.key !== 'Enter' || e.isComposing || e.target !== editing.area) return;
+  if (e.altKey) { e.preventDefault(); e.target.setRangeText('\n', e.target.selectionStart, e.target.selectionEnd, 'end'); sizeEdit(); }
+  else if (!e.shiftKey) { e.preventDefault(); if (!e.repeat) sendEdit(); }
 }
 
 function grow(node, text) {
@@ -491,7 +609,7 @@ function cardRow(turn, list, pages) {
 /** Before the first question: a greeting, and the input in the middle. Then it glides down, once. */
 let said = 0;
 function showStart() {
-  const start = !S.busy && slots.every(s => s.b.k === 'note' && !s.b.text.includes('\n'));
+  const start = !S.busy && !editing && slots.every(s => s.b.k === 'note' && !s.b.text.includes('\n'));
   const app = $('app'), was = app.classList.contains('start');
   if (start) {
     const t = new Date().getHours(), late = t < 5 || t > 22;
@@ -595,7 +713,7 @@ function toBottom() {
   $('jump').hidden = follow || below() < 80;
 }
 $('jump').onclick = () => { follow = true; toBottom(); $('input').focus(); };
-new ResizeObserver(() => { fit(); toBottom(); }).observe(scroller);
+new ResizeObserver(() => { fit(); sizeEdit(); toBottom(); }).observe(scroller);
 
 // ---------------------------------------------------------------- the header, the input and the row in it
 
@@ -778,6 +896,7 @@ const MORE = {
   find: 'More',
   rows: q => hits([
     { name: 'Copy the last answer', keys: 'copy', run: copyLast },
+    { name: 'Answer the last question again', keys: 'regenerate retry', off: !canRepeat(), run: regenerate },
     !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
     { name: allThinking ? 'Hide all thinking' : 'Show all thinking', value: 'Alt+T', run: toggleThinking },
     { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: S.busy, run: () => run('/compact') },
@@ -1028,7 +1147,7 @@ input.addEventListener('input', () => {
   back = -1;
   fit();
   keepDraft(input.value);
-  if ($('say').classList.contains('bad') && !offline) say('');
+  forgive();
   pick();
 });
 input.addEventListener('click', pick);
@@ -1229,6 +1348,7 @@ document.addEventListener('keydown', e => {
   if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); return menu.open ? menu.close() : openMenu(); }
   if (menu.open) return;
   if (e.key === 'Escape') {
+    if (e.repeat) return;         // held down it does one thing, and does not go on to the next
     if (popupBtn) { const b = popupBtn; closePopup(); b.focus(); }
     else if (S.busy) stop();
     else if (document.body.classList.contains('full')) setFull(false);

@@ -5,7 +5,7 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped
+  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit
   ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
 """
@@ -253,8 +253,13 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": []}
-        self.blocks = []
+                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False}
+        self.blocks, self.number = [], 0
+
+    def numbered(self, block):
+        """A question that can be changed. The number only grows: it is no position."""
+        self.number += 1
+        return {**block, "turn": self.number}
 
     # ---- to the page
     def push(self, msg):
@@ -310,10 +315,11 @@ class Kestrel:
         if self.job != job:
             raise InterruptedError
 
-    def begin(self, text):
+    def begin(self, text, at=None):
+        """A new question, in place of everything from block `at` on."""
         self.job += 1
-        self.set(busy=True, busy_secs=0.0)
-        self.put({"k": "user", "text": text})
+        self.set(busy=True, busy_secs=0.0, regenerate=False)
+        self.put({"k": "user", "text": text}, at=at)
         threading.Thread(target=self.guard, args=(self.job, text), daemon=True).start()
 
     def guard(self, job, text):
@@ -321,10 +327,14 @@ class Kestrel:
             self.play(job, text.lower())
         except InterruptedError:
             return
-        done = dict(turns=self.s["turns"] + 1, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
+        ended = self.blocks[-1]["k"] == "answer"
+        done = dict(regenerate=ended, turns=self.s["turns"] + ended, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
         with self.lock:
             if self.job != job:
                 return
+            if ended:                            # only now it is a turn of the chat, which can be changed
+                n = max(i for i, b in enumerate(self.blocks) if b["k"] == "user")
+                self.put(self.numbered(self.blocks[n]), *self.blocks[n + 1:], at=n)
             failed, waiting = self.blocks[-1]["k"] == "error", self.s["queued"]
             if waiting and not failed and "refuse" in waiting[0]["text"]:      # at its turn, not when it was queued
                 self.put({"k": "error", "text": "Not sent: this file may not be read."})
@@ -405,8 +415,9 @@ class Kestrel:
             self.write(job, LONG, pace=0.3 if "slow" in t else 0.05)
 
     def finished(self, prompt, md, *before, links=True):
-        self.blocks += [{"k": "user", "text": prompt}, *before, {"k": "answer", "html": md_html(md, links), "md": md}]
+        self.blocks += [self.numbered({"k": "user", "text": prompt}), *before, {"k": "answer", "html": md_html(md, links), "md": md}]
         self.s["turns"] += 1
+        self.s["regenerate"] = True
 
     def scene(self, name):
         with self.lock:
@@ -419,8 +430,13 @@ class Kestrel:
                 s.update(context={"used": 31200, "limit": 131072}, speed=98.1)
             if name in ("work", "made"):
                 s["undo"] = 1
-                self.blocks += [{"k": "user", "text": "Put the right values into filter.py"}, {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF},
-                                {"k": "answer", "html": md_html("The corner is right now: **995 Hz** instead of 1592 Hz."), "md": "The corner is right now: **995 Hz** instead of 1592 Hz."}]
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+            if name == "edit":               # a long question, a changed file, a file without a step
+                s["undo"] = 1
+                self.finished("My filter is noisy. What I measured so far:\n\n" + "\n".join(f"{i + 1}. at {(i + 1) * 100} Hz the reading jumps by {i % 5 + 2} counts, <b>not</b> more" for i in range(40)), "Use a capacitor of 100 nF at the pin.", *work)
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+                self.artifact("a5", "filter.py", "code", [PY])
+                self.finished("Is the corner right?", "Yes: `filter.py` prints 995 Hz.", *work[:4])
             if name == "made":
                 self.made()
                 self.finished("Make a clock as a web page, a drawing of the filter and a table of the sweep", "Three files are ready:\n\n- `clock.html`, a clock with a hand for the seconds\n- `low-pass.svg`, the circuit\n- `sweep.csv`, the loss from 10 Hz to 100 kHz\n\nThe core of the page:\n\n```html\n<time id=\"t\">00:00:00</time>\n<script>setInterval(tick, 1000)</script>\n```",
@@ -505,6 +521,22 @@ class Kestrel:
             if s["busy"]:
                 return 409, {"error": "Qwen is still working."}
             self.begin(o["question"] or "What is in this image?")
+        elif d in ("edit_turn", "regenerate"):
+            if s["busy"]:
+                return 409, {"error": "Qwen is still working. Stop it first, or wait."}
+            if d == "regenerate" and not s["regenerate"]:
+                return 400, {"error": "There is no answer to make again."}
+            turns = {b["turn"]: n for n, b in enumerate(self.blocks) if "turn" in b}
+            n = turns.get(o["index"] if d == "edit_turn" else max(turns))
+            if n is None:
+                return 404, {"error": "This question is no longer in the chat."}
+            text = o["text"].strip() if d == "edit_turn" else self.blocks[n]["text"]
+            if text == "fail":
+                return 400, {"error": "This was refused on purpose."}
+            if text == "disk full":
+                return 500, {"error": "The saved chat could not be cut: no space left on the device. Nothing was changed."}
+            self.set(turns=sum(at < n for at in turns.values()))
+            self.begin(text, at=n)
         elif d == "stop":
             self.job += 1
             self.set(confirm=None, queued=[])
@@ -579,7 +611,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, turns=0, undo=0, busy=False, queued=[], context=None, speed=None)
+        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, speed=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
