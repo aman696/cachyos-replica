@@ -112,7 +112,8 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Opt
     // -ngl 0 alone still lets the engine reserve memory on a GPU that it can see
     cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES="]);
     match icd {
-        None => cmd.arg("GGML_VK_VISIBLE_DEVICES="),
+        // without a driver file the Vulkan loader starts every driver, NVIDIA's too, even if no device is wanted
+        None => cmd.args(["GGML_VK_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/nonexistent", "VK_ICD_FILENAMES=/nonexistent"]),
         Some((file, _)) => {
             for k in ["VK_DRIVER_FILES=", "VK_ICD_FILENAMES="] {
                 // the second is the name in older loaders
@@ -209,7 +210,7 @@ mod tests {
             if service {
                 assert!(o.out.contains("\nlo\nNoNewPrivs:\t1\n67108864\n0\n"), "{}", o.out);
             }
-            assert!(["HIP_VISIBLE_DEVICES=\n", "GGML_VK_VISIBLE_DEVICES=\n"].iter().all(|v| o.out.contains(v)), "{}", o.out);
+            assert!(["HIP_VISIBLE_DEVICES=\n", "GGML_VK_VISIBLE_DEVICES=\n", "VK_DRIVER_FILES=/nonexistent\n", "VK_ICD_FILENAMES=/nonexistent\n"].iter().all(|v| o.out.contains(v)), "{}", o.out);
         }
     }
 

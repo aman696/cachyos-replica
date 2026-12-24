@@ -159,7 +159,8 @@ impl Tools {
             None => "-ngl 0 --device none --no-mmproj-offload".to_string(),
             Some(v) => format!("-ngl 99 --device {}", v.device),
         };
-        let more = format!("--no-escape {} --no-warmup --temp 0 -c {} -n {}", device, ctx, max.1);
+        // --jinja: without it the program does not know the template of PaddleOCR-VL and crashes
+        let more = format!("--no-escape --jinja {} --no-warmup --temp 0 -c {} -n {}", device, ctx, max.1);
         args.extend(more.split(' ').map(OsString::from));
         if let Some(n) = max.0 {
             args.extend(["--image-max-tokens".into(), n.to_string().into()]);
@@ -396,7 +397,7 @@ mod tests {
         for res in [t.describe(&img, "q", &GO), t.ask(&t.ocr, &img, "OCR:", (None, 4096), Duration::from_secs(20), &GO)] {
             assert_eq!(res.unwrap(), "x");
             let args = f.read("args").replace('\n', " ");
-            assert!(args.contains("--no-escape -ngl 99 --device Vulkan0 --no-warmup --temp 0 -c ") && !args.contains("--no-mmproj-offload"), "{}", args);
+            assert!(args.contains("--no-escape --jinja -ngl 99 --device Vulkan0 --no-warmup --temp 0 -c ") && !args.contains("--no-mmproj-offload"), "{}", args);
             assert!(f.read("env").contains(&format!("VK_DRIVER_FILES={}\n", icd.display())) && f.read("env").contains("CUDA_VISIBLE_DEVICES=\n"));
         }
         // it takes more RAM

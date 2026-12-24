@@ -215,9 +215,9 @@ install it. `--low-ram` with the abliterated model is not measured.
 **Optional, heavy, ask first:** Strata `--slots 2` benchmark (not for kestrel); a live non-English search run;
 MiroThinker in `script` or `hybrid` mode.
 
-**Image models on the Radeon 780M** (`KESTREL_VISION_DEVICE=vulkan`): built, never run with a real model. The helper service
-sees only the 780M then (checked 2026-12-24: one Vulkan device, no NVIDIA file open). To measure it: a `llama-mtmd-cli` with
-Vulkan (the installed one has CUDA only) and PaddleOCR-VL, both downloads.
+**Image models on the Radeon 780M** (`KESTREL_VISION_DEVICE=vulkan`), measured 2026-12-24 with llama.cpp b13526, one run each:
+PaddleOCR-VL on a scanned page 8.6 s, on the CPU 18.2 s, same text; Qwen3-VL on a small circuit 5.1 s and 6.9 s. The RTX
+4060 stayed at 3 MiB. Open: only one page and one drawing were tried, no handwriting and no photo.
 
 **Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
 is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.

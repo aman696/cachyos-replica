@@ -47,7 +47,7 @@ Inside kestrel:
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
 | `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |
-| `/see` | Shows Qwen the image on the clipboard: `/see QUESTION`, or `/see FILE QUESTION`. A small vision model describes it on the CPU (minutes, no VRAM) or on an AMD graphics chip (`KESTREL_VISION_DEVICE`); needs `llama-mtmd-cli` and a model, see `KESTREL_VISION_MODEL` below. Also `/paste-img` (L) |
+| `/see` | Shows Qwen the image on the clipboard: `/see QUESTION`, or `/see FILE QUESTION`. A small vision model describes it on the CPU (no VRAM) or on an AMD graphics chip (`KESTREL_VISION_DEVICE`); needs `llama-mtmd-cli` and a model, see `KESTREL_VISION_MODEL` below. Also `/paste-img` (L) |
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
 | `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
