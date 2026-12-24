@@ -52,7 +52,7 @@ pub fn tool_defs() -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"remember","description":"Save one lasting fact, preference or decision of the user or their projects for later sessions. 'name' is a short title; an existing name is replaced. If the fact makes a note with another name out of date, give that name in 'replaces'. Never passwords or keys.","parameters":{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"},"replaces":{"type":"string"}},"required":["name","text"]}}},
- {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words, best with rare ones: names, parts, files, error texts. Returns the best matches with dates; without words the newest chats. It finds words and their forms, not meanings: if nothing fits, try once more with 2 or 3 synonyms or other terms before you say that you do not know.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"recall","description":"Search saved notes and all earlier chats by words, best with rare ones: names, parts, files, error texts. Returns the best matches with dates; without words the newest chats. If nothing fits, try once more with 2 or 3 synonyms or other terms before you say that you do not know.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
  {"type":"function","function":{"name":"forget","description":"Delete one saved note by its name.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
 ]"#,
     )

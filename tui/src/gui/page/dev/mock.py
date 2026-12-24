@@ -460,7 +460,7 @@ class Kestrel:
         """No turn: the page shows it, and the chat does not get it."""
         try:
             if not arg.startswith(("list", "show")):
-                if not self.ask(job, f"Search the public web for this person?\n\n  {arg}\n\nThese words go to search engines, and the pages found are opened.\n\nIs this you, or an adult who agreed, or your own child?\nYes starts. No ends, and nothing is sent."):
+                if not self.ask(job, f"Search the public web for this person?\n\n  {arg}\n\nThese words go to search engines, and the pages found are opened.\n\nIs this you, or an adult who agreed, or your own child?\nWithout your OK nothing is sent."):
                     self.put({"k": "note", "text": "Not searched. Nothing was sent."})
                     return self.set(busy=False, busy_secs=0.0)
                 self.put({"k": "stage", "label": "Reading pages (3 of at most 17)", "state": "running"})

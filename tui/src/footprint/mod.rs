@@ -59,7 +59,7 @@ pub fn above(what: &str) -> String {
 fn question(q: &Query) -> String {
     let dark = if q.dark { format!("\nThe dark web: these also go to onion search engines, each alone and never with the name: {}\n", q.tokens().join(", ")) } else { String::new() };
     format!(
-        "Search the public web for this person?\n\n  {}\n\nThese words go to search engines, and the pages found are opened.{}\nThe result is saved only in kestrel's own folder on this laptop.\n\nIs this you, or an adult who agreed, or your own child?\nYes starts. No ends, and nothing is sent.",
+        "Search the public web for this person?\n\n  {}\n\nThese words go to search engines, and the pages found are opened.{}\nThe result is saved only in kestrel's own folder on this laptop.\n\nIs this you, or an adult who agreed, or your own child?\nWithout your OK nothing is sent.",
         q.who(),
         dark
     )
