@@ -143,7 +143,8 @@ host (Linux)                                         guest (KVM, direct kernel b
   security and visual design; high only for proofs and hard maths. Never off with links, sums, file paths, deep research, or
   the abliterated model in laptop mode.
 - **Computer use (`mcp/`, `turn/plan.rs`):** on by default (`--no-computer-use`), laptop mode only, also for the servers in
-  `mcp.toml`. Once web text is in the chat, Qwen needs one yes for its plan; risky buttons and terminals ask by themselves.
+  `mcp.toml`. Once web text is in the chat, Qwen needs one yes: `steps` shows the user its exact steps and asks by itself (`plan` is only for
+  several apps); risky buttons and terminals ask by themselves. kestrel reads the window that the question names before the first request (`turn/first_look.rs`).
   A browser, mail or chat window counts as web text when it is read or used, not when it is only open. Several actions on one window in one
   message run as a row that ends at the first error (`turn/chat.rs`). A window that is read again gives only the news (`desktop/delta.rs`; the lists are
   forgotten with each turn and after compacting, because Qwen's copy is gone then). Pictures of windows (`desktop/eyes.rs`, `ocr.rs`): what an action
