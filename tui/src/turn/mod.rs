@@ -5,6 +5,7 @@ mod chat;
 mod consent;
 mod context;
 mod edits;
+mod first_look;
 mod gate;
 mod goal;
 mod gui;

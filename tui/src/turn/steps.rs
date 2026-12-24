@@ -102,9 +102,9 @@ mod tests {
         // the rest of the list is not done after an error
         let (_, reqs, n) = desktop_turn(&d, vec![steps(7, &["Go", "Nope", "Go"])], false);
         assert!(n == 4 && reqs.contains("3. Error: not run"), "{} {}", n, reqs);
-        // a browser: no step without a plan
-        let (asked, reqs, n) = desktop_turn(&d, vec![steps(8, &["Go", "Go"])], true);
-        assert!(asked.is_empty() && n == 4 && reqs.contains("call plan"), "{:?} {} {}", asked, n, reqs);
+        // a browser: the user sees the steps first, and a no stops all of them
+        let (asked, reqs, n) = desktop_turn(&d, vec![steps(8, &["Go", "Go"]), steps(8, &["Go"])], false);
+        assert!(asked.len() == 1 && asked[0].contains("1. Click Go (2 times)") && n == 4 && reqs.contains("declined the plan"), "{:?} {} {}", asked, n, reqs);
         // the plan's yes does not cover a risky step in the middle
         let plan = || tool("plan", r#"{"steps":["Press Go"],"apps":["zen"]}"#, 0);
         let (asked, reqs, n) = desktop_turn(&d, vec![plan(), steps(8, &["Go", "Delete all", "Go"])], true);
@@ -131,8 +131,8 @@ mod tests {
         let (_, reqs, _) = desktop_turn(&d, vec![steps(7, &[nope, r#"{"do":"get_app_state"}"#].join(","))], false);
         assert!(reqs.contains("label") && !reqs.contains("The window now"), "{}", reqs);
         // refused: nothing is read
-        let (asked, reqs, n) = desktop_turn(&d, vec![steps(8, go)], true);
-        assert!(asked.is_empty() && n == 1 && reqs.contains("call plan") && !reqs.contains("The window now"), "{:?} {}", asked, reqs);
+        let (asked, reqs, n) = desktop_turn(&d, vec![steps(8, go)], false);
+        assert!(asked.len() == 1 && n == 1 && reqs.contains("declined the plan") && !reqs.contains("The window now"), "{:?} {}", asked, reqs);
         crate::turn::stop_mcp();
     }
 }

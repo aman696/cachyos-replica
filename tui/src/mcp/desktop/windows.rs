@@ -95,6 +95,11 @@ impl Windows {
 }
 
 impl Mcp {
+    /// Id, program and title of all open windows.
+    pub fn windows(&self) -> Vec<(u64, &str, &str)> {
+        self.desk.windows.open.iter().map(|(id, w)| (*id, w.app.as_str(), w.title.as_str())).collect()
+    }
+
     /// Program and title of the window a call is about, if known.
     pub fn window_of(&self, args: &str) -> Option<String> {
         self.desk.windows.name(id_in(args)?)

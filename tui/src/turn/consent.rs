@@ -216,7 +216,7 @@ pub(super) fn has_link(s: &str) -> bool {
 
 /// One line in which nothing is hidden: characters that are not seen, or that change how the rest looks, become codes.
 /// (Removing them, as `sanitize` does, would hide from the user what is really typed.)
-fn visible(s: &str) -> String {
+pub(super) fn visible(s: &str) -> String {
     let odd = |c: char| {
         c.is_control() || matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xe0000..=0xe0fff)
     };

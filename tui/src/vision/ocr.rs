@@ -339,6 +339,8 @@ pub struct ScreenOcr {
     /// Can it read text, and describe a picture? Looked up once: the tools that Qwen is offered must stay the same.
     pub reads: bool,
     pub sees: bool,
+    /// Can programs move the mouse here? On Hyprland only through this device.
+    pub mouse: bool,
 }
 
 /// What a picture of a window says.
@@ -360,6 +362,11 @@ impl ScreenRead {
     }
 }
 
+/// Its helper has the device for it.
+fn ydotool_runs() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::os::unix::net::UnixStream::connect(PathBuf::from(d).join(".ydotool_socket")).is_ok())
+}
+
 impl ScreenOcr {
     /// None unless this is Hyprland and its programs are there.
     pub fn find() -> Option<ScreenOcr> {
@@ -372,7 +379,8 @@ impl ScreenOcr {
 
     fn with(tools: Tools, grim: PathBuf, hyprctl: PathBuf) -> ScreenOcr {
         let (reads, sees) = (tools.can(Reader::Text).is_ok(), tools.ready(&tools.vision).is_ok());
-        ScreenOcr { tools, grim, hyprctl, reads, sees }
+        let mouse = cfg!(test) || std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok() || ydotool_runs();
+        ScreenOcr { tools, grim, hyprctl, reads, sees, mouse }
     }
 
     /// Does its reader tell where the text is?

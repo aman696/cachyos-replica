@@ -17,6 +17,8 @@ pub(super) const LATE: Duration = Duration::from_millis(180);
 pub(super) const FRESH: Duration = Duration::from_secs(8);
 /// Most readings until a window has come to rest after several actions.
 const REST_MAX: usize = 5;
+pub(super) const NOTHING: &str = "Nothing visible changed in the window.";
+pub(super) const NO_TEXT: &str = "This window shows no text to programs.";
 const WAIT_STEP: Duration = Duration::from_millis(300);
 const WAIT_LINES: usize = 20;
 /// Elements of a window that are read; web pages have thousands.
@@ -188,8 +190,8 @@ impl Mcp {
                 // the effect may be a window of its own, for example a dialog
                 let opened = self.opened(server, id, matches!(changed, Some(None)), cancel);
                 let seen = match changed {
-                    _ if blind => format!("This window shows no text to programs.{}", if self.desk.reads_screen() { super::ocr::HINT } else { "" }),
-                    Some(c) => c.unwrap_or_else(|| "Nothing visible changed in the window.".into()),
+                    _ if blind => format!("{}{}", NO_TEXT, if self.desk.reads_screen() { super::ocr::HINT } else { "" }),
+                    Some(c) => c.unwrap_or_else(|| NOTHING.into()),
                     None => "Read the window with get_app_state to see the effect.".into(),
                 };
                 match opened {

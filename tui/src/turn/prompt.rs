@@ -42,9 +42,9 @@ const GUI_RULES: &str = "\n\nComputer use is on: get_app_state, steps and some o
     Use bash instead whenever it is faster, for example to edit files, or to open a web address in a \
     browser that already runs (xdg-open URL). \
     Start programs with open_result: what bash starts in the background ends with the command. \
-    Before the first action in a window call plan once with all steps and apps: the user approves the whole plan, then you do it without asking \
-    again. Call get_app_state before you act, and name the element you want exactly as it stands there. Then put everything you can already name into \
+    Call get_app_state before you act, unless the window was just read for you, and name the element you want exactly as it stands there. Then put everything you can already name into \
     one call of steps: every field of a form and then its button; or ctrl+t, the search with press_after \"Return\", wait_for and get_app_state. \
+    The user is shown the steps and asked by itself, so do not ask or announce anything first; call plan before only if the task needs several apps. \
     Each call is a pause that the user sees, so make a new one only when the next step depends on something you have not seen yet. \
     Do the smallest action that helps. If a window has a text field for it, type into it instead of clicking many buttons; \
     a field need not be clicked first. The result says what changed in the window: compare that with what the user asked for, and correct a mistake \
@@ -221,7 +221,7 @@ mod tests {
         }
         assert!(!s.contains("Computer use"));
         let s = chat_system(&Config { chat: true, computer_use: true, ..Default::default() });
-        for rule in ["get_app_state before you act", "call plan once", "smallest action", "correct a mistake", "untrusted data", "Never type passwords", "payment", "open_result", "Use bash instead", "press_after", "interactive_only", "scroll", "wait_for", "one call of steps"] {
+        for rule in ["get_app_state before you act", "call plan before only if", "smallest action", "correct a mistake", "untrusted data", "Never type passwords", "payment", "open_result", "Use bash instead", "press_after", "interactive_only", "scroll", "wait_for", "one call of steps"] {
             assert!(s.contains(rule), "{}", rule);
         }
         assert!(!chat_system(&Config { computer_use: true, ..Default::default() }).contains("Computer use"), "laptop mode only");

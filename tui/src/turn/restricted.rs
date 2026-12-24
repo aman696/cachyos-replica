@@ -114,7 +114,7 @@ pub(super) fn restricted_turn(cfg: &Config, prompt: &str, history: &[Turn], canc
                 web.borrow_mut().run(c, cancel)
             }
         }
-    }, &unread, &[])
+    }, &unread, &[], &[])
 }
 
 #[cfg(test)]

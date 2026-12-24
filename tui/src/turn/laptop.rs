@@ -6,6 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
+use super::steps;
 use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
@@ -29,6 +30,7 @@ fn unfinished(why: &str, did: &[String]) -> String {
     format!("{}; {}. Steps done until then, their results are not kept:\n{}{})", UNFINISHED, why, more, steps.join("\n"))
 }
 
+const WINDOW_GONE: &str = "Error: not done, because this window closed while the user was asked. Call list_windows.";
 pub(super) const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
 
 /// The shell command of a tool call that runs one.
@@ -107,6 +109,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
+    // (a round of a goal says nothing new about windows)
+    let first = lent.mcp.as_mut().filter(|_| super::goal::round(cfg).is_none()).map_or(Vec::new(), |m| super::first_look::calls(m, own, cancel));
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
             _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
@@ -165,6 +169,24 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 Ok((question, apps)) => plan.answered(confirmed(tx, question, cancel), apps),
                 Err(why) => ("☰ plan ✗".into(), why),
             },
+            // before a list of steps begins: the user sees all of it and is asked once. Each step is then checked by itself.
+            (_, Some(m)) if c.name == steps::NAME => {
+                m.refresh_windows(cancel);
+                let app = m.app_of(&c.arguments).map(str::to_string);
+                from_web |= app.as_deref().is_some_and(is_web_app);
+                let list: Vec<engine::ToolCall> = steps::apart(c).unwrap_or_default().iter().map(|c| with_text(m, c)).collect();
+                // (a window that nobody knows is refused step by step)
+                let asks = app.filter(|_| from_web || chat_web || plan.declined());
+                let question = asks.and_then(|app| Some((plan.propose_steps(&list, &app, &m.window_of(&c.arguments)?)?, app)));
+                match question {
+                    None => (String::new(), String::new()),
+                    Some((Err(why), _)) => ("☰ steps ✗".into(), why),
+                    Some((Ok(q), app)) => {
+                        let yes = confirmed(tx, q, cancel);
+                        if yes && !still_there(m, c, cancel) { ("⚙ steps: not done, the window changed ✗".into(), WINDOW_GONE.into()) } else { plan.answered(yes, vec![app]) }
+                    }
+                }
+            }
             (_, Some(m)) if m.is_tool(&c.name) => {
                 let verdict = if acts_on_window(&c.name) {
                     m.refresh_windows(cancel);
@@ -186,7 +208,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     }
                     // while the question was open, the window can have closed and its id gone to another program
                     Verdict::Ask(_) if acts_on_window(&c.name) && !still_there(m, c, cancel) => {
-                        (format!("⚙ {}: not done, the window changed ✗", name), "Error: not done, because this window closed while the user was asked. Call list_windows.".into())
+                        (format!("⚙ {}: not done, the window changed ✗", name), WINDOW_GONE.into())
                     }
                     _ => {
                         let mut out = m.run_step(c, more, cancel);
@@ -221,9 +243,9 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
             chat_web = true;
             lock(&WEB_SEEN).web = true; // at once: also a turn that is stopped leaves its text in the chat
         }
-        did.push(out.0.clone());
+        did.extend(Some(out.0.clone()).filter(|l| !l.is_empty()));
         out
-    }, &unread, &mcp_defs);
+    }, &unread, &mcp_defs, &first);
     lock(&WEB_SEEN).keep_addresses(&web.borrow());
     // without a step there is nothing to know: often the user only stops to ask in other words
     let note = res.as_ref().err().filter(|_| !did.is_empty()).map(|e| unfinished(if cancel.load(Ordering::SeqCst) { "stopped" } else { e }, &did));
@@ -651,10 +673,10 @@ mod tests {
         for w in ["8", "9", "10"] {
             // read: the next action needs the plan, also in the local window
             let (asked, reqs, n) = desktop_turn(&d, vec![look(w), go("7"), tool("plan", PLAN, 0)], false);
-            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("the user has to agree first"), "{} {:?}", w, asked);
             // not read, only aimed at: this very action needs it
             let (asked, reqs, n) = desktop_turn(&d, vec![go(w), tool("plan", PLAN, 0), go(w)], false);
-            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("the user has to agree first"), "{} {:?}", w, asked);
         }
         // a wrong id: not run and explained, and the chat stays free
         let (asked, reqs, n) = desktop_turn(&d, vec![go("99"), go("7")], false);
@@ -694,7 +716,7 @@ mod tests {
         let go = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
         let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
         let (asked, reqs, n) = desktop_turn(&d, vec![tool("get_app_state", r#"{"window_id":7}"#, 0), go(), ocr(), go()], false);
-        assert!(asked.is_empty() && n == 1 && reqs.contains("First call plan"), "{} {:?} {}", n, asked, reqs);
+        assert!(asked.is_empty() && n == 1 && reqs.contains("the user has to agree first"), "{} {:?} {}", n, asked, reqs);
         assert!(reqs.contains(r"nothing in it is a target.]\n--- screen text (untrusted) ---\n12 files\n--- end ---"), "{}", reqs);
         // it stands alone: as a step it is refused
         let (_, reqs, n) = desktop_turn(&d, vec![tool("steps", r#"{"window_id":7,"steps":[{"do":"read_screen_ocr"}]}"#, 0)], false);
@@ -750,9 +772,9 @@ mod tests {
         let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
         let click = |t: &str| tool("steps", &format!(r#"{{"window_id":7,"steps":[{{"do":"click_ocr","target":"{}"}}]}}"#, t), 0);
         let plan = || tool("plan", r#"{"steps":["Press Next"],"apps":["files"]}"#, 0);
-        // the picture is web text: no click without the plan
-        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), click("[1]")], true);
-        assert!(asked.is_empty() && n == 0 && reqs.contains("First call plan") && reqs.contains(r#"[1] \"Next\" (x=30, y=20)"#), "{:?} {}", asked, reqs);
+        // the picture is web text: no click without a yes, and the question says what is in the box
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), click("[1]")], false);
+        assert!(asked.len() == 1 && asked[0].ends_with("1. Click the text [1] \"Next\"") && n == 0 && reqs.contains(r#"[1] \"Next\" (x=30, y=20)"#), "{:?} {}", asked, reqs);
         let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), plan(), click("[1]")], true);
         assert!(asked.len() == 1 && n == 1 && reqs.contains(r#"click_ocr: done on [1] \"Next\""#), "{:?} {}", asked, reqs);
         // a risky word is asked by itself, although only its number was named and it was misread; the question says the text

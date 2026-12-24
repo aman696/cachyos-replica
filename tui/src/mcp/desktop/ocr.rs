@@ -521,12 +521,24 @@ mod tests {
         let (f, mut m) = painted("visual", "");
         call(&mut m, "list_windows", "{}");
         let click = |m: &mut Mcp, more: bool| crate::mcp::fake_server::step(m, "click", r#"{"window_id":7,"target":"1"}"#, more);
-        assert!(click(&mut m, false).starts_with("click: done on button \"1\". [visual: no change detected]\nNew or changed in the window:"));
+        // the text tells what changed: no picture is compared
+        let out = click(&mut m, false);
+        assert!(out.starts_with("click: done on button \"1\".\nNew or changed in the window:"), "{}", out);
+        assert_eq!(click(&mut m, true), "click: done on button \"1\".", "nor in the middle of a row");
+        // it says nothing: a picture can
+        set(&mut m, r#"{"inert":1}"#);
+        call(&mut m, "get_app_state", r#"{"window_id":7}"#);
+        assert!(click(&mut m, false).starts_with("click: done on button \"1\". [visual: no change detected]\nNothing visible changed"));
         paint(&f, &mut m, &[SAME, [700, 200, 200, 200]], 0.0);
         assert!(click(&mut m, false).starts_with("click: done on button \"1\". [visual: changed 7% (center-right)]\n"));
-        // in a row, with an effect that comes a little later
+        // a window without text: also in a row, with an effect that comes a little later
+        set(&mut m, r#"{"blind":"empty"}"#);
+        call(&mut m, "get_app_state", r#"{"window_id":7}"#);
         paint(&f, &mut m, &[SAME], 0.15);
-        assert_eq!(click(&mut m, true), "click: done on button \"1\". [visual: changed 7% (center-right)]");
+        let key = |m: &mut Mcp| crate::mcp::fake_server::step(m, "press_key", r#"{"window_id":7,"key":"a"}"#, true);
+        assert_eq!(key(&mut m), "press_key: done. [visual: changed 7% (center-right)]");
+        set(&mut m, r#"{"blind":""}"#);
+        call(&mut m, "get_app_state", r#"{"window_id":7}"#);
         assert!(fence("click", "click: done. [visual: no change detected]\nx").starts_with("click: done. [visual: no change detected]\n--- screen text"));
         // not visible, or locked: nothing is said, and the action works
         for (file, text) in [("clients", "[]"), ("locked", r#"{"locked": true}"#)] {
@@ -568,6 +580,9 @@ mod tests {
     fn a_question_about_a_window_goes_to_the_model_for_pictures() {
         let (f, mut m) = painted("see", "");
         let see = |m: &mut Mcp, args: &str| call(m, "see_window", &format!(r#"{{"window_id":7{}}}"#, args)).1;
+        // its text comes first
+        assert!(see(&mut m, r#","question":"x""#).contains("get_app_state first"));
+        call(&mut m, "get_app_state", r#"{"window_id":7}"#);
         let out = see(&mut m, r#","question":"Which icon saves?""#);
         assert!(out.starts_with("[A small vision model looked at a picture of this window.") && out.contains("a drawing") && out.contains("File  Edit"), "{}", out);
         assert!(f.read("prompt").contains("Which icon saves?") && m.screen_text().contains("a drawing"));
@@ -581,16 +596,16 @@ mod tests {
             let out = see(&mut m, args);
             assert!(out.starts_with("Error") && out.contains(why), "{}: {}", args, out);
         }
+        // two pictures for one answer
+        assert!(see(&mut m, r#","question":"x""#).contains("already used 2 times"));
+        m.new_turn();
+        call(&mut m, "get_app_state", r#"{"window_id":7}"#);
         // locked: neither taken nor read
         let (runs, shots) = (f.read("runs"), f.read("shots"));
         fs::write(f.0.join("locked"), r#"{"locked": true}"#).unwrap();
         assert!(see(&mut m, r#","question":"x""#).contains("the screen is locked"));
         assert!(f.read("runs") == runs && f.read("shots") == shots);
-        // two minutes for one answer
         fs::write(f.0.join("locked"), r#"{"locked": false}"#).unwrap();
-        m.desk.seen_for = Duration::from_secs(120);
-        assert!(see(&mut m, r#","question":"x""#).contains("used its 2 minutes"));
-        m.new_turn();
         assert!(!see(&mut m, r#","question":"x""#).starts_with("Error"));
     }
 
