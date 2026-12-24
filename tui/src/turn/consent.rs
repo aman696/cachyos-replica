@@ -64,7 +64,9 @@ impl WebSeen {
             *self = WebSeen::new();
         } else {
             let known = |h: &Turn| h.user == compact::MARK || self.prompts.contains(&hash(&h.user));
-            let unknown = self.prompts.is_empty() || !history.iter().all(known) || (history.is_empty() && past == Past::Resumed);
+            // (a resumed chat can have the same questions as one that ran here, or none that are left)
+            let resumed = past == Past::Resumed && !(self.web && self.local);
+            let unknown = self.prompts.is_empty() || !history.iter().all(known) || resumed;
             self.web |= unknown;
             self.local |= unknown;
             if unknown {
@@ -394,6 +396,15 @@ mod tests {
         for mut w in [w, WebSeen::new()] {
             assert!(w.start_turn(Past::Resumed, "go on", &[]) && w.may_leak());
         }
+    }
+
+    #[test]
+    fn a_resumed_chat_is_unknown_even_if_its_questions_were_asked_here_too() {
+        let t = |u: &str| Turn { user: u.into(), assistant: "a".into() };
+        let mut w = WebSeen::new();
+        // the same words in a new chat, and then the old one is resumed
+        assert!(!w.start_turn(Past::New, "sum up that page", &[]));
+        assert!(w.start_turn(Past::Resumed, "go on", &[t("sum up that page")]) && w.may_leak());
     }
 
     #[test]
