@@ -49,7 +49,18 @@ const TIED: &str = r#"d=$1; shift; exec 3<&0; "$@" </dev/null 3<&- & p=$!; { cat
 /// Can such a service run here? Asked once.
 fn service_works() -> bool {
     static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WORKS.get_or_init(|| quick(Command::new("systemd-run").args(SERVICE).args(["--", "true"])))
+    *WORKS.get_or_init(|| gives(&[]))
+}
+
+/// The same for a helper that stays: some systems give a service without network, but none without device files.
+fn staying_works() -> bool {
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WORKS.get_or_init(|| service_works() && gives(&STAYS))
+}
+
+/// Does systemd give a service with these options too?
+fn gives(more: &[&str]) -> bool {
+    quick(Command::new("systemd-run").args(SERVICE).args(more).args(["--", "true"]))
 }
 
 /// Did a short command end well within 2 s?
@@ -128,8 +139,8 @@ impl Stays {
 /// Start a helper that makes a socket in the private folder `dir`. It runs on the CPU, and only as a service: it gets the
 /// user's own texts, so without a way to take the network from it there is none. (`service` is false in tests only.)
 pub(crate) fn stay(job: &Job, dir: &Path, service: bool) -> Result<Stays, String> {
-    if service && !service_works() {
-        return Err("systemd gives no service without network here".into());
+    if service && !staying_works() {
+        return Err("systemd gives no service without network and devices here".into());
     }
     let unit = service.then(unit_name);
     let mut cmd = command(unit.as_deref(), job.mem, job.limit, &STAYS, None);
@@ -250,7 +261,16 @@ mod tests {
     }
 
     fn ways() -> Vec<bool> {
-        if service_works() { vec![false, true] } else { vec![false] } // CI has no user manager
+        if service_works() { vec![false, true] } else { vec![false] } // some CI machines have no user manager
+    }
+
+    fn ways_to_stay() -> Vec<bool> {
+        if staying_works() { vec![false, true] } else { vec![false] }
+    }
+
+    #[test]
+    fn a_service_that_cannot_be_is_noticed() {
+        assert!(!gives(&["-p", "RootDirectory=/nonexistent"]));
     }
 
     #[test]
@@ -329,13 +349,13 @@ mod tests {
 
     #[test]
     fn a_helper_that_stays_gets_no_network_and_no_graphics_card() {
-        for service in ways() {
+        for service in ways_to_stay() {
             let f = Fakes::new(&format!("stay-env-{}", service))
                 .add("helper", "{ printf '%s|' \"$@\"; env | sort; ls /sys/class/net; ls -d /dev/nvidia* /dev/dri; grep NoNewPrivs /proc/self/status; cd /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat memory.max memory.swap.max; } > $D/seen 2>/dev/null; echo $$ > $D/pid; sleep 60");
             let (s, _) = stays(&f, service);
             let seen = f.read("seen");
             for line in ["CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "GGML_VK_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/nonexistent", "VK_ICD_FILENAMES=/nonexistent"] {
-                assert!(seen.lines().any(|l| l.ends_with(line)), "{} in {}", line, seen);
+                assert!(seen.lines().any(|l| l.ends_with(line)), "{} in {}, service {}", line, seen, service);
             }
             assert!(seen.starts_with("a b|$HOME|") && !seen.contains("XDG_RUNTIME_DIR"), "{}", seen);
             if service {
@@ -349,10 +369,10 @@ mod tests {
 
     #[test]
     fn a_helper_that_stays_ends_with_kestrel() {
-        for service in ways() {
+        for service in ways_to_stay() {
             let f = Fakes::new(&format!("stay-end-{}", service)).add("helper", "echo $$ > $D/pid; exec sleep 60");
             let (mut s, dir) = stays(&f, service);
-            assert!(!s.ended());
+            assert!(!s.ended(), "{}", service);
             // all that is left of a kestrel that was killed: its end of the pipe is closed
             s._input = None;
             assert!(dead(&f) && !dir.exists(), "{}", service);
