@@ -1,7 +1,7 @@
 // The screen of the Tor VM on a canvas. kestrel sends ready rectangles (GET /api/tor), pointer and keys go back in small
 // batches. What comes from the VM is only ever drawn as pixels. The clipboard is never used.
 //
-//   const end = startScreen(canvas, key, onState);   // what the page uses; end() stops it, the VM stays
+//   const end = startScreen(canvas, key, onState);   // what the page uses; end() stops it, the VM stays; end.connect() after 'off'
 //   const s = new TorScreen(canvas, { key, onState }); s.start(); s.pause(); s.resume(); s.stop();
 //   onState({ screen: 'connecting' | 'on' | 'off', why: 'closed' | 'key' | 'lost' | 'elsewhere' })
 //   onState({ focus: true | false, keys: true if Escape twice ended it }), onState({ size: [w, h] })
@@ -202,6 +202,7 @@
       this.run = null;         // AbortController of the present connection
       this.held = new Map();   // code of the key -> keysyms that are down
       this.buttons = 0;
+      this.pressing = false;   // the press began on the screen, not beside it
       this.told = 0;           // the buttons of the last event in the queue
       this.moves = new WeakSet();
       this.at = [0, 0];
@@ -273,8 +274,8 @@
 
     async keep(run) {
       let failed = 0;
+      this.tell({ screen: 'connecting' });
       while (this.run === run) {
-        this.tell({ screen: 'connecting' });
         const began = Date.now();
         const status = await this.read(run);
         if (this.run !== run) return;
@@ -288,6 +289,7 @@
           this.off('lost');
           return;
         }
+        this.tell({ screen: 'connecting' }); // now, not only after the wait
         await new Promise((r) => setTimeout(r, Math.min(4000, 250 * 2 ** failed)));
       }
     }
@@ -373,6 +375,12 @@
       hear(c, 'contextmenu', (e) => e.preventDefault());
       hear(c, 'focus', () => this.focus(true));
       hear(c, 'blur', () => this.leave());
+      // not every click beside the screen moves the focus, for example one on a button that is off
+      hear(document, 'pointerdown', (e) => {
+        if (e.target === c || !this.focused) return;
+        c.blur();
+        this.leave(); // also when the browser tells of no blur
+      }, true);
       hear(window, 'blur', () => this.leave());
       hear(window, 'focus', () => { if (document.activeElement === c) this.focus(true); });
       hear(window, 'pagehide', () => this.leave());
@@ -411,6 +419,7 @@
       for (const syms of this.held.values()) for (const k of syms) this.put(['k', k, false]);
       this.held.clear();
       this.touch = null;
+      this.pressing = false;
       if (this.buttons) {
         this.buttons = 0;
         this.put(['m', ...this.at, 0]);
@@ -434,7 +443,8 @@
     }
 
     keyDown(e) {
-      if (e.isComposing) return;
+      if (e.isComposing || !this.run) return; // without a stream the keys belong to the page: Tab goes on
+      this.focus(true); // it still has the keyboard when a lost screen is back
       this.modifiers(e);
       if (forBrowser(e)) return;
       e.preventDefault();
@@ -485,10 +495,14 @@
       e.preventDefault();
       if (e.type === 'pointerdown') {
         this.canvas.focus({ preventScroll: true });
+        this.focus(true);
         this.canvas.setPointerCapture(e.pointerId);
+        this.pressing = true;
       }
+      // A button that went down beside the screen also goes up there, unseen: it would stay pressed in the VM.
+      if (e.type === 'pointercancel' || !e.buttons) this.pressing = false;
       // the browser counts left, right, middle; X left, middle, right
-      const b = e.type === 'pointercancel' ? 0 : e.buttons;
+      const b = this.pressing ? e.buttons : 0;
       this.place(e);
       this.buttons = (b & 1) | (b & 4) >> 1 | (b & 2) << 1;
       this.put(['m', ...this.at, this.buttons]);
@@ -501,6 +515,7 @@
       if (e.type === 'pointerdown') {
         if (t) return;
         this.canvas.focus({ preventScroll: true });
+        this.focus(true);
         this.canvas.setPointerCapture(e.pointerId);
         this.place(e);
         this.touch = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
@@ -584,6 +599,6 @@
   window.startScreen = (canvas, key, onState) => {
     const screen = new TorScreen(canvas, { key, onState });
     screen.start();
-    return () => screen.stop();
+    return Object.assign(() => screen.stop(), { connect: () => screen.connect() });
   };
 })();

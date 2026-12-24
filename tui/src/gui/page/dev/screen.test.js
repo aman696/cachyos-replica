@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { getEventListeners } = require('node:events');
 const source = fs.readFileSync(path.join(__dirname, '../screen.js'), 'utf8');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -18,7 +19,7 @@ async function until(what, ok) {
 
 // A page with one canvas of 200x100 at (10, 20) in a panel, and a kestrel that notes what it gets.
 function page({ streams = [], width = 200, height = 100, dpr = 1 } = {}) {
-  const p = { states: [], events: [], batches: [], opened: 0, puts: [], open: 0, mostOpen: 0, onInput: null, channels: [] };
+  const p = { states: [], events: [], batches: [], opened: 0, puts: [], open: 0, mostOpen: 0, onInput: null, channels: [], signals: [] };
   const target = () => {
     const t = new EventTarget();
     t.fire = (type, o = {}) => {
@@ -33,7 +34,7 @@ function page({ streams = [], width = 200, height = 100, dpr = 1 } = {}) {
     width: 300, height: 150, style: {}, tabIndex: -1, parentElement: { clientWidth: width + 16, clientHeight: height + 16 },
     getContext: () => ({ putImageData: (img, a, b, x, y, w, h) => p.puts.push([x, y, w, h]) }),
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 200, height: 100 }),
-    setPointerCapture() {}, focus() { canvas.fire('focus'); }, blur() { canvas.fire('blur'); },
+    setPointerCapture() {}, focus() { p.document.activeElement = canvas; canvas.fire('focus'); }, blur() { p.document.activeElement = null; canvas.fire('blur'); },
   });
   p.window = Object.assign(target(), { devicePixelRatio: dpr });
   p.document = Object.assign(target(), { hidden: false, activeElement: null });
@@ -43,8 +44,11 @@ function page({ streams = [], width = 200, height = 100, dpr = 1 } = {}) {
     close() {}
   }
   p.window.BroadcastChannel = Channel;
+  class Controller extends AbortController {
+    constructor() { super(); p.signals.push(this.signal); }
+  }
   const context = {
-    window: p.window, document: p.document, setTimeout, clearTimeout, AbortController, performance, BroadcastChannel: Channel,
+    window: p.window, document: p.document, setTimeout, clearTimeout, AbortController: Controller, performance, BroadcastChannel: Channel,
     getComputedStyle: () => ({ paddingLeft: '8px', paddingRight: '8px', paddingTop: '8px', paddingBottom: '8px' }),
     requestAnimationFrame: (f) => setTimeout(f, 5), cancelAnimationFrame: clearTimeout,
     ImageData: class { constructor(w, h) { this.data = new Uint8ClampedArray(w * h * 4); } },
@@ -183,12 +187,48 @@ test('pause, resume, hidden tab and stop', async () => {
   assert.deepEqual([p.opened, p.events.length], [3, 0], 'nothing after stop');
 });
 
-test('startScreen gives back what ends it', async () => {
+test('startScreen gives back what ends it, and what connects again', async () => {
   const p = page({ streams: [small] });
   const end = p.window.startScreen(p.canvas, 'KEY');
   await until('the stream', () => p.opened === 1);
+  end.connect();
+  assert.equal(p.opened, 1, 'one stream is enough');
+  p.channels[0].onmessage();
+  end.connect();
+  await until('the second stream', () => p.opened === 2);
   end();
-  await until('the end', () => p.aborted === 1);
+  await until('the end', () => p.aborted === 2);
+  end.connect();
+  await sleep(20);
+  assert.equal(p.opened, 2, 'nothing after the end');
+});
+
+// Counted here, because only some versions of Node warn (a signal with more than 10 listeners).
+test('few listeners on a signal, and none left after stop', async () => {
+  const p = page({ streams: [{ chunks: small.chunks, end: true }, small] });
+  const types = ['keydown', 'keyup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'contextmenu', 'focus', 'blur', 'pagehide', 'resize', 'visibilitychange'];
+  const count = () => [p.canvas, p.window, p.document].flatMap((t) => types.map((type) => getEventListeners(t, type).length)).reduce((a, b) => a + b);
+  const most = () => Math.max(...p.signals.map((s) => getEventListeners(s, 'abort').length));
+  for (const round of [1, 2]) {
+    p.screen.start();
+    await until('the stream', () => p.opened === round + 1);
+    assert.ok(most() <= 2, String(most()));
+    assert.equal(count(), 16);
+    p.screen.stop();
+    assert.equal(count(), 0);
+    await until('the end', () => p.aborted === round);
+    assert.ok(most() <= 1, String(most()));
+  }
+});
+
+test('says at once that the stream dropped, and when it is live again', async () => {
+  const p = page({ streams: [{ chunks: small.chunks, end: true }, small] });
+  p.screen.start();
+  await until('the end of the first', () => p.states.filter((s) => s.screen).length === 3);
+  assert.equal(p.opened, 1, 'before the next try');
+  await until('the second', () => p.opened === 2 && p.states.at(-1).screen === 'on');
+  assert.deepEqual(p.states.map((s) => s.screen).filter(Boolean), ['connecting', 'on', 'connecting', 'on']);
+  p.screen.stop();
 });
 
 test('fits into the panel with whole device pixels', async () => {
@@ -310,6 +350,36 @@ test('nothing stays pressed', async () => {
   p.lift('x', 'KeyX');
   await until('Control up', () => p.events.length >= 4);
   assert.deepEqual(p.events, [['k', 0xffe4, true], ['k', 0xffe4, false], ['k', 0x78, true], ['k', 0x78, false]]);
+  p.screen.stop();
+});
+
+test('a click beside the screen lets go of everything', async () => {
+  const p = page({ streams: [small] });
+  await p.ready();
+  p.canvas.fire('pointerdown', { clientX: 10, clientY: 20, buttons: 1, pointerId: 1 });
+  p.type('Control', 'ControlLeft', { ctrlKey: true });
+  await until('both', () => p.events.length === 2);
+  p.document.fire('pointerdown');
+  await until('the end', () => p.events.length === 4);
+  assert.deepEqual(p.events.slice(2), [['k', 0xffe3, false], ['m', 0, 0, 0]]);
+  assert.deepEqual({ ...p.states.at(-1) }, { focus: false, keys: false });
+  // the mouse button is still down when the pointer comes back over the screen
+  p.canvas.fire('pointermove', { clientX: 110, clientY: 70, buttons: 1, pointerId: 1 });
+  await until('the move', () => p.events.length === 5);
+  assert.deepEqual(p.events.at(-1), ['m', 200, 100, 0]);
+  p.screen.stop();
+});
+
+test('without a stream the keys belong to the page, and the focus comes back with it', async () => {
+  const p = page({ streams: [small] });
+  await p.ready();
+  p.canvas.focus();
+  p.channels[0].onmessage();
+  assert.equal(p.type('Tab').defaultPrevented, false);
+  assert.equal(p.states.at(-1).screen, 'off');
+  p.screen.connect();
+  assert.equal(p.type('Tab').defaultPrevented, true);
+  assert.equal(p.states.at(-1).focus, true);
   p.screen.stop();
 });
 

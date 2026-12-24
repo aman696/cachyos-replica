@@ -1605,7 +1605,7 @@ function barOf(a, version, code, files, pages, tor) {
   const name = inTor ? 'Tor window' : a ? a.name : art === 'pages' ? 'Pages read' : 'Side panel';
   const word = (text, on, set) => h('button.word', { 'aria-pressed': String(on), onclick: () => { codeView = set; renderPanel(); } }, text);
   const out = [others.length > (page ? 0 : 1) ? h('button.name', { 'aria-haspopup': 'menu', title: 'Show something else', onclick: e => openPopup(e.currentTarget, others) }, name) : h('span.name', {}, name)];
-  if (inTor) out.push(h('span.badge', {}, h('i.dot'), 'Tor VM · ephemeral'));
+  if (inTor) out.push(h('span.badge', {}, h('i.dot'), 'Tor VM · ephemeral'), torState, torAgain);
   if (page) out.push(word('Page', !code, false), word('Text', code, true));
   else if (a && !BINARY.has(a.kind) && !PLAIN.has(a.kind)) out.push(word(a.kind === 'csv' ? 'Table' : 'Preview', !code, false), word('Code', code, true));
   if (a && version < a.versions) out.push(h('span.old', {}, `Version ${version} of ${a.versions}`));
@@ -1637,13 +1637,25 @@ const SCREEN_OFF = {
   lost: 'The screen of the Tor VM is not connected. Click it to try again.',
   elsewhere: 'Another tab shows the Tor window now. Click the screen to bring it back here.',
   key: 'The key of this page is not valid any more. Open the address that kestrel printed in the terminal.',
+  closed: 'This Tor window has ended.',
 };
+// Both stay the same elements when the bar is built again, or a screen reader would not hear the change.
+const torState = h('span.link', { role: 'status', 'aria-live': 'polite' });
+const torAgain = h('button.word', { hidden: true, onclick: () => { endScreen?.connect?.(); $('tor-screen')?.focus({ preventScroll: true }); } }, 'Reconnect');
+function setTorState(screen, why) {
+  torState.dataset.is = screen || '';
+  torState.textContent = { connecting: 'Connecting…', on: 'Live', off: 'Disconnected' }[screen] || '';
+  torAgain.hidden = why !== 'lost' && why !== 'elsewhere';     // the others cannot come back this way
+}
 function onScreen(s) {
-  if (s.keys) $('art-bar').querySelector('button')?.focus();     // Esc twice
+  if (s.screen) setTorState(s.screen, s.why);
+  if ('focus' in s) document.body.classList.toggle('in-tor', s.focus);
+  // Esc twice: back to the chat, or to the bar where the panel covers the chat
+  if (s.keys) (covers() || $('page').inert ? $('art-bar').querySelector('button') : input)?.focus();
   const note = s.screen ? SCREEN_OFF[s.why] || '' : torNote;
   if (note !== torNote) { torNote = note; renderPanel(); }
 }
-function leaveScreen() { endScreen?.(); endScreen = null; }
+function leaveScreen() { endScreen?.(); endScreen = null; setTorState(); }
 function torSwitches(tor) {
   const flip = (name, k) => h('label.switch', {}, h('input', { type: 'checkbox', 'aria-label': name, checked: !!tor[k], disabled: tor.state === 'error', onchange: () => act({ do: 'tor_set', pictures: !!tor.pictures, scripts: !!tor.scripts, [k]: !tor[k] }) }), name);
   return [flip('Pictures', 'pictures'), flip('Scripts', 'scripts'), h('button.word', { onclick: () => act({ do: 'tor_close' }) }, 'Close the Tor window')];

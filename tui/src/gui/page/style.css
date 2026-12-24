@@ -92,6 +92,8 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #perch { position: relative; padding: 10px 12px; background: var(--raised); border: 1px solid var(--hair); border-radius: 14px; }
 #perch:focus-within { border-color: var(--accent); }
 .dusk #perch, .dusk #perch:focus-within { border-color: var(--amber); }
+.in-tor #perch { border-color: var(--hair); background: none; }      /* the keys go to the Tor window */
+.in-tor #input { color: var(--soft); }
 #input { display: block; width: 100%; min-height: 32px; max-height: 35vh; overflow-y: auto; padding: 4px 4px 6px; border: 0; background: none; resize: none; font: 15.5px/1.5 var(--read); outline: none; }
 #quiet { display: flex; align-items: center; gap: 2px; min-height: 32px; margin-top: 4px; font-size: 14px; color: var(--soft); }
 #quiet button { white-space: nowrap; }
@@ -345,6 +347,11 @@ button.name:hover { background: var(--tint); }
 .old { color: var(--soft); }
 #art-bar .icon { margin: 0 -8px 0 0; }
 #art-bar .icon:last-of-type { margin: 0; }
+.link { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--soft); white-space: nowrap; }
+.link:empty { display: none; }
+.link::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; }
+.link[data-is=on]::before { border-color: var(--good); background: var(--good); }
+.link[data-is=off] { color: var(--bad); }
 .where { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--code); color: var(--soft); }
 .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .switch input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
@@ -353,7 +360,8 @@ button.name:hover { background: var(--tint); }
 /* The padding is what screen.js leaves free around the picture; the frame lies in it, so the mouse stays exact. */
 #stage.tor { padding: 8px; }
 #stage.tor:has(canvas) { display: flex; }
-#stage canvas { display: block; margin: auto; flex: none; max-width: 100%; box-shadow: 0 0 0 1px var(--edge); }
+#stage canvas { display: block; margin: auto; flex: none; max-width: 100%; outline: none; box-shadow: 0 0 0 1px var(--edge); }
+.in-tor #stage canvas { outline: 3px solid var(--focus); outline-offset: 2px; }      /* only while the keys go there */
 #stage iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; color-scheme: light; }
 #stage.webpage iframe { background: none; color-scheme: inherit; }
 #stage:is(.image, .video, .audio) { display: grid; place-items: center; padding: 14px; }
