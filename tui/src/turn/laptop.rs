@@ -49,6 +49,16 @@ fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     path.filter(|p| p.is_file()).and_then(|p| std::fs::File::open(p).ok()).is_some_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok() && start.starts_with(crate::pdf::MAGIC))
 }
 
+/// For the question: a click on a box names only its number, so the text there is told, too.
+fn with_text(m: &mcp::Mcp, c: &engine::ToolCall) -> engine::ToolCall {
+    let mut c = c.clone();
+    if let (true, Ok(json::Val::Obj(mut args))) = (c.name == mcp::CLICK_OCR, json::parse(&c.arguments)) {
+        args.insert("text there".into(), json::Val::Str(m.box_text(&c.arguments).unwrap_or_else(|| "(not known)".into())));
+        c.arguments = json::Val::Obj(args).to_json();
+    }
+    c
+}
+
 /// Does the window still belong to the same program?
 fn still_there(m: &mut mcp::Mcp, c: &engine::ToolCall, cancel: &AtomicBool) -> bool {
     let before = m.app_of(&c.arguments).map(str::to_string);
@@ -162,7 +172,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     // decided before the action: the first click into a browser needs the yes, too
                     from_web |= app.is_some_and(is_web_app);
                     // a window that nobody knows is treated the same, but it does not mark the chat: nothing was read from it
-                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, m.meaning_of(&c.arguments)) } else { Verdict::Go }
+                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, if c.name == mcp::CLICK_OCR { m.box_meaning(&c.arguments) } else { m.meaning_of(&c.arguments) }) } else { Verdict::Go }
                 } else if (from_web || chat_web) && mcp::is_mutating(&c.name) {
                     Verdict::Ask(ACTS)
                 } else {
@@ -171,7 +181,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 let name = sanitize::clean(&c.name);
                 match verdict {
                     Verdict::Refuse(why) => (format!("⚙ {}: not done, not in an approved plan ✗", name), why),
-                    Verdict::Ask(why) if !confirmed(tx, describe_action(why, c, m.window_of(&c.arguments).as_deref()), cancel) => {
+                    Verdict::Ask(why) if !confirmed(tx, describe_action(why, &with_text(m, c), m.window_of(&c.arguments).as_deref()), cancel) => {
                         (format!("⚙ {}: declined ✗", name), DECLINED.into())
                     }
                     // while the question was open, the window can have closed and its id gone to another program
@@ -719,6 +729,57 @@ mod tests {
         let zen = ("click", r#"{"window_id":8,"target":"Go"}"#);
         let (asked, reqs, n) = desktop_turn(&d, vec![tools(&[zen, zen]), tool("click", zen.1, 0), tools(&[zen, zen])], false);
         assert!(asked.len() == 1 && n == 4 && reqs.contains("the user declined this action") && reqs.matches("not run, because an earlier action").count() == 2, "{:?} {}", asked, reqs);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn a_click_on_a_picture_needs_the_same_yes() {
+        let Some(d) = isolated("laptop", "a_click_on_a_picture_needs_the_same_yes") else { return };
+        script(&d.join("bin/computer-use-linux"), &FAKE_GUI.replace("n = p[\"name\"]", "n = p[\"name\"].replace(\"screenshot\", \"shot\")").replace("else json.dumps({\"ok\"", "else json.dumps({\"cropped_to_window\": True, \"coordinate_width\": 300, \"coordinate_height\": 200}) if n == \"shot\" else json.dumps({\"ok\""));
+        image::GrayImage::new(300, 200).save(d.join("now.png")).unwrap();
+        script(&d.join("bin/grim"), &format!("#!/bin/sh\nfor f; do :; done\ncp '{}/now.png' \"$f\"\n", d.display()));
+        script(&d.join("bin/hyprctl"), &format!("#!/bin/sh\ncat '{}'/$2\n", d.display()));
+        script(&d.join("bin/python"), "#!/bin/sh\necho '[[10,10,50,30,\"Next\"],[10,50,50,70,\"5end\"]]'\necho Next\necho 5end\necho sure 0.99 >&2\n");
+        fs::write(d.join("screen"), "2 files").unwrap();
+        fs::write(d.join("clients"), r#"[{"address":"0x7","class":"org.files","workspace":{"id":1},"monitor":0,"at":[0,0],"size":[300,200]}]"#).unwrap();
+        fs::write(d.join("locked"), r#"{"locked":false}"#).unwrap();
+        fs::write(d.join("monitors"), r#"[{"id":0,"width":800,"height":600,"x":0,"y":0,"scale":1,"activeWorkspace":{"id":1}}]"#).unwrap();
+        // this process runs only this test
+        std::env::set_var("HYPRLAND_INSTANCE_SIGNATURE", "test");
+        std::env::set_var("KESTREL_RAPIDOCR_DIR", &*d);
+        let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
+        let click = |t: &str| tool("steps", &format!(r#"{{"window_id":7,"steps":[{{"do":"click_ocr","target":"{}"}}]}}"#, t), 0);
+        let plan = || tool("plan", r#"{"steps":["Press Next"],"apps":["files"]}"#, 0);
+        // the picture is web text: no click without the plan
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), click("[1]")], true);
+        assert!(asked.is_empty() && n == 0 && reqs.contains("First call plan") && reqs.contains(r#"[1] \"Next\" (x=30, y=20)"#), "{:?} {}", asked, reqs);
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), plan(), click("[1]")], true);
+        assert!(asked.len() == 1 && n == 1 && reqs.contains(r#"click_ocr: done on [1] \"Next\""#), "{:?} {}", asked, reqs);
+        // a risky word is asked by itself, although only its number was named and it was misread; the question says the text
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), plan(), click("[2]")], true);
+        assert!(asked.len() == 2 && asked[1].contains("5end") && asked[1].contains("text there") && n == 2, "{:?} {}", asked, reqs);
+        // a no to the plan is a no
+        let (asked, _, n) = desktop_turn(&d, vec![ocr(), plan(), click("[1]")], false);
+        assert!(asked.len() == 1 && n == 2, "{:?}", asked);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn after_compacting_a_window_is_shown_in_full_again() {
+        let Some(d) = isolated("laptop", "after_compacting_a_window_is_shown_in_full_again") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "2 files").unwrap();
+        let look = || tool("get_app_state", r#"{"window_id":7}"#, 0);
+        let (_, reqs, _) = desktop_turn(&d, vec![look(), look()], false);
+        assert!(reqs.matches("2 files").count() == 1 && reqs.contains("[unchanged since last read]"), "{}", reqs);
+        // the engine counts too many tokens: the first list is gone from the chat, so the next one is complete
+        let long = |n| tool("bash", r#"{"command":"head -c 9000 /dev/zero | tr '\\0' x"}"#, n);
+        let (port, log) = crate::engine::testutil::mock_server_log(vec![tool("get_app_state", r#"{"window_id":7}"#, 100), long(100), long(30_000), done(SUMMARY, 0), look(), look(), done("ok", 0)]);
+        let (evs, _) = talk(&Config { compact_at: 12_000, ..gui_cfg(port) }, "go", &long_history(1), None);
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })), "{:?}", evs);
+        let last = log.lock().unwrap().last().cloned().unwrap();
+        let after = &last[last.rfind("2 files").unwrap()..];
+        assert!(after.contains("[unchanged since last read]") && last.matches("[unchanged since last read]").count() == 1, "{}", last);
         crate::turn::stop_mcp();
     }
 }

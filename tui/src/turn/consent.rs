@@ -167,7 +167,7 @@ pub(super) fn may_be_web(s: &Seen) -> bool {
     }
     let read = !s.result.starts_with("Error");
     (mcp::is_mutating(s.tool) && !acts_on_window(s.tool))
-        || (read && s.tool == mcp::READ_OCR)
+        || (read && [mcp::READ_OCR, mcp::SEE].contains(&s.tool))
         || s.app.map_or(read, is_web_app)
         || s.screen.len() >= mcp::RAW_CAP // cut, and nobody looked at the rest
         || [s.result, s.screen, s.window.unwrap_or("")].iter().any(|t| has_link(t) || shows_strangers_text(t))

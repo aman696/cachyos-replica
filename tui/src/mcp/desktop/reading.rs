@@ -37,6 +37,13 @@ pub(super) struct Reading {
     pub(super) stale: bool,
 }
 
+impl Reading {
+    /// Of all that a list could show.
+    pub(super) fn hash(&self) -> u64 {
+        super::delta::hash_of(self.items.iter().map(Item::line).collect::<Vec<_>>())
+    }
+}
+
 /// Sleep, but not on after the user stopped. False: stopped.
 pub(super) fn pause(time: Duration, cancel: &AtomicBool) -> bool {
     let end = Instant::now() + time;
@@ -176,10 +183,12 @@ impl Mcp {
         match now {
             Ok(now) => {
                 let changed = before.as_ref().map(|b| changes(b, &now.items));
+                let blind = now.items.is_empty() && !matches!(changed, Some(Some(_)));
                 self.desk.last = Some(now);
                 // the effect may be a window of its own, for example a dialog
                 let opened = self.opened(server, id, matches!(changed, Some(None)), cancel);
                 let seen = match changed {
+                    _ if blind => format!("This window shows no text to programs.{}", if self.desk.reads_screen() { super::ocr::HINT } else { "" }),
                     Some(c) => c.unwrap_or_else(|| "Nothing visible changed in the window.".into()),
                     None => "Read the window with get_app_state to see the effect.".into(),
                 };

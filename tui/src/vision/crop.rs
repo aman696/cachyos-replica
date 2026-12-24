@@ -68,17 +68,7 @@ struct Ask {
 
 impl Ask {
     fn new(args: &Val) -> Result<Ask, String> {
-        // Qwen sometimes sends a list as text
-        let list = args.get("box").and_then(|b| b.as_str().map_or_else(|| Some(b.clone()), |t| json::parse(t).ok()));
-        let list: Option<Vec<f64>> = list.as_ref().and_then(Val::as_arr).and_then(|l| l.iter().map(Val::as_f64).collect());
-        let part: [f64; 4] = list.and_then(|l| l.try_into().ok()).ok_or(BOX)?;
-        // (NaN is in no range)
-        if !part.iter().all(|v| (0.0..=1.0).contains(v)) {
-            return Err(format!("this box is outside of the picture. {}. They are not pixels", BOX));
-        }
-        if part[0] >= part[2] || part[1] >= part[3] {
-            return Err(format!("this box is empty or the wrong way round. {}", BOX));
-        }
+        let part = fractions(args.get("box"))?;
         let scale = match args.get("scale") {
             None | Some(Val::Null) => SCALE,
             Some(v) => v.as_f64().filter(|s| *s > 0.0).ok_or("scale must be a number from 1 to 4")?.clamp(1.0, SCALE_MAX),
@@ -144,6 +134,30 @@ impl Ask {
         let to = |v: u32| (f64::from(v) * by).round() as u32;
         Ok((draw(to(w.max(h)), Some(part.map(to)))?, by))
     }
+}
+
+/// A picture file, or the part of it that `part` names (x1, y1, x2, y2 as fractions), enlarged.
+pub(super) fn part_of(path: &Path, part: Option<[f64; 4]>, free: fn() -> u64) -> Result<DynamicImage, String> {
+    match part {
+        None => open(read_file(path)?, free),
+        Some(part) => Ask { page: 1, part, scale: SCALE, ocr: false }.picture_part(path, free).map(|r| r.0),
+    }
+}
+
+/// The parameter `box` (or `crop`), checked.
+pub fn fractions(v: Option<&Val>) -> Result<[f64; 4], String> {
+    // Qwen sometimes sends a list as text
+    let list = v.and_then(|b| b.as_str().map_or_else(|| Some(b.clone()), |t| json::parse(t).ok()));
+    let list: Option<Vec<f64>> = list.as_ref().and_then(Val::as_arr).and_then(|l| l.iter().map(Val::as_f64).collect());
+    let part: [f64; 4] = list.and_then(|l| l.try_into().ok()).ok_or(BOX)?;
+    // (NaN is in no range)
+    if !part.iter().all(|v| (0.0..=1.0).contains(v)) {
+        return Err(format!("this box is outside of the picture. {}. They are not pixels", BOX));
+    }
+    if part[0] >= part[2] || part[1] >= part[3] {
+        return Err(format!("this box is empty or the wrong way round. {}", BOX));
+    }
+    Ok(part)
 }
 
 /// Decode a picture. It is not trusted: what it claims to be is checked before there is memory for it.

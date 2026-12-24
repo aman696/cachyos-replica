@@ -5,7 +5,7 @@ use super::super::tools::{clip, result_text, text};
 use super::super::Mcp;
 use super::definitions::needs;
 use super::reading::{LATE, SETTLE};
-use super::{failed, raw_text, Args, Batch, Fault};
+use super::{failed, raw_text, Args, Batch, Fault, CLICK_OCR};
 use crate::json::{self, Val};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,7 +153,13 @@ impl Mcp {
         let keyed = then.is_some();
         // Some: the text was pasted, and what to say about the clipboard
         let mut pasted = None;
+        let mut boxed = None;
         let sent = match &target {
+            Some(t) if tool == CLICK_OCR => {
+                let (reply, title) = self.click_box(at, &t.name, t.nth, tree, cancel)?;
+                boxed = Some(title);
+                Ok((reply, None))
+            }
             Some(t) => self.on_element(at, tool, t, &send, tree, cancel).map(|(r, f)| (r, Some(f))),
             None => match self.paste(at, tool, &send, None, cancel)? {
                 Some(p) => {
@@ -165,7 +171,7 @@ impl Mcp {
         };
         let (mut reply, found, mut done) = match sent {
             Ok((reply, found)) => {
-                let on = found.as_ref().map_or(String::new(), |f| format!(" on {}", f.title));
+                let on = found.as_ref().map(|f| f.title.clone()).or(boxed).map_or(String::new(), |t| format!(" on {}", t));
                 (reply, found, format!("{}: done{}", tool, on))
             }
             Err(No::NotDone(why)) if tool == "scroll" => {
@@ -183,7 +189,7 @@ impl Mcp {
             Err(e) => return Err(e.into()),
         };
         done += pasted.unwrap_or_default();
-        self.did(at, target.is_none());
+        self.did(at, target.is_none() || tool == CLICK_OCR);
         if let Some(b) = &mut self.desk.batch {
             // (the program itself confirms no paste)
             b.filled = fills && target.is_some() && pasted.is_none() && confirmed(&reply);

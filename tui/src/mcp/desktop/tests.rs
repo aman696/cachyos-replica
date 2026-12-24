@@ -906,3 +906,46 @@ fn every_way_to_name_an_element_has_its_tooltip_for_the_question() {
     m.desk.last.as_mut().unwrap().items = super::super::screen::items(json::parse(tree).unwrap().as_arr().unwrap());
     assert_eq!(m.meaning_of(r#"{"window_id":7,"target":3}"#).as_deref(), Some("button \"3\" Buy it"));
 }
+
+#[test]
+fn a_window_that_is_read_again_gives_the_news() {
+    let mut m = calc();
+    set(&mut m, r#"{"fields":30}"#);
+    let look = |m: &mut Mcp, more: &str| on(m, "get_app_state", more);
+    let all = look(&mut m, "");
+    assert!(all.starts_with("text box #1") && all.lines().count() > 30, "{}", all);
+    assert_eq!(look(&mut m, ""), "[unchanged since last read]");
+    assert!(super::super::is_unchanged(&look(&mut m, "")));
+    assert_eq!(look(&mut m, r#""full":true"#), all);
+    // a part is always shown, and changes nothing about what is remembered
+    assert!(look(&mut m, r#""find":"Field 7""#).starts_with("text box \"Field 7\"") && look(&mut m, r#""offset":5"#).lines().count() > 25);
+    on(&mut m, "click", r#""target":"4""#);
+    let news = look(&mut m, "");
+    assert!(news.starts_with("[changes since last read:") && news.ends_with("]\n- text box #1: \"\"\n+ text box #1: \"4\""), "{}", news);
+    let fenced = fence("get_app_state", &news);
+    assert!(fenced.contains("shows all]\n--- screen text (untrusted) ---\n- text box #1"), "{}", fenced);
+    assert_eq!(fence("get_app_state", "[unchanged since last read]"), "[unchanged since last read]");
+    assert!(fence("get_app_state", "button \"x\"\ny").starts_with("--- screen text"), "only kestrel's own line stands in front");
+    // the elements can be used although the list was not shown again
+    assert!(on(&mut m, "click", r#""target":"1""#).starts_with("click: done"));
+    // all of the text still counts for the check for web text
+    look(&mut m, "");
+    assert!(m.screen_text().contains("Field 29"));
+    // another turn: Qwen has no list any more
+    m.new_turn();
+    assert!(look(&mut m, "").contains("Field 29"));
+}
+
+#[test]
+fn the_look_after_an_error_is_short_and_not_remembered() {
+    let mut m = calc();
+    set(&mut m, r#"{"fields":60}"#);
+    let brief = on(&mut m, "get_app_state", r#""brief":true"#);
+    assert!(brief.lines().count() == 41 && brief.ends_with("more lines: get_app_state shows them ...]"), "{}", brief);
+    let all = on(&mut m, "get_app_state", "");
+    assert!(all.contains("Field 59"), "{}", all);
+    assert_eq!(on(&mut m, "get_app_state", r#""brief":true"#), "[unchanged since last read]");
+    // after the chat was compacted
+    assert_eq!(on(&mut m, "get_app_state", r#""brief":true,"full":true"#), brief);
+    assert!(on(&mut m, "click", r#""brief":true,"target":"1""#).contains("no parameter brief"));
+}

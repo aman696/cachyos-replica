@@ -145,7 +145,10 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **Computer use (`mcp/`, `turn/plan.rs`):** on by default (`--no-computer-use`), laptop mode only, also for the servers in
   `mcp.toml`. Once web text is in the chat, Qwen needs one yes for its plan; risky buttons and terminals ask by themselves.
   A browser, mail or chat window counts as web text when it is read or used, not when it is only open. Several actions on one window in one
-  message run as a row that ends at the first error (`turn/chat.rs`). Details and gaps: [usage/computer-use.md](usage/computer-use.md).
+  message run as a row that ends at the first error (`turn/chat.rs`). A window that is read again gives only the news (`desktop/delta.rs`; the lists are
+  forgotten with each turn and after compacting, because Qwen's copy is gone then). Pictures of windows (`desktop/eyes.rs`, `ocr.rs`): what an action
+  changed, `wait_for_change`, `see_window`, and `click_ocr`, the only click by position. It compares the place with the picture that was read right before
+  the click, and its text goes through the check for risky words. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
   Going from VM to laptop starts a new chat, so dark-web text never reaches the laptop tools.
@@ -233,7 +236,7 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
-**Not tested or measured:** `/footprint` against the real web and the real VM; `/voice` with a real microphone (a recorded sample works); `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
+**Not tested or measured:** a real click by `click_ocr` (this laptop gives `computer-use-linux` no mouse device; tested with a stand-in only); `/footprint` against the real web and the real VM; `/voice` with a real microphone (a recorded sample works); `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
 handwriting, photos and values in crowded schematics (wrong in one of two runs).
 
 **Only Aman can do:** turn on the timer for scheduled tasks (commands in [usage/schedules.md](usage/schedules.md)); write the block-list (`search/blocklist.txt`); review the draft answer keys

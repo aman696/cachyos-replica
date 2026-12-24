@@ -146,7 +146,8 @@ impl Plan {
     /// without a name (`button #1`) does.
     pub(super) fn check_shown(&mut self, c: &ToolCall, app: Option<&str>, meaning: Option<String>) -> Verdict {
         match self.check(c, app) {
-            Verdict::Go if c.name != "scroll" && meaning.map_or_else(|| unnamed(c), |m| risky_button(&m)) => Verdict::Ask(RISKY),
+            // (a box that is not known cannot be clicked either, but nobody has to rely on that)
+            Verdict::Go if c.name != "scroll" && meaning.map_or_else(|| unnamed(c) || c.name == crate::mcp::CLICK_OCR, |m| risky_button(&m)) => Verdict::Ask(RISKY),
             v => v,
         }
     }

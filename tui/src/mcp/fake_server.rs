@@ -61,9 +61,10 @@ if MODE == "stubborn": time.sleep(300)
 /// Behaves like computer-use-linux with a calculator, window 7. `set` changes how, and `log` returns the calls that act or
 /// read, each as "tool key=value ...". `fields` adds that many named fields, `opens` lets the next action open windows,
 /// and `inert` lets actions change nothing. `notext`: fields take no text directly; `takes_focus`: they can get the focus;
+/// `paint`: pairs of files; the next action moves each first one to the second, `behind` seconds later. `nomouse`: no clicks by position.
 /// `clip`: the folder of the clipboard that ctrl+v pastes from, after `slow` seconds. Element numbers move with every reading and are only good with its snapshot_id.
 const DESK: &str = r#"
-import sys, json, time, threading
+import sys, json, time, threading, os
 F = {}; log = []; typed = shown = prev = ""; acted = 0; pending = 0; snap = 0; nodes = {}; noticed = False; vals = {}; wins = []
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 TOOLS = ["list_windows", "focused_window", "get_app_state", "activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"]
@@ -89,6 +90,7 @@ def tree():
 def act(new):
     global typed, pending, prev, acted
     wins.extend({"window_id": i, "app_id": a, "pid": i, "title": t} for i, a, t in F.pop("opens", []))
+    if "paint" in F: threading.Timer(F.get("wet", 0), lambda pairs: [os.replace(*p) for p in pairs], [F.pop("paint")]).start()
     if F.get("inert"): return
     prev = typed; typed = new; acted = time.time(); pending = F.get("late", 0)
 def run(n, a):
@@ -103,6 +105,10 @@ def run(n, a):
     if a.get("window_id") != here: return no("No window matched window_id %s. Re-run list_windows and pass a current window_id." % a.get("window_id"))
     if n == "get_app_state" and F.get("blind"): return {"accessibility_tree": [], "accessibility_error": "no tree" if F["blind"] == "error" else None, "snapshot_id": "b", "window_context": {"app_id": "org.calc", "pid": 5, "title": "Calc"}}
     if n == "get_app_state": return {"accessibility_tree": tree(), "snapshot_id": "s%d" % snap, "window_context": {"app_id": F.get("app", "org.calc"), "pid": 5, "title": "Calc"}}
+    if n == "screenshot": return dict({"coordinate_width": 900, "coordinate_height": 600, "cropped_to_window": True, "width": 32}, **F.get("shot", {}))
+    if n == "click" and "x" in a:
+        if F.get("nomouse"): return no("Input was not sent: /dev/uinput: Permission denied")
+        act(typed + "@%g,%g" % (a["x"], a["y"])); return {"ok": True, "message": "done"}
     el = None
     if "element_index" in a:
         if a.get("snapshot_id") != "s%d" % snap: return no(n + ' was not sent: snapshot_id "x" is not the cached snapshot: a later get_app_state replaced it')

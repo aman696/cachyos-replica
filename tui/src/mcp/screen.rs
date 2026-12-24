@@ -72,7 +72,7 @@ impl Item {
         format!("{} {}", self.title(), self.about)
     }
 
-    fn line(&self) -> String {
+    pub(super) fn line(&self) -> String {
         format!("{}{}", self.title(), self.detail)
     }
 

@@ -1,8 +1,10 @@
 """The text in one picture, on stdout, with RapidOCR (small models on the CPU, no GPU, no network).
 
-kestrel runs this in RapidOCR's own Python as a helper without network: `python -I -c THIS PICTURE`. The library gives
+kestrel runs this in RapidOCR's own Python as a helper without network: `python -I -c THIS PICTURE [boxes]`. With "boxes" the
+first line is a JSON list of the pieces in reading order, each [left, top, right, bottom, text] in pixels. The library gives
 pieces of text with their places; here they become lines, column by column; code keeps its indentation, and tables get | between their cells.
 """
+import json
 import logging
 import os
 import statistics
@@ -98,7 +100,12 @@ def text(pieces):
     return out
 
 
-def main(picture):
+def boxes(pieces):
+    """The pieces in reading order, on one line."""
+    return json.dumps([[round(v, 1) for v in p[:4]] + [p[4]] for row in rows(pieces) for p in row])
+
+
+def main(picture, want=""):
     logging.disable(logging.CRITICAL)
     # from 1.29 on its engine reports to Microsoft; read when it is imported
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
@@ -110,10 +117,12 @@ def main(picture):
     for box, words in zip(found.boxes if found.boxes is not None else [], found.txts or []):
         xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
         pieces.append((min(xs), min(ys), max(xs), max(ys), words))
+    if want == "boxes":
+        print(boxes(pieces))
     print("\n".join(text(pieces)))
     # for kestrel: how sure it is, from 0 to 1
     print("sure", round(sum(found.scores or [0]) / len(found.scores or [0]), 3), file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])

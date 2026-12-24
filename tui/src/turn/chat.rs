@@ -11,7 +11,8 @@ use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::think::{LongChat, Think};
-use crate::{compact, json, sanitize};
+use crate::{compact, json, mcp, sanitize};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -34,7 +35,7 @@ const ROW_ENDED: &str = "Error: not run, because an earlier action of this messa
 fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
     // Qwen sometimes sends the number as text
     let window = |c: &engine::ToolCall| {
-        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name) || [LOOK, WAIT, steps::NAME].contains(&c.name.as_str()))?;
+        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name) || [LOOK, WAIT, steps::NAME].contains(&c.name.as_str()) || c.name == mcp::WAIT_CHANGE)?;
         let id = args.get("window_id")?;
         id.as_u64().or_else(|| id.as_str()?.trim().parse().ok())
     };
@@ -69,6 +70,9 @@ struct ChatTurn<'a> {
     empty: u32,
     edits: Edits,
     did: Did,
+    /// After compacting, the lists of windows are gone from the chat: these windows have been read in full since. None: not
+    /// compacted.
+    read_since: Option<BTreeSet<String>>,
 }
 
 impl ChatTurn<'_> {
@@ -93,6 +97,7 @@ impl ChatTurn<'_> {
             }
             if compact::est_tokens(&self.msgs) != before {
                 self.counted = (0, 0); // the messages are others now
+                self.read_since = Some(BTreeSet::new());
                 self.guard = LoopGuard::default(); // results are gone, so asking for them again is right
                 if super::goal::round(self.cfg).is_some() {
                     // the checklist as it is now: the calls that changed it can be gone
@@ -199,8 +204,66 @@ impl ChatTurn<'_> {
         };
         let results = self.run_row(&list, tools)?;
         let lines: Vec<String> = results.iter().enumerate().map(|(i, r)| format!("{}. {}", i + 1, r)).collect();
-        let bad = results.iter().position(|r| r.starts_with("Error"));
-        Ok(bad.map_or(String::new(), |i| format!("Error in step {}:\n", i + 1)) + &lines.join("\n"))
+        let Some(bad) = results.iter().position(|r| r.starts_with("Error")) else { return Ok(lines.join("\n")) };
+        let left = results.iter().filter(|r| *r == ROW_ENDED).count();
+        let what = json::parse(&list[bad].arguments).ok().and_then(|a| ["target", "text", "key"].iter().find_map(|k| Some(format!(" {}", a.get(k)?.to_json()))));
+        let what: String = sanitize::clean(&what.unwrap_or_default()).chars().take(80).collect();
+        let mut out = format!("Error in step {} of {} ({}{}): {} done before it, {} not run.\n{}", bad + 1, list.len(), list[bad].name, what, bad, left, lines.join("\n"));
+        // so that Qwen need not ask in a message of its own what the window shows now
+        if results.last().is_some_and(|r| r.starts_with("Error")) {
+            if let Some(now) = self.look_after(&list[bad], &results[bad], tools) {
+                out += &format!("\nThe window now:\n{}", now);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What the window shows after a step failed, as short as possible. None: Qwen knows it already, or the step was
+    /// refused and nothing was done.
+    fn look_after(&mut self, step: &engine::ToolCall, error: &str, tools: &mut Tools) -> Option<String> {
+        let refused = error == super::laptop::DECLINED || error == REPEATED || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
+        let blind = error.contains(mcp::HINT);
+        let told = error.contains("What changed so far: ") && !blind;
+        // no such window, no answer from the program, or it was a reading that failed
+        let gone = ["There is no window", "no answer within", "stopped by user"].iter().any(|s| error.contains(s)) || step.name == LOOK;
+        if refused || told || gone || self.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let window = json::parse(&step.arguments).ok()?.get("window_id")?.to_json();
+        let mut look = |name: &str, more: &str| {
+            let c = engine::ToolCall { id: step.id.clone(), name: name.into(), arguments: format!("{{{}\"window_id\":{}}}", more, window) };
+            let (label, out) = self.run_tool(&c, false, tools);
+            let _ = self.tx.send(TurnEvent::Activity(label));
+            out
+        };
+        let now = if blind { String::new() } else { look(LOOK, &format!("\"{}\":true,", mcp::BRIEF)) };
+        if blind || now.contains(mcp::HINT) {
+            return Some(look(mcp::READ_OCR, "")).filter(|o| !o.starts_with("Error"));
+        }
+        Some(now).filter(|n| !n.starts_with("Error"))
+    }
+
+    /// Run it. A window that is read again gives only what is different, and that is of no use when the list from before is
+    /// gone from the chat.
+    fn run_tool(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> (String, String) {
+        let Some((window, args)) = self.read_since.as_ref().filter(|_| c.name == LOOK).and_then(|read| {
+            let json::Val::Obj(mut args) = json::parse(&c.arguments).ok()? else { return None };
+            let window = args.get("window_id")?.to_json().trim_matches('"').to_string();
+            // a part of the window is always shown as it is
+            let part = args.contains_key("find") || args.contains_key("offset");
+            (!part && !read.contains(&window)).then(|| {
+                args.insert("full".into(), json::Val::Bool(true));
+                (window, json::Val::Obj(args).to_json())
+            })
+        }) else {
+            return tools(c, more, self.cancel);
+        };
+        let brief = args.contains(mcp::BRIEF);
+        let out = tools(&engine::ToolCall { arguments: args, ..c.clone() }, more, self.cancel);
+        if let Some(read) = self.read_since.as_mut().filter(|_| !brief && !out.1.starts_with("Error")) {
+            read.insert(window);
+        }
+        out
     }
 
     /// Run one call, unless it is a repetition or arrived incomplete, and return its result.
@@ -211,7 +274,7 @@ impl ChatTurn<'_> {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
-            let out = tools(c, more, self.cancel);
+            let out = self.run_tool(c, more, tools);
             if more && !out.1.starts_with("Error") {
                 self.guard.note_step(c);
             } else {
@@ -287,6 +350,7 @@ pub(super) fn run_chat(
         empty: 0,
         edits: Edits::new(&wanted),
         did: Did::default(),
+        read_since: None,
     };
     let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };
     let check = may_check.then_some(prompt);

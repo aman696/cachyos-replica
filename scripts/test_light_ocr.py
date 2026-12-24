@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """How tui/src/vision/light.py puts pieces of text in order. RapidOCR itself is not needed."""
 import importlib.util
+import json
 import pathlib
 
 spec = importlib.util.spec_from_file_location("light", pathlib.Path(__file__).parent.parent / "tui/src/vision/light.py")
@@ -21,6 +22,12 @@ def piece(x, y, words):
 
 
 same([], [])
+assert light.boxes([]) == "[]"
+# the boxes come in reading order, on one line, whatever the text is
+got = light.boxes([piece(300, 22, "Can\ncel"), piece(30, 20, "Save"), piece(30, 60, "é[1]")])
+assert "\n" not in got and [b[4] for b in json.loads(got)] == ["Save", "Can\ncel", "é[1]"], got
+assert json.loads(got)[0][:4] == [30, 20, 62, 34], got
+checks += 3
 # code keeps its indentation, also when the lines come in another order
 same([piece(62, 40, "return 1"), piece(30, 20, "def f():")], ["def f():", "    return 1"])
 # pieces of one line, not quite at the same height
