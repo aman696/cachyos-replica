@@ -194,7 +194,8 @@ impl Agent {
                 }
                 let new = !full.exists();
                 let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
-                let tagged = if self.hashline && call.name == "read" { hashline::read(&full, num("offset"), num("limit")) } else { None };
+                let by_ocr = crate::vision::Reader::from_arg(args.get("ocr")) != Ok(None) || crate::vision::is_picture_file(&full);
+                let tagged = if self.hashline && call.name == "read" && !by_ocr { hashline::read(&full, num("offset"), num("limit")) } else { None };
                 let res = match call.name.as_str() {
                     "read" if tagged.is_some() => Ok(tagged.unwrap_or_default()),
                     "edit" if self.hashline && args.get("edits").is_some() => hashline::edit(&full, args.get("edits").unwrap_or(&Val::Null)),

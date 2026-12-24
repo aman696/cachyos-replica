@@ -56,7 +56,7 @@ Changing something. Qwen does not get these one by one, but as the steps of one 
 
 - Only if the text goes to the field with the focus, or into a `target` that does not take text directly. A field of a web page gets the focus first; in other programs the target must already have it.
 - Never in a terminal, a password field or a window whose field with the focus is not known. There it is typed, or refused, as before.
-- What you had on the clipboard is put back right after, at the latest after about 2 seconds, unless you copied something else meanwhile. This works for plain text and for a picture (PNG, up to 32 MiB). If it holds anything else, such as files or formatted text from a browser, kestrel does not touch it and types.
+- What you had on the clipboard is put back as soon as the window shows the text, or about 5 seconds after the paste if it does not, unless you copied something else meanwhile. This works for plain text and for a picture (PNG, up to 32 MiB). If it holds anything else, such as files, formatted text from a browser or a password that its program marked as one, kestrel does not touch it and types.
 - The text is marked as sensitive, so that clipboard histories can leave it out. Not every one does.
 - If the window does not show the text within 2 seconds, Qwen is told so and `press_after` is not pressed. It is never typed on top of a paste that may have worked. Long documents often end this way, because only the first 2000 characters of a field are read.
 
@@ -94,7 +94,7 @@ Other tools of the program are not offered. Qwen gets text only: the program's s
 
 ### Windows without text
 
-Some programs show nothing to screen readers, for example games, remote desktops and some older toolkits. For them Qwen has `read_screen_ocr`: kestrel takes a picture of the window with `grim`, and RapidOCR, which also reads scanned PDFs, turns it into text. It runs on the CPU, without the network. `get_app_state` names the tool when a window has no text.
+Some programs show nothing to screen readers, for example games, remote desktops and some older toolkits. For them Qwen has `read_screen_ocr`: kestrel takes a picture of the window with `grim`, and RapidOCR, which also reads scanned PDFs, turns it into text on the CPU, without the network. `get_app_state` names the tool when a window has no text.
 
 It needs Hyprland (`hyprctl`), `grim` and RapidOCR (`KESTREL_RAPIDOCR_DIR`, see the [README](../../README.md)); PaddleOCR-VL (`KESTREL_OCR_MODEL`) works too, but is much slower. kestrel looks for them once, when computer use starts for the first time; if something is missing, the tool is not offered. After installing it, start kestrel again.
 
@@ -124,7 +124,7 @@ If Qwen acts without a plan, kestrel refuses twice and reminds it; after that it
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
 - Qwen read a window of a browser, mail or chat program, or wants to act in one. This is decided before the action, so already the first click there needs your yes;
-- Qwen read a picture of a window (`read_screen_ocr`);
+- Qwen read a picture of a window (`read_screen_ocr`), a scanned PDF or an image file;
 - a window that Qwen read (also after an action) shows a link, a web or mail address or the name of such a program in its text or title, belongs to an unknown program, or has more than 512 KiB of text;
 - a server from `mcp.toml` returned anything;
 - `recall` returned an older chat with a link;

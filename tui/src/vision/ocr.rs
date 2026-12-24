@@ -43,7 +43,8 @@ impl Reader {
     pub fn from_arg(v: Option<&crate::json::Val>) -> Result<Option<Reader>, String> {
         let Some(v) = v else { return Ok(None) };
         match (v.as_bool(), v.as_str()) {
-            (Some(false), _) | (_, Some("")) => Ok(None),
+            _ if matches!(v, crate::json::Val::Null) => Ok(None),
+            (Some(false), _) | (_, Some("" | "none" | "false")) => Ok(None),
             (Some(true), _) | (_, Some("text")) => Ok(Some(Reader::Text)),
             (_, Some("careful")) => Ok(Some(Reader::Careful)),
             (_, Some("picture")) => Ok(Some(Reader::Picture)),
@@ -62,19 +63,32 @@ struct Pages {
     note: String,
 }
 
+/// At most 32; none of anything but a file.
+fn first_bytes(path: &Path) -> Vec<u8> {
+    let mut v = Vec::new();
+    if path.is_file() {
+        let _ = fs::File::open(path).and_then(|f| f.take(32).read_to_end(&mut v));
+    }
+    v
+}
+
+/// An image, and not a text that begins with "BM" or "GIF8".
+pub fn is_picture_file(path: &Path) -> bool {
+    let b = first_bytes(path);
+    is_image(&b) && (b[0] > 127 || b.contains(&0))
+}
+
 /// `read` for Qwen. `ocr`: images of the pages, or an image file, instead of the text; `offset` is then the first page and
 /// `limit` the number of pages. `plain` reads the file as always. `tools` None (runs without the user): never.
 pub fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, plain: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
-    let mut start = [0; 8];
-    let got = if path.is_file() { fs::File::open(path).and_then(|mut f| f.read(&mut start)).unwrap_or(0) } else { 0 };
-    let (is_pdf, is_picture) = (start[..got].starts_with(pdf::MAGIC), is_image(&start[..got]));
+    let is_picture = is_picture_file(path);
     let Some(reader) = ocr else {
-        let res = plain();
-        let Some(t) = tools.filter(|_| res.as_ref().is_err_and(|e| e == pdf::NO_TEXT || is_picture)) else { return res };
-        if is_picture {
-            // (a text can begin like an image, too: then its own error counts)
-            return if t.can(Reader::Text).is_ok() { picture_file(t, path, Reader::Text, cancel).or(res) } else { res };
+        if let (Some(t), true) = (tools, is_picture) {
+            t.can(Reader::Text).map_err(|why| format!("{} is an image. It could be read with OCR, but {}", path.display(), why))?;
+            return picture_file(t, path, Reader::Text, cancel);
         }
+        let res = plain();
+        let (Some(t), true) = (tools, res.as_ref().is_err_and(|e| e == pdf::NO_TEXT)) else { return res };
         if let Err(why) = t.can_ocr(Reader::Text) {
             return Err(format!("{}. It could be read with OCR, but {}", pdf::NO_TEXT, why));
         }
@@ -89,7 +103,7 @@ pub fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Opt
         t.can(reader)?;
         return picture_file(t, path, reader, cancel);
     }
-    if !is_pdf {
+    if !first_bytes(path).starts_with(pdf::MAGIC) {
         return Err(format!("{}: ocr is only for PDF and image files", path.display()));
     }
     t.can_ocr(reader)?;
@@ -121,8 +135,11 @@ pub fn web_pdf(tools: Option<&Tools>, data: &[u8], res: Result<String, String>, 
     }
     let tmp = Temp::new()?;
     let r = pages(t, &tmp.write("in.pdf", data)?, Reader::Text, 1, PAGES, cancel)?;
-    let more = if r.more { " There may be more pages: download the file and use read with ocr: \"text\" to go on." } else { "" };
-    Ok(format!("[kestrel: a scanned PDF, page 1 to {} read by OCR; it can misread digits.{}{}]\n{}", r.last, more, r.note, r.text))
+    let more = if r.more { " There may be more pages." } else { "" };
+    // `open` has no other reader and no other pages
+    let how = if r.more || !r.note.is_empty() { " For more, download the file and use read with ocr on it." } else { "" };
+    let notes = r.note.strip_prefix("; ").map(|n| format!(" Notes: {}.", n)).unwrap_or_default();
+    Ok(format!("[kestrel: a scanned PDF, page 1 to {} read by OCR; it can misread digits.{}{}{}]\n{}", r.last, more, notes, how, r.text))
 }
 
 impl Tools {
@@ -155,7 +172,8 @@ impl Tools {
         let note = match reader {
             Reader::Picture => Some("the model that describes pictures is not installed, so only printed text was read"),
             Reader::Careful => Some("the careful reader is not installed, so the fast one read this; tell the user if it matters"),
-            Reader::Text if sure >= SURE => None,
+            Reader::Text if text.is_empty() && self.ready(&self.vision).is_ok() => Some("no printed text was found here; a drawing, plot or photo is described with ocr: \"picture\""),
+            Reader::Text if text.is_empty() || sure >= SURE => None,
             Reader::Text if self.ready(&self.ocr).is_ok() => Some("the fast reader was unsure here: read it again with ocr: \"careful\""),
             Reader::Text => Some("the reader was unsure here, so parts can be wrong or missing (formulas, handwriting, other scripts)"),
         };
@@ -411,18 +429,34 @@ mod tests {
         let f = Fakes::installed("photo", "of the large model").add("light", "head -c 4 \"$5\" | tail -c 3; echo sure 0.99 >&2");
         let (img, t) = (f.0.join("page, 1.png"), f.tools());
         fs::write(&img, PNG).unwrap();
-        for ocr in [None, Some(Reader::Text)] {
-            let r = read(Some(&t), &img, ocr, None, None, &GO, || Err("binary file".into())).unwrap();
+        fs::write(f.0.join("cars.txt"), "BMW\nGIF89a\n").unwrap();
+        // through the tool, as Qwen calls it
+        let mut agent = crate::agent::Agent::new(f.0.clone());
+        let mut call = |tools: Option<Tools>, args: &str| {
+            agent.ocr = tools;
+            agent.run(&crate::engine::ToolCall { id: "1".into(), name: "read".into(), arguments: args.into() }, &GO).1
+        };
+        for args in [r#"{"path":"page, 1.png"}"#, r#"{"path":"page, 1.png","ocr":null}"#, r#"{"path":"page, 1.png","ocr":"text"}"#] {
+            let r = call(Some(t.clone()), args);
             // the start of the line is what makes it count as text of strangers
             assert!(r.starts_with("[OCR of page 1 to 1") && r.contains("[page 1]\nPNG\n") && r.contains("last page"), "{}", r);
         }
-        assert_eq!(read(None, &img, None, None, None, &GO, || Err("binary file".into())).unwrap_err(), "binary file");
+        assert!(call(Some(t.clone()), r#"{"path":"cars.txt"}"#).contains("BMW"), "a text");
+        let r = call(None, r#"{"path":"page, 1.png"}"#);
+        assert!(!r.contains("[OCR of page"), "never in runs without the user: {}", r);
+        // its own error, not the bytes of the file
+        let f = f.add("light", "echo 'no such model' >&2; exit 1");
+        assert!(call(Some(t.clone()), r#"{"path":"page, 1.png"}"#).contains("RapidOCR failed: no such model"));
+        // no print in it: the picture model is named
+        let _f = f.add("light", "echo; echo sure 0 >&2");
+        let r = call(Some(t.clone()), r#"{"path":"page, 1.png"}"#);
+        assert!(r.contains("(no text)") && r.contains("ocr: \"picture\"") && !r.contains("careful"), "{}", r);
     }
 
     #[test]
     fn the_choice_is_read_from_the_call() {
         let arg = |s: &str| Reader::from_arg(crate::json::parse(s).unwrap().get("ocr"));
-        for (s, want) in [("{}", None), (r#"{"ocr":false}"#, None), (r#"{"ocr":true}"#, Some(Reader::Text)), (r#"{"ocr":"text"}"#, Some(Reader::Text)), (r#"{"ocr":"careful"}"#, Some(Reader::Careful)), (r#"{"ocr":"picture"}"#, Some(Reader::Picture))] {
+        for (s, want) in [("{}", None), (r#"{"ocr":false}"#, None), (r#"{"ocr":null}"#, None), (r#"{"ocr":"none"}"#, None), (r#"{"ocr":true}"#, Some(Reader::Text)), (r#"{"ocr":"text"}"#, Some(Reader::Text)), (r#"{"ocr":"careful"}"#, Some(Reader::Careful)), (r#"{"ocr":"picture"}"#, Some(Reader::Picture))] {
             assert_eq!(arg(s), Ok(want), "{}", s);
         }
         assert!(arg(r#"{"ocr":"best"}"#).is_err() && arg(r#"{"ocr":3}"#).is_err());

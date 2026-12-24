@@ -642,6 +642,9 @@ mod tests {
         for k in ["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"] {
             std::env::set_var(k, d.join("model"));
         }
+        for k in ["KESTREL_RAPIDOCR_DIR", "KESTREL_VISION_CLI", "KESTREL_VISION_DEVICE"] {
+            std::env::remove_var(k);
+        }
         let go = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
         let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
         let (asked, reqs, n) = desktop_turn(&d, vec![tool("get_app_state", r#"{"window_id":7}"#, 0), go(), ocr(), go()], false);

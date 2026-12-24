@@ -10,7 +10,7 @@
 mod ocr;
 mod service;
 
-pub use ocr::{read, web_pdf, Area, Reader, ScreenOcr};
+pub use ocr::{is_picture_file, read, web_pdf, Area, Reader, ScreenOcr};
 
 use crate::sanitize;
 use service::{run_with, Job};
@@ -68,7 +68,9 @@ impl Vulkan {
         // the loader takes a list of files, and a file for another driver would show the NVIDIA card
         let text = fs::read_to_string(&icd).map_err(|e| format!("cannot read the Vulkan driver file {}: {}", icd.display(), e))?;
         let driver = crate::json::parse(&text).ok().and_then(|v| v.get("ICD")?.get_str("library_path").map(str::to_string)).unwrap_or_default();
-        let radv = Path::new(&driver).file_name().is_some_and(|n| n.to_string_lossy().starts_with("libvulkan_radeon."));
+        // a path can be a link to another driver; a bare name is looked up among the libraries of the system
+        let named = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libvulkan_radeon."));
+        let radv = named(Path::new(&driver)) && (!driver.contains('/') || (driver.starts_with('/') && fs::canonicalize(&driver).is_ok_and(|p| named(&p))));
         if !radv || !icd.is_absolute() || icd.to_string_lossy().contains(':') {
             return Err(format!("{} is not the file of Mesa's Vulkan driver for AMD, so it is not used: another driver could take the memory of the NVIDIA card", icd.display()));
         }
@@ -164,7 +166,7 @@ impl Tools {
         }
         // the answer is on stdout, the log on stderr
         let job = Job { prog: cli, args, limit, mem: need + GIB };
-        let out = run_with(&job, vulkan.as_ref().map(|v| v.icd.as_path()), cancel)?;
+        let out = run_with(&job, vulkan.as_ref().map(|v| (v.icd.as_path(), self.free)), cancel)?;
         if !out.ok {
             let log = sanitize::clean(&out.err);
             let why = log.lines().rev().map(str::trim).filter(|l| !l.is_empty());
@@ -414,7 +416,18 @@ mod tests {
             fs::write(&p, format!(r#"{{"ICD":{{"library_path":"{}"}}}}"#, driver)).unwrap();
             Some(p)
         };
-        let radv = || file("radeon.json", "/usr/lib/libvulkan_radeon.so");
+        let radv = || file("radeon.json", "libvulkan_radeon.so");
+        // a path: what it leads to counts
+        let (real, link) = (f.0.join("libvulkan_radeon.so.1"), f.0.join("libvulkan_radeon.so"));
+        let to = |target: &str| {
+            let _ = fs::remove_file(&link);
+            fs::write(f.0.join(target), "").unwrap();
+            std::os::unix::fs::symlink(f.0.join(target), &link).unwrap();
+            Vulkan::wanted("vulkan", file("linked.json", &link.to_string_lossy()))
+        };
+        assert!(to("libvulkan_radeon.so.1").unwrap().is_some() && real.is_file());
+        assert!(to("libGLX_nvidia.so.0").unwrap_err().contains("is not the file of Mesa's"));
+        assert!(Vulkan::wanted("vulkan", file("rel.json", "./libvulkan_radeon.so")).is_err());
         for cpu in ["", " ", "cpu", "None"] {
             assert_eq!(Vulkan::wanted(cpu, None), Ok(None));
         }

@@ -1,7 +1,9 @@
 //! Runs a helper on an untrusted file (an image, a PDF): as a systemd service of its own without network, with a memory
 //! and a time limit, or as a plain child where systemd gives no such service. It never sees the NVIDIA card: no CUDA device,
 //! and no Vulkan device, or with `run_with` those of Mesa's driver for AMD only.
+//! MemoryMax does not count what the graphics chip takes from the RAM, so `run_with` also watches the free memory.
 
+use super::KEEP_FREE;
 use crate::web::Group;
 use std::ffi::OsString;
 use std::io::Read;
@@ -82,8 +84,11 @@ pub(super) fn run(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
     run_with(job, None, cancel)
 }
 
-/// `icd`: the file of the only Vulkan driver that the helper may load. The caller has checked that it is Mesa's for AMD.
-pub(super) fn run_with(job: &Job, icd: Option<&Path>, cancel: &AtomicBool) -> Result<Out, String> {
+/// The file of the only Vulkan driver that the helper may load (the caller has checked that it is Mesa's for AMD), and
+/// what tells the free RAM.
+pub(super) type Chip<'a> = (&'a Path, fn() -> u64);
+
+pub(super) fn run_with(job: &Job, icd: Option<Chip>, cancel: &AtomicBool) -> Result<Out, String> {
     run_in(job, cancel, !cfg!(test) && service_works(), &[], icd)
 }
 
@@ -94,7 +99,7 @@ pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, Stri
 }
 
 /// `pass`: variables of our own environment that the helper gets too.
-fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<&Path>) -> Result<Out, String> {
+fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<Chip>) -> Result<Out, String> {
     let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
     static N: AtomicUsize = AtomicUsize::new(0);
     let unit = service.then(|| format!("kestrel-helper-{}-{}-{}.service", std::process::id(), nanos(), N.fetch_add(1, Ordering::SeqCst)));
@@ -108,7 +113,7 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Opt
     cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES="]);
     match icd {
         None => cmd.arg("GGML_VK_VISIBLE_DEVICES="),
-        Some(file) => {
+        Some((file, _)) => {
             for k in ["VK_DRIVER_FILES=", "VK_ICD_FILENAMES="] {
                 // the second is the name in older loaders
                 let mut var = OsString::from(k);
@@ -138,6 +143,9 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Opt
         }
         if t0.elapsed() >= job.limit {
             return Err(format!("{} was stopped after {} s", name, job.limit.as_secs()));
+        }
+        if icd.is_some_and(|(_, free)| free() < KEEP_FREE) {
+            return Err(format!("{} was stopped because the laptop was running out of RAM. Close something and try again", name));
         }
         if let Some(ok) = running.client.as_ref().and_then(crate::pdf::exited) {
             break ok;
@@ -194,13 +202,14 @@ mod tests {
     #[test]
     fn a_helper_gets_no_network_no_gpu_and_none_of_our_environment() {
         for service in ways() {
-            let f = Fakes::new(&format!("svc-env-{}", service)).add("helper", "printf '%s|' \"$@\"; env | sort; ls /sys/class/net; grep NoNewPrivs /proc/self/status; echo oops >&2; exit 3");
+            let f = Fakes::new(&format!("svc-env-{}", service)).add("helper", "printf '%s|' \"$@\"; env | sort; ls /sys/class/net; grep NoNewPrivs /proc/self/status; cd /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat memory.max memory.swap.max; echo oops >&2; exit 3");
             let o = go(&f, &["a b", "$HOME %n 100% ${X}"], 20, &AtomicBool::new(false), service).unwrap();
             assert!(!o.ok && o.err.contains("oops"), "{:?}", o);
             assert!(o.out.starts_with("a b|$HOME %n 100% ${X}|") && o.out.contains("CUDA_VISIBLE_DEVICES=\n") && !o.out.contains("XDG_RUNTIME_DIR"), "{:?}", o);
             if service {
-                assert!(o.out.contains("\nlo\nNoNewPrivs:\t1"), "{}", o.out);
+                assert!(o.out.contains("\nlo\nNoNewPrivs:\t1\n67108864\n0\n"), "{}", o.out);
             }
+            assert!(["HIP_VISIBLE_DEVICES=\n", "GGML_VK_VISIBLE_DEVICES=\n"].iter().all(|v| o.out.contains(v)), "{}", o.out);
         }
     }
 
@@ -208,10 +217,11 @@ mod tests {
     fn with_vulkan_only_the_given_driver_is_there() {
         for service in ways() {
             let f = Fakes::new(&format!("svc-vk-{}", service)).add("helper", "env | sort; ls /sys/class/net; grep NoNewPrivs /proc/self/status; [ -n \"$1\" ] && sleep 60");
-            let vk = |args: &[&str], limit, cancel: &AtomicBool| {
+            let run = |args: &[&str], limit, cancel: &AtomicBool, free: fn() -> u64| {
                 let job = Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 };
-                run_in(&job, cancel, service, &[], Some(Path::new("/x/radeon icd.json")))
+                run_in(&job, cancel, service, &[], Some((Path::new("/x/radeon icd.json"), free)))
             };
+            let vk = |args: &[&str], limit, cancel: &AtomicBool| run(args, limit, cancel, || KEEP_FREE);
             let o = vk(&[], 20, &AtomicBool::new(false)).unwrap().out;
             for line in ["CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/x/radeon icd.json", "VK_ICD_FILENAMES=/x/radeon icd.json", "MESA_SHADER_CACHE_DISABLE=1"] {
                 assert!(o.lines().any(|l| l == line), "{} in {}", line, o);
@@ -222,6 +232,7 @@ mod tests {
             }
             assert!(vk(&["wait"], 1, &AtomicBool::new(false)).unwrap_err().contains("after 1 s"));
             assert_eq!(vk(&["wait"], 20, &AtomicBool::new(true)).unwrap_err(), "stopped");
+            assert!(run(&["wait"], 20, &AtomicBool::new(false), || KEEP_FREE - 1).unwrap_err().contains("out of RAM"));
         }
     }
 
