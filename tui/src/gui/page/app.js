@@ -1233,8 +1233,9 @@ async function submit() {
   if (S.switching) return say('Send it when the model is ready. Your text stays here.');
   if (files.some(f => f.state === 'loading')) return say('A file is still on its way.');
   if (/^\/(quit|exit|q)$/i.test(text)) { setInput(''); return quit(); }
-  const pic = files.find(f => f.image), rest = files.filter(f => !f.image).map(f => f.token).join(' ');
-  if (pic && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
+  // one picture alone is described at once; of several, or with other files, Qwen looks at each itself
+  const pic = files.length === 1 && files[0].image ? files[0] : null, rest = pic ? '' : files.map(f => f.token).join(' ');
+  if (files.some(f => f.image) && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   const laptop = S.mode === 'chat';  // before a /mode changes it
   const waits = !!S.busy && !GOAL_NOW.test(text);     // then kestrel queues it, and the reader stays where they are
@@ -1391,7 +1392,7 @@ async function addFiles(list) {
   if (!allTools()) return say('Files work in laptop mode with all tools only.', true);
   for (const f of list) {
     if (f.size > 20 * 2 ** 20) { say(`${f.name} is larger than 20 MB.`, true); continue; }
-    if (f.type.startsWith('image/')) { for (const o of files.filter(x => x.image)) dropFile(o); }
+    if (files.length >= 10) { say('At most 10 files go with one message.', true); break; }
     const it = { name: f.name || 'picture.png', image: f.type.startsWith('image/'), state: 'loading' };
     if (it.image) it.url = URL.createObjectURL(f);
     files.push(it);
@@ -1415,7 +1416,13 @@ document.addEventListener('paste', e => { const l = [...e.clipboardData?.files |
 const hasFiles = e => e.dataTransfer?.types.includes('Files');
 document.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); $('drop').hidden = !allTools(); } });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').hidden = true; });
-document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e)) { e.preventDefault(); if (!ask.open) addFiles([...e.dataTransfer.files]); } });
+document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e)) {
+  e.preventDefault();
+  if (ask.open) return;
+  const folders = [...e.dataTransfer.items].filter(i => i.webkitGetAsEntry?.()?.isDirectory).map(i => i.getAsFile()?.name);
+  addFiles([...e.dataTransfer.files].filter(f => !folders.includes(f.name)));
+  if (folders.length) say('A folder cannot be added. Write its path instead.', true);
+} });
 
 // Speaking instead of typing: voice.js records, kestrel writes it down, and the words go into the input. Never sent by itself.
 const voice = new Voice({

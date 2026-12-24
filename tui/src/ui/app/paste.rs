@@ -13,8 +13,29 @@ pub(super) fn plain(text: &str) -> String {
 }
 
 impl App {
+    /// What goes into the draft for dropped files: `@path`, so that their content goes along, or only the paths for a command.
+    fn dropped(&mut self, text: &str) -> Option<String> {
+        let paths = super::dropped::paths(&plain(text))?;
+        let before = &self.input[..self.cursor];
+        // `@` or a quote that is already there says how the path is meant
+        if before.ends_with(['@', '"', '\'', '`']) || !self.may_attach() {
+            return None;
+        }
+        let command = before.starts_with('/');
+        let written: Vec<String> = paths
+            .iter()
+            .map(|p| {
+                let token = crate::attach::token(&p.to_string_lossy());
+                if command || !p.is_file() { token[1..].to_string() } else { token }
+            })
+            .collect();
+        let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+        Some(format!("{}{} ", gap, written.join(" ")))
+    }
+
     pub fn on_paste(&mut self, text: &str) {
-        let text = plain(text);
+        let dropped = self.dropped(text);
+        let text = dropped.unwrap_or_else(|| plain(text));
         let mut n = text.len().min(MAX_DRAFT.saturating_sub(self.input.len()));
         while !text.is_char_boundary(n) {
             n -= 1;
@@ -60,6 +81,33 @@ mod tests {
         a.on_paste("next\n\tline\n");
         assert_eq!((enter(&mut a), a.input.as_str()), (Action::None, ""));
         assert_eq!(a.queued()[0].text, "next\n\tline");
+    }
+
+    #[test]
+    fn a_dropped_file_is_attached() {
+        let d = std::env::temp_dir().join(format!("kestrel-paste-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("two words.pdf");
+        std::fs::write(&f, "x").unwrap();
+        let drop = format!("'{}' ", f.display());
+        let laptop = || App::new(Config { chat: true, ..Config::default() });
+        let mut a = laptop();
+        a.on_paste("what is this?");
+        a.on_paste(&drop);
+        assert_eq!(a.input, format!("what is this? @\"{}\" ", f.display()));
+        assert_eq!(a.cursor, a.input.len());
+        // a command gets the path alone, and an @ that is there is not doubled
+        for (typed, want) in [("/see ", format!("/see \"{}\" ", f.display())), ("@", format!("@{}", drop))] {
+            let mut a = laptop();
+            a.on_paste(typed);
+            a.on_paste(&drop);
+            assert_eq!(a.input, want);
+        }
+        // where files cannot be attached it stays what was pasted
+        let mut a = App::new(Config { chat: false, ..Config::default() });
+        a.on_paste(&drop);
+        assert_eq!(a.input, drop);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! kestrel UI state: transcript blocks, input line, scroll, confirm prompt. Pure (no terminal I/O).
 //!
-//! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
+//! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text, `dropped.rs` files dropped on the terminal,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `footprint.rs` the check of what the public can find about the user, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
 //! again, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`.
 
 mod commands;
+mod dropped;
 mod edit;
 mod footprint;
 mod goal;
