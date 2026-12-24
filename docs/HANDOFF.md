@@ -88,7 +88,7 @@ old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engi
 - Search changes go to deepscout first. Then update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search`.
 - CI runs `make test` and `make lint`, with the submodule. Before a merge run `make check` here: it also fails on warnings and skips.
-  2,488 checks on 2026-12-24, about 1 minute.
+  2,516 checks on 2026-12-24, about 1 minute.
 
 ## 6. Architecture in one page
 
