@@ -18,7 +18,7 @@ const CATEGORIES: [&str; 4] = ["general", "news", "it", "science"];
 pub static SEARX_STARTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Hit {
+pub struct Hit {
     pub title: String,
     pub url: String,
     pub snippet: String,
@@ -79,7 +79,12 @@ fn http_get_local(port: u16, path: &str, timeout: Duration, cancel: &AtomicBool)
     Ok(body.to_string())
 }
 
-fn urlencode(s: &str) -> String {
+/// The request for a query, without its filters.
+pub(super) fn path(q: &str) -> String {
+    format!("/search?q={}&format=json&safesearch=0", urlencode(q))
+}
+
+pub(super) fn urlencode(s: &str) -> String {
     s.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) })
         .collect()
@@ -139,12 +144,22 @@ fn choice(call: &ToolCall, k: &str, allowed: &[&'static str]) -> Result<Option<&
 }
 
 impl Web {
+    /// The results for a request; SearXNG is started if it is down.
+    pub(super) fn ask_searxng(&self, path: &str, cancel: &AtomicBool) -> Result<Vec<Hit>, String> {
+        if !port_up(self.search_port) {
+            if let Some(root) = &self.repo_root {
+                start_searxng(root, self.search_port, cancel);
+            }
+        }
+        http_get_local(self.search_port, path, Duration::from_secs(20), cancel).and_then(|b| parse_searx(&b, self.limits().hits))
+    }
+
     /// The `search` tool: (activity line, result text).
     pub(super) fn search(&mut self, call: &ToolCall, cancel: &AtomicBool) -> (String, String) {
         let Some(q) = arg(call, "q") else { return ("⌕ search (no query)".into(), "Error: search needs {\"q\": \"...\"}.".into()) };
         let q: String = sanitize::clean(&q).chars().take(200).collect();
         let mut label = format!("⌕ search \"{}\"", q);
-        let mut path = format!("/search?q={}&format=json&safesearch=0", urlencode(&q));
+        let mut path = path(&q);
         for (k, allowed) in [("time_range", &TIME_RANGES), ("categories", &CATEGORIES)] {
             match choice(call, k, allowed) {
                 Ok(None) => {}
@@ -155,13 +170,7 @@ impl Web {
                 Err(e) => return (format!("{} ✗", label), format!("Error: {}.", e)),
             }
         }
-        if !port_up(self.search_port) {
-            if let Some(root) = &self.repo_root {
-                start_searxng(root, self.search_port, cancel);
-            }
-        }
-        let res = http_get_local(self.search_port, &path, Duration::from_secs(20), cancel).and_then(|b| parse_searx(&b, self.limits().hits));
-        match res {
+        match self.ask_searxng(&path, cancel) {
             Ok(h) if h.is_empty() => (label, format!("No results for \"{}\".", q)),
             Ok(h) => {
                 let mut s = format!("Results for \"{}\" (untrusted snippets; open a page before you cite it):\n", q);

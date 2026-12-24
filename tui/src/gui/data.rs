@@ -3,7 +3,7 @@
 use super::api::{refuse, status, Api, Ask, Refused, Told};
 use super::http::Request;
 use super::html;
-use crate::json::{self, Val};
+use crate::json::Val;
 use crate::sanitize::clean;
 use crate::ui::app::{rules, saved, schedule as tasks};
 use crate::{attach, engine, memory, schedule};
@@ -161,6 +161,13 @@ impl Api {
                 }
                 page(&schedule::show_run(&root, name).map_err(status(404))?)
             }
+            "terminal" => {
+                let cfg = self.config()?;
+                let all = rules::terminals(&cfg).map_err(status(403))?;
+                let id = r.arg("id").parse().map_err(|_| Refused(400, "\"id\" must be a number".into()))?;
+                let t = all.text(id).map_err(status(404))?;
+                obj([("text", s(&t.text)), ("alive", Val::Bool(t.alive)), ("rev", Val::Num(t.rev as f64)), ("code", t.code.map_or(Val::Null, |c| Val::Num(c.into())))])
+            }
             _ => return refuse(400, format!("unknown data {:?}", what)),
         };
         Ok(v.to_json())
@@ -179,6 +186,7 @@ impl Api {
             let status = if e.contains("too long") { 413 } else if e.contains("any more") { 404 } else { 415 };
             Refused(status, e)
         })?;
-        Ok(obj([("text", json::Val::Str(text)), ("lang", s(&lang))]))
+        let html = super::code::source(&lang, &text).map_or(Val::Null, Val::Str);
+        Ok(obj([("text", Val::Str(text)), ("lang", s(&lang)), ("html", html)]))
     }
 }

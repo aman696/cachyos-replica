@@ -5,7 +5,7 @@ use super::{rules, App, Block};
 use crate::think::Think;
 use crate::turn::ToolScope;
 
-const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access; nothing is kept but answers you save\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /copy     copy the last answer to the clipboard; /copy code only its last code block (laptop mode)\n  /handoff  this chat as one text for a cloud AI, copied and saved, without what looks like a password; /handoff QUESTION sets what to ask (laptop mode)\n  /see      show Qwen the image on the clipboard; /see FILE QUESTION, /see QUESTION. A small model on the CPU describes it (laptop mode)\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume WORDS searches all, /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME. VM modes have a list of their own, and there \"save this as NAME\" does the same\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /stop     stop Qwen, like Esc\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nFiles: @path puts a file into the question (choose with Up/Down, insert with Tab or Enter), @path:10-20 only these lines (laptop mode)\nWhile Qwen works, Enter puts a message into a queue of at most 5. They start by themselves after an answer that ended well; a stop or an error gives them back to you\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · mouse wheel or PgUp/PgDn scroll · Shift-drag selects text · Up/Down line, then history · Ctrl-A/Ctrl-E start/end of the line · Ctrl-Left/Ctrl-Right by word · Ctrl-W delete a word · Ctrl-U clear · Ctrl-D quit";
+const HELP: &str = "Two modes, for every model that fits them:\n  laptop (chat)   full access to this laptop, web and deep research; never the dark web\n  VM (auto, direct, web, dark)   dark web (and web) research in a throwaway VM; no laptop access; nothing is kept but answers you save\nCommands:\n  /mode chat|auto|direct|web|dark   switch mode; dark only from a VM mode\n  /model    list the models; /model NAME switches, and the chat, notes and mode stay (llama-server models: laptop mode only)\n  /profile auto|plain|short|deep   how deep research goes, in both modes\n  /think auto|off|low|normal|high   how much Qwen thinks; auto picks by question (laptop mode)\n  /goal     /goal OBJECTIVE: Qwen makes a checklist and works on it in rounds until the goal is reached, and asks you as always; /goal status|pause|resume|cancel, also while it works. Esc pauses it (laptop mode)\n  /compact  summarise the older part of this chat now\n  /open     open the last result again (laptop mode)\n  /copy     copy the last answer to the clipboard; /copy code only its last code block (laptop mode)\n  /handoff  this chat as one text for a cloud AI, copied and saved, without what looks like a password; /handoff QUESTION sets what to ask (laptop mode)\n  /see      show Qwen the image on the clipboard; /see FILE QUESTION, /see QUESTION. A small model on the CPU describes it (laptop mode)\n  /voice    speak instead of typing (or Ctrl-R): Enter or Space ends the recording, Esc throws it away. The words go into the input line, for you to check and send; nothing leaves this laptop\n  /diff     what the last turn changed in files (laptop mode)\n  /undo     take back the file changes of the last turn, up to 10 turns; not those of shell commands (laptop mode)\n  /resume   list saved chats; /resume WORDS searches all, /resume NUMBER goes on with one (laptop mode)\n  /memory   saved notes; /memory show NAME, /memory forget NAME (laptop mode)\n  /dossier  kept answers with their sources; /dossier save NAME keeps the last answer, /dossier show NAME. VM modes have a list of their own, and there \"save this as NAME\" does the same\n  /terminals  what Qwen keeps open, such as a debugger; /terminals close NUMBER ends one (laptop mode)\n  /footprint what the public can find about you, or about somebody who agreed: /footprint \"FULL NAME\" USERNAME EMAIL PHONE about: CITY, SCHOOL. It asks before each run; --dark also looks on the dark web (VM modes)\n  /footprint list   its results; /footprint show N, /footprint delete N. Qwen never sees them\n  /schedule tasks that run by themselves, read-only; /schedule pause|resume|delete|run NAME (laptop mode)\n  /schedule inbox   their new results; /schedule open NUMBER shows one\n  /clear    start a new chat (saved memory stays)\n  /status   flags & free RAM\n  /stop     stop Qwen, like Esc\n  /quit     exit (stops the model if started here)\nStart options: --no-computer-use (Qwen may not see or use desktop windows) · --low-ram (start Qwen with less RAM) · --model NAME\nFiles: @path puts a file into the question (choose with Up/Down, insert with Tab or Enter), @path:10-20 only these lines (laptop mode)\nWhile Qwen works, Enter puts a message into a queue of at most 5. They start by themselves after an answer that ended well; a stop or an error gives them back to you. During a goal they steer its next round\nKeys: Enter send · Alt-Enter newline · Esc stop · Ctrl-T thinking · Ctrl-R speak · Ctrl-G steps of the goal · mouse wheel or PgUp/PgDn scroll · Shift-drag selects text · Up/Down line, then history · Ctrl-A/Ctrl-E start/end of the line · Ctrl-Left/Ctrl-Right by word · Ctrl-W delete a word · Ctrl-U clear · Ctrl-D quit";
 
 impl App {
     pub(super) fn run_slash(&mut self, cmd: &str, arg: &str) {
@@ -39,6 +39,7 @@ impl App {
             "profile" => self.set_profile(arg),
             "think" => self.set_think(arg),
             "status" => self.show_status(),
+            "terminals" => self.show_terminals(arg),
             other => self.push(Block::Error(format!("Unknown command \"/{}\". Try /help.", other))),
         }
     }
@@ -89,6 +90,9 @@ impl App {
                 }
                 let note = if was_chat && !self.history.is_empty() { ". New chat: what was said in laptop mode does not come along" } else { "" };
                 if was_chat {
+                    if let Some(m) = &self.cfg.memory {
+                        m.stop_embedding();
+                    }
                     self.new_chat();
                 }
                 self.cfg.force_net = n.map(str::to_string);
@@ -213,6 +217,17 @@ mod tests {
     }
 
     #[test]
+    fn the_embedder_ends_when_the_chat_goes_into_the_vm() {
+        let mut a = app(false, true, "leaveembed");
+        let (m, calls) = a.cfg.memory.take().unwrap().with_fake("a", |_, v| Ok(v), Some(std::time::Duration::from_millis(300)));
+        a.cfg.memory = Some(m);
+        a.cfg.mem().unwrap().remember("power", "Three cells.").unwrap();
+        enter(&mut a, "/mode dark");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(!a.cfg.chat && calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn mode_chat_and_auto() {
         let mut a = App::new(Config { chat: true, ..Default::default() });
         assert_eq!(a.mode_label(), "chat");
@@ -274,6 +289,21 @@ mod tests {
             enter(&mut a, "/mode chat");
             assert!(a.cfg.chat && a.cfg.computer_use == wanted, "back as it was");
         }
+    }
+
+    #[test]
+    fn a_new_chat_removes_the_crops_of_the_old_one() {
+        let mut a = app(false, true, "crops");
+        let d = crate::agent::crops().unwrap();
+        for c in ["/clear", "/mode auto"] {
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.png"), "x").unwrap();
+            enter(&mut a, "/status");
+            assert!(d.join("a.png").exists());
+            enter(&mut a, c);
+            assert!(!d.exists(), "{}", c);
+        }
+        let _ = std::fs::remove_dir(d.parent().unwrap());
     }
 
     #[test]

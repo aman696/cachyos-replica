@@ -48,7 +48,7 @@ const SHORT_NOTE: &str = "Otherwise reply with a short correction only, at most 
 const FILES: &str = " Files were written in this turn and stay as they are: name the ones that still have the error.";
 
 /// Tools whose results are the user's own.
-const LOCAL: &[&str] = &["read", "grep", "glob", "ls", "open_result", "remember", "recall", "forget"];
+const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "symbols", "ls", "open_result", "remember", "recall", "forget", "pty_close"];
 
 /// What the tools of this turn did, as far as a check needs it.
 #[derive(Default)]
@@ -68,7 +68,7 @@ impl Did {
     pub(super) fn note(&mut self, c: &engine::ToolCall, result: &str) {
         let worked = !result.starts_with("Error");
         match c.name.as_str() {
-            "bash" => self.bash |= worked,
+            "bash" | "pty_open" | "pty_send" | "pty_read" => self.bash |= worked,
             "write" | "edit" => self.files |= worked,
             t if LOCAL.contains(&t) => {}
             // the web tools, windows, and MCP servers, whose text can come from anywhere
@@ -100,7 +100,8 @@ fn middle(s: &str, max: usize) -> String {
 pub(super) fn may_check(cfg: &Config, history: &[Turn]) -> bool {
     let chars: usize = history.iter().map(|t| t.user.chars().count() + t.assistant.chars().count()).sum();
     // llama-server knows no limit for thinking, so a check there would only run into its time limit
-    auto_verify() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
+    // the answer of a round is a report, no answer to a question; the goal has a check of its own
+    auto_verify() && super::goal::round(cfg).is_none() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
 }
 
 /// Is a check worth the wait? `own`: the user's own words. `unsure`: Qwen's words had a low probability.
@@ -349,6 +350,7 @@ mod tests {
         };
         assert!(!worth_it(CALC, "435", &did("bash", "435"), Think::Low, false));
         assert!(worth_it(CALC, "435", &did("bash", "Error: no python3"), Think::Low, false) && worth_it(CALC, "435", &did("read", "x"), Think::Low, false));
+        assert!(!worth_it(CALC, "435", &did("pty_send", "435"), Think::Low, false));
         assert!(worth_it(HARD, "x", &did("bash", "1"), Think::High, false));
         for t in ["search", "open", "find"] {
             assert!(!worth_it(CALC, "435", &did(t, "x"), Think::High, true), "{}", t);
@@ -483,12 +485,17 @@ mod tests {
         assert!(d.cut && !worth_it(CALC, "435", &d, Think::Low, false) && worth_it(HARD, "x", &d, Think::High, false));
         let mut d = Did::default();
         (0..=RESULTS).for_each(|_| d.note(&call("read", "{}"), "x"));
+        d.note(&call("symbols", "{}"), "x");
+        assert!(!d.web);
         assert!(d.cut, "one was dropped");
         for (tool, args) in [("get_app_state", "{}"), ("mail__list", "{}"), ("bash", r#"{"command":"curl https://a.b"}"#)] {
             let mut d = Did::default();
             d.note(&call(tool, args), "x");
             assert!(d.web, "{}", tool);
         }
+        let mut d = Did::default();
+        d.note(&call("crop_image", r#"{"path":"a.png"}"#), "x");
+        assert!(!d.web, "the user's own file, like read");
         let llama = Config { engine: crate::engine::Model { start: crate::engine::Start::LlamaServer { script: "x.sh".into(), file: None }, ..Default::default() }, ..cfg() };
         assert!(!may_check(&llama, &[]));
     }

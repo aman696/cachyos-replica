@@ -18,6 +18,9 @@ pub(super) fn chat_tool_defs(cfg: &Config, mcp: &[json::Val]) -> Option<json::Va
     let full = cfg.tools == ToolScope::Full;
     let mut v = crate::web::tool_defs().as_arr().unwrap_or(&[]).to_vec();
     v.extend(if full { crate::agent::tool_defs() } else { crate::agent::readonly_tool_defs() });
+    if cfg.terminals().is_some() {
+        v.extend(crate::agent::terminal_defs());
+    }
     if cfg.mem().is_some() {
         v.extend(if full { crate::memory::tool_defs() } else { crate::memory::readonly_tool_defs() });
     }
@@ -26,6 +29,9 @@ pub(super) fn chat_tool_defs(cfg: &Config, mcp: &[json::Val]) -> Option<json::Va
             v.extend(crate::schedule::tool_defs());
         }
         v.extend_from_slice(mcp);
+        // Last, so that the engine keeps what stands before it. It stays while the goal is paused or over: each change of the
+        // tools makes the engine read the whole chat again.
+        v.extend(cfg.goal.is_some().then(crate::goal::tool_def));
     } else {
         v.retain(|d| allowed(cfg, tool_name(d)));
     }
@@ -81,7 +87,7 @@ pub(super) fn chat_system(cfg: &Config) -> String {
     let gui = if gui_allowed(cfg) { GUI_RULES } else { "" };
     format!(
         "You are Qwen, a capable AI agent running locally on the user's Linux laptop (CachyOS). Today (UTC): {}. Working directory: {}.\n\
-         You have full access to the laptop: bash (run any shell command), read, write and edit files; find files with glob and text with grep. Use them to actually do what the user asks, \
+         You have full access to the laptop: bash (run any shell command), read, write and edit files; find files with glob, text with grep, and functions and types in source code with symbols. Use them to actually do what the user asks, \
          check the result, and fix problems yourself. Prefer small steps and look before you change things.\n\
          When tests fail, read all of the failing output, then make the smallest edit that fixes the cause; do not rewrite from scratch. \
          Never say that code works or is verified unless you ran it end to end with bash and saw it work; otherwise say what you did not check. \
@@ -121,6 +127,15 @@ pub(super) fn chat_msgs(cfg: &Config, history: &[Turn]) -> Vec<json::Val> {
 /// The prompt with kestrel's own remarks. They are here and not in the system prompt: a changed start would make the
 /// engine read the whole chat again.
 pub(super) fn user_text(cfg: &Config, prompt: &str) -> String {
+    let mut s = with_remarks(cfg, prompt);
+    // only here: the chat keeps the bare prompt, so there is never more than one checklist in it
+    if let Some(b) = super::goal::block(cfg) {
+        s.push_str(&format!("\n\n{}", b));
+    }
+    s
+}
+
+fn with_remarks(cfg: &Config, prompt: &str) -> String {
     let mut s = prompt.to_string();
     if cfg.tools == ToolScope::None {
         return s; // the remarks are about tools
@@ -192,7 +207,7 @@ mod tests {
         let defs = chat_tool_defs(&Config { chat: true, ..Default::default() }, &[]).unwrap();
         let web = crate::web::tool_defs();
         let names: Vec<&str> = defs.as_arr().unwrap().iter().map(tool_name).skip(web.as_arr().unwrap().len()).collect();
-        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image", "symbols"]);
         assert!(["search", "open", "find"].iter().all(|n| web.as_arr().unwrap().iter().any(|d| tool_name(d) == *n)));
         assert!(chat_system(&Config::default()).contains("open_result") && !chat_system(&Config::default()).contains("recall"));
         const { assert!(CHAT_MAX_STEPS >= 30) };

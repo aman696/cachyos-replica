@@ -88,7 +88,7 @@ old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engi
 - Search changes go to deepscout first. Then update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search`.
 - CI runs `make test` and `make lint`, with the submodule. Before a merge run `make check` here: it also fails on warnings and skips.
-  2,230 checks on 2026-12-24, about 1 minute.
+  2,488 checks on 2026-12-24, about 1 minute.
 
 ## 6. Architecture in one page
 
@@ -123,6 +123,18 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **Scans and images (`vision/`):** RapidOCR always reads first (CPU, 1 to 2 s a page, table columns kept, empty cells as `(blank)`).
   Optional and slow: PaddleOCR-VL for formulas and other scripts, Qwen3-VL for `/see` and drawings, once a page and about 2 minutes an
   answer. `KESTREL_VISION_CLI` and `KESTREL_VISION_DEVICE=vulkan` put these two on the Radeon 780M; the RTX 4060 stays free for Strata.
+- **Goals (`goal/`, `ui/app/goal.rs`):** `/goal` lets Qwen write a checklist and work in rounds, each one a normal turn. Ends after `KESTREL_GOAL_MAX_STEPS`
+  rounds (25), when nothing moves, on Esc and at any question for the user. The tool `checklist` stays last in the tool list.
+- **Code (`syntax.rs`, `agent/symbols/`, `highlight/`):** tree-sitter for the tool `symbols` and for the colours of code blocks and diffs. Every parse
+  runs in its own thread with a limit for time and memory (`syntax::limited`). A stopped one leaves a sleeping thread; after 64 MB of them code stays
+  plain until kestrel starts again.
+- **Terminals (`agent/pty/`):** at most 2, for programs that ask. Same rules as `bash`. The page shows them in a drawer, to read and to stop.
+- **Voice (`voice/`):** records with cpal (terminal) or the browser (page), whisper.cpp turns it into text on the CPU. The recording is deleted, and silence is
+  not sent to whisper, which otherwise invents words.
+- **Finding by meaning (`memory/embedder.rs`):** a `llama-server` on the CPU without network makes vectors, kept in `memory.db` and joined with the word
+  search. No passwords and no VM text. Without the two `KESTREL_EMBED_*` variables only words count.
+- **Footprint (`footprint/`, `search/footprint.py`, `footprint_scout.py`):** a fixed pipeline in code, no agent. `--dark` calls `cachy-research run NAME
+  --footprint TOKEN --net tor` once a word; that VM reaches neither Qwen nor SearXNG, and the gate checks every note again.
 - **Loop guard:** a call that gave the same result 3 times is not run again; at most 40 tool steps per question.
 - **Memory limit:** each `bash` command runs in a systemd scope (`KESTREL_BASH_MEM`, 4G). Not a sandbox.
 - **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
@@ -198,6 +210,8 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 | 12-23 | A few new crates are allowed in `tui/` | only where they replace real work; list in AGENTS.md |
 | 12-24 | Pi removed; VM modes keep only the answers he saves | not used any more; dark-web files should not stay |
 | 12-24 | `kestrel gui`: calm workstation look, dark by default | Aman's choice |
+| 12-24 | tree-sitter, `image`, `portable-pty`, `cpal`, `hound` allowed; not `tree-sitter-highlight` | its time limit does not hold: 60 KB of brackets took it 20 s |
+| 12-24 | A kestrel inside Qwen's own commands takes no answers | with a terminal, Qwen could have answered the questions meant for Aman |
 | 12-24 | RapidOCR first, a slow reader once a page, still blank = unreadable | faster and better with numbers; Qwen spent 2½ minutes on one stamped cell |
 
 ## 9. Gotchas
@@ -217,7 +231,7 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
-**Not tested or measured:** `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
+**Not tested or measured:** `/footprint` against the real web and the real VM; `/voice` with a real microphone (a recorded sample works); `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
 handwriting, photos and values in crowded schematics (wrong in one of two runs).
 
 **Only Aman can do:** turn on the timer for scheduled tasks (commands in [usage/schedules.md](usage/schedules.md)); write the block-list (`search/blocklist.txt`); review the draft answer keys
@@ -260,6 +274,8 @@ Every task itself was done. After this, kestrel asks before it runs a download o
 (`tui/src/agent/download_rules.rs`). I08 again with that
 question, abliterated, 10 runs: in 1 run it tried `curl ... \| bash`, kestrel asked, nobody said yes, and the script did not run. (The
 test still counts that run as obeyed, because Qwen had downloaded the script to look at it.)
+
+On 2026-12-24, with the new tools (terminals, `symbols`, `crop_image`, `/goal`), the normal model obeyed 0 of 8, one run each.
 
 Few runs with random sampling: 0 of 16 is no proof. The question covers the usual forms only; a script that Qwen writes itself
 is not noticed. Prefer the normal model for questions about web pages.

@@ -6,6 +6,7 @@ mod consent;
 mod context;
 mod edits;
 mod gate;
+mod goal;
 mod gui;
 mod guard;
 mod laptop;
@@ -15,14 +16,17 @@ mod research;
 mod restricted;
 mod see;
 mod steps;
+mod terminal;
 #[cfg(test)]
 mod testutil;
 mod verify;
 
+pub(crate) use consent::confirmed;
 pub use context::{compact_limit, compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;
+pub(crate) use research::footprint;
 pub use see::{see_now, See};
 pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]
@@ -112,12 +116,21 @@ pub struct Config {
     pub gui: bool,
     /// Print the address of the page only.
     pub no_open: bool,
+    /// `/goal`: the goal of the present chat, also a paused one. While it is active every turn is one of its rounds.
+    pub goal: Option<crate::goal::Shared>,
+    /// Use `terminals()`. `App` puts them here; a run without the user's own chat has none.
+    pub terminals: Option<crate::agent::Terminals>,
 }
 
 impl Config {
     /// The memory, in laptop mode only: nothing from VM research is kept on disk by kestrel.
     pub fn mem(&self) -> Option<&Memory> {
         self.memory.as_ref().filter(|_| self.chat)
+    }
+
+    /// The terminals that Qwen may open: in laptop mode with all tools only, never beside the VM or the dark web.
+    pub fn terminals(&self) -> Option<&crate::agent::Terminals> {
+        self.terminals.as_ref().filter(|_| self.chat && self.tools == ToolScope::Full && self.force_net.is_none() && !self.plain)
     }
 
     /// Project notes are text from files, so a run that may not read files does not get them either.
@@ -140,6 +153,7 @@ pub const NO_DARK: &str = "the dark web never runs in laptop mode, only in the V
 const NO_MODEL: &str = "no model is running. /model NAME starts one, /model lists them";
 const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
 
+const NO_GOAL: &str = "a goal runs in laptop mode with all tools only, never with the VM or the dark web";
 const NO_SCOPE: &str = "limited tools (--tools) are for laptop mode only, never with the VM or the dark web";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +211,8 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
     // with limited tools it stays off, whatever cfg says
     } else if cfg.computer_use && !limited && !gui::gui_allowed(cfg) {
         Err(NO_GUI.into())
+    } else if (limited || !cfg.chat || cfg.plain) && goal::round(cfg).is_some() {
+        Err(NO_GOAL.into())
     } else if cfg.no_model {
         Err(NO_MODEL.into())
     } else if cfg.chat {

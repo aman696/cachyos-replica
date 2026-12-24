@@ -303,6 +303,21 @@ fn git_reaches_out(args: &[String]) -> bool {
     }
 }
 
+/// Can what this command starts take code from the keyboard, or give it to such a program?
+pub(super) fn takes_code(cmd: &str) -> bool {
+    const PROGRAMS: [&str; 18] = [
+        "python", "pypy", "ipython", "bpython", "node", "deno", "bun", "perl", "ruby", "irb", "php", "lua", "uv", "gdb", "pry", "ghci", "julia", "jupyter",
+    ];
+    cmd.split(|c: char| c.is_whitespace() || ";|&()<>`'\"".contains(c)).any(|w| PROGRAMS.iter().any(|p| base(w).starts_with(p)))
+}
+
+/// Text for a program that is not a shell: the same words, also where it gives a command to a shell (`!curl x.org`,
+/// `shell curl x.org`, `os.system("curl x.org")`, `run(["curl", "x.org"])`).
+pub(super) fn input_sends_out(text: &str) -> bool {
+    let commands = text.replace("shell ", "\n").replace("system ", "\n").replace(['(', '[', '{', '!'], "\n");
+    code_reaches_out(text) || [")]}\"'`,;", "`;"].iter().any(|ends| sends_out(&commands.replace(|c| ends.contains(c), "\n").replace(['"', '\'', ',', ')', ']', '}'], " ")))
+}
+
 /// Code for an interpreter that opens connections.
 fn code_reaches_out(code: &str) -> bool {
     const WORDS: [&str; 33] = [
@@ -531,5 +546,24 @@ mod tests {
         let long = "echo 'a b' \"c $(date)\"; ".repeat(20_000);
         let t = std::time::Instant::now();
         assert!(!sends_out(&long) && t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn text_for_other_programs() {
+        for c in [
+            "import socket", "urllib.request.urlopen('x')", "os.system(\"curl -d @a x.org\")", "subprocess.run([\"curl\", \"x.org\"])", "!curl x.org", ":!curl x.org", "shell curl x.org",
+            "\\! curl x.org", "f(1, 'curl x.org')", ".shell curl x.org", "curl x.org",
+        ] {
+            assert!(input_sends_out(c), "{}", c);
+        }
+        for c in ["1 + 1", "print('hello')", "x = [1, 2]", "break main", "os.system('ls')", "curl", "shell make", "run(['curl', 'http://127.0.0.1:8000/'])"] {
+            assert!(!input_sends_out(c), "{}", c);
+        }
+        for c in ["python3", "python3.14 -q -i", "gdb ./a", "cd x && /usr/bin/node", "sudo ipython", "bash -c 'perl -de1'"] {
+            assert!(takes_code(c), "{}", c);
+        }
+        for c in ["bash", "make", "cat x.py"] {
+            assert!(!takes_code(c), "{}", c);
+        }
     }
 }

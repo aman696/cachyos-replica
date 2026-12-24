@@ -45,19 +45,27 @@ impl Capped {
     }
 }
 
+/// `start` with the memory limit, if there can be one: then also the limit and the name of its scope. The caller adds the
+/// arguments of bash. Terminals start the same way.
+pub(super) fn start_bash(mem: Option<&str>, start: &[&str]) -> (Command, Option<(String, String)>) {
+    let fuse = mem.filter(|_| fuse_works()).map(|m| (m.to_string(), new_unit()));
+    let mut c = match &fuse {
+        Some((mem, unit)) => fused_bash(mem, unit, start),
+        None => {
+            let mut c = Command::new(start[0]);
+            c.args(&start[1..]);
+            c
+        }
+    };
+    c.env(super::inside::MARK, "1");
+    (c, fuse)
+}
+
 impl Agent {
     /// Ok(output) for exit 0; Err(output + exit code) otherwise.
     pub(super) fn bash(&self, cmd: &str, cancel: &AtomicBool) -> Result<String, String> {
-        let fuse = self.mem.as_deref().filter(|_| fuse_works()).map(|m| (m, new_unit()));
         let start = root::bash(cmd);
-        let mut c = match &fuse {
-            Some((mem, unit)) => fused_bash(mem, unit, start),
-            None => {
-                let mut c = Command::new(start[0]);
-                c.args(&start[1..]);
-                c
-            }
-        };
+        let (mut c, fuse) = start_bash(self.mem.as_deref(), start);
         c.arg("-c").arg(format!("exec 2>&1\n{}", cmd));
         let (text, code) = self.run_command(c, cancel, fuse.as_ref().map(|f| f.1.as_str()));
         let silent = text.is_empty();

@@ -1,8 +1,10 @@
 //! kestrel screen layout (ratatui): header, transcript, waiting messages, input box, hint line, confirm popup.
 
 use super::app::{App, Block};
+use crate::highlight::{diff, Kind, Row};
 use crate::markdown::{self, Theme};
 use crate::turn::StageState;
+use crate::voice::mic::Phase;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -27,7 +29,7 @@ fn col(theme: &Theme, c: Color) -> Style {
     if theme.color { Style::default().fg(c) } else { Style::default() }
 }
 
-fn truncate(s: &str, w: usize) -> String {
+pub(super) fn truncate(s: &str, w: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
     for ch in s.chars() {
@@ -135,16 +137,24 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 out.extend(ls);
             }
             Block::Diff(t) => {
-                for l in crate::sanitize::clean(t).lines() {
-                    let st = match l.as_bytes().first() {
-                        _ if l.starts_with("--- ") || l.starts_with("+++ ") => Style::default().add_modifier(Modifier::BOLD),
-                        Some(b'+') => col(&th, Color::Green),
-                        Some(b'-') => col(&th, Color::Red),
-                        Some(b'@') => th.accent(),
-                        _ => dim(),
+                for l in diff(&crate::sanitize::clean(t)) {
+                    let st = match l.row {
+                        Row::Name => Style::default().add_modifier(Modifier::BOLD),
+                        Row::Added => col(&th, Color::Green),
+                        Row::Removed => col(&th, Color::Red),
+                        Row::Hunk => th.accent(),
+                        Row::Context => dim(),
                     };
-                    let l = l.replace('\t', "    ");
-                    out.push(Line::from(Span::styled(format!("  {}", truncate(&l, (width as usize).saturating_sub(3))), st)));
+                    let mut spans = vec![Span::raw("  ")];
+                    let mut room = (width as usize).saturating_sub(3);
+                    // a green string in a red line would look like an added one: strings keep the colour of the line
+                    let pieces = l.pieces.into_iter().flatten().filter(|p| p.1 != Kind::Text);
+                    for mut s in markdown::code_spans(l.text, pieces, st, &th) {
+                        s.content = truncate(&s.content.replace('\t', "    "), room).into();
+                        room -= s.content.width();
+                        spans.push(s);
+                    }
+                    out.push(Line::from(spans));
                 }
             }
             Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
@@ -163,25 +173,46 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
     } else {
         Span::styled("engine ?".to_string(), th.warn())
     };
-    let left = Line::from(vec![
+    // also in a window that is too small for the input box
+    let mic = matches!(app.voice(), Some(Phase::On { .. })).then(|| Span::styled(" ● mic on".to_string(), col(&th, Color::Red).add_modifier(Modifier::BOLD)));
+    let left = Line::from_iter(mic.into_iter().chain([
         Span::styled(" kestrel ".to_string(), th.accent().add_modifier(Modifier::BOLD)),
         Span::styled(format!(" {} · ", app.model_label()), dim()),
         engine,
         Span::styled(format!(" · {}", app.mode_label()), dim()),
-    ]);
+    ]));
     f.render_widget(Paragraph::new(left), area);
     let context = Some(app.context_label()).filter(|t| !t.is_empty()).map(|t| format!("ctx {}", t));
     let speed = app.last_usage.filter(|u| u.2 > 0.0).map(|(_, ct, secs)| format!("{:.0} tok/s", ct as f64 / secs));
-    let right: Vec<_> = context.into_iter().chain(speed).collect();
+    let right: Vec<_> = app.terminals_label().into_iter().chain(context).chain(speed).collect();
     if !right.is_empty() {
         let right = Line::from(Span::styled(format!("{} ", right.join(" · ")), dim()));
         f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
     }
 }
 
+/// On the edge of the input box: what `/voice` is doing.
+fn voice_title(app: &App) -> Option<(String, Style)> {
+    const BARS: usize = 8;
+    let on = col(&app.theme, Color::Red).add_modifier(Modifier::BOLD);
+    Some(match app.voice()? {
+        Phase::Opening => (" turning the microphone on… (esc to stop) ".into(), on),
+        Phase::On { secs, level } => {
+            let n = (level * BARS as f32).ceil() as usize;
+            let bars = "▮".repeat(n.min(BARS)) + &"▯".repeat(BARS.saturating_sub(n));
+            (format!(" ● microphone on {}s {} enter done · esc throw away ", secs as u32, bars), on)
+        }
+        Phase::Reading { secs } => (format!(" reading your words… {}s (esc to stop) ", secs as u32), app.theme.accent()),
+        Phase::Closing => (" closing the recording… ".into(), dim()),
+    })
+}
+
 fn input_box(app: &App, area: Rect, f: &mut Frame) {
     let th = app.theme;
-    let blk = Frame_::bordered().border_type(BorderType::Rounded).border_style(if app.busy { dim() } else { th.accent() });
+    let mut blk = Frame_::bordered().border_type(BorderType::Rounded).border_style(if app.busy { dim() } else { th.accent() });
+    if let Some((title, style)) = voice_title(app) {
+        blk = blk.title(Span::styled(title, style)).border_style(style);
+    }
     let inner = blk.inner(area);
     f.render_widget(blk, area);
     let iw = inner.width as usize;
@@ -315,7 +346,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     let in_rows = app.input.split('\n').count().clamp(1, 5) as u16;
     // the chat keeps a line of its own
-    let above = waiting(app, area.width, area.height.saturating_sub(in_rows + 5) as usize);
+    let room = area.height.saturating_sub(in_rows + 5) as usize;
+    let wait = waiting(app, area.width, room);
+    let mut above = super::goal_bar::lines(app, area.width, room - wait.len());
+    above.extend(wait);
     let [top, body, wait, inp, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -405,6 +439,22 @@ mod tests {
             assert!(s.contains("  -old ") && s.contains("  +new") && s.contains("@@ -1 +1 @@") && !s.contains("aGk"), "{}", s);
             let green = t.backend().buffer().content().iter().any(|x| x.symbol() == "+" && x.fg == Color::Green);
             assert_eq!(green, color);
+        }
+    }
+
+    #[test]
+    fn view_diff_colours_hide_no_change() {
+        let mut app = App::new(Config::default());
+        app.theme.color = true;
+        app.blocks.push(Block::Diff("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-if \"old\":\t1\n+if \"new\": 日本日本日本日本日本日本\n".into()));
+        let lines = transcript(&app, 30);
+        let row = |sign: &str| lines.iter().find(|l| l.spans.iter().map(|s| &*s.content).collect::<String>().starts_with(&format!("  {}if", sign))).unwrap();
+        for (sign, c) in [("-", Color::Red), ("+", Color::Green)] {
+            let r = row(sign);
+            assert!(r.width() <= 29, "{:?}", r);
+            assert!(r.spans[1].content == sign && r.spans[1].style.fg == Some(c), "{:?}", r);
+            assert!(r.spans.iter().any(|s| s.content == "if" && s.style.fg == Some(Color::Magenta)), "{:?}", r);
+            assert!(r.spans.iter().any(|s| s.content.contains('"') && s.style.fg == Some(c)), "{:?}", r);
         }
     }
 
@@ -547,6 +597,28 @@ mod tests {
         assert!(s[6].contains("Commands wait until Qwen is done") && s[7].contains("Queued (1): later") && s[9].contains("> /clear"), "{:?}", s);
         app.busy = false;
         assert!(!drawn(&mut app, 80, 12).join("\n").contains("Commands wait"));
+    }
+
+    #[test]
+    fn view_the_microphone_is_seen_while_it_is_on() {
+        use crate::voice::testutil::{installed, tools, FakeMic};
+        let f = installed("view", "x");
+        let mut app = App::new(Config { chat: true, ..Default::default() }).with_voice(FakeMic::hearing(1.0), tools(&f));
+        app.input = "a draft".into();
+        assert!(!drawn(&mut app, 80, 12).join("\n").contains("mic"));
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        while !matches!(app.voice(), Some(Phase::On { .. })) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let s = drawn(&mut app, 80, 12);
+        assert!(s[8].starts_with("╭ ● microphone on 0s ▮▮▮▮▮▮▮▮ enter done · esc throw away ─") && s[9].contains("> a draft") && s[0].starts_with(" ● mic on kestrel"), "{:?}", s);
+        assert!(drawn(&mut app, 30, 6).join("\n").contains("● microphone on"));
+        assert!(drawn(&mut app, 11, 3)[0].contains("● mic on"), "no room for the input box");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        while !app.tick_voice() {
+            assert!(!drawn(&mut app, 80, 12).join("\n").contains("microphone on"));
+        }
+        assert!(!drawn(&mut app, 80, 12).join("\n").contains("recording"));
     }
 
     #[test]

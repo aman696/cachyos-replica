@@ -58,10 +58,14 @@ pub struct ChatFiles {
     pub files: Vec<Made>,
 }
 
-/// Length and FNV-1a of the content. Not `DefaultHasher`: it may be another one in the next kestrel.
-fn mark_of(data: &[u8]) -> String {
-    let h = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
-    format!("{}-{:016x}", data.len(), h)
+/// FNV-1a. Not `DefaultHasher`: it may be another one in the next kestrel.
+pub(super) fn hash(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Length and hash of the content.
+pub(super) fn mark_of(data: &[u8]) -> String {
+    format!("{}-{:016x}", data.len(), hash(data))
 }
 
 /// Does this answer have a code block of a kind that the side panel can show?

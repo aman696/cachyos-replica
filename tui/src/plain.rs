@@ -6,6 +6,7 @@ use crate::engine::{self, Model};
 use crate::harness::{RouteDecision, Turn};
 use crate::model::{self, Switcher};
 use crate::turn::{self, Config, ToolScope, TurnEvent};
+use crate::ui::app::rules;
 use crate::{compact, opener, sanitize};
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,10 @@ use std::thread;
 /// `kestrel PROMPT`: one answer. Returns the exit code.
 pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     let p = cfg.prompt.join(" ");
+    if let Err(e) = no_footprint(cfg, &p) {
+        let _ = writeln!(io::stderr(), "kestrel: {}", e);
+        return 1;
+    }
     match plain_turn(cfg, &p, &mut Vec::new(), stop) {
         Ok(_) => {
             if !restricted(cfg) && io::stdin().is_terminal() && opener::OPENER.lock().unwrap().is_running() {
@@ -54,6 +59,10 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
             };
             continue;
         }
+        if let Err(e) = no_footprint(&cfg, &trimmed) {
+            let _ = writeln!(io::stderr(), "kestrel: {}", e);
+            continue;
+        }
         match plain_turn(&cfg, &trimmed, &mut history, stop) {
             Ok((_d, ans)) => {
                 history.push(Turn {
@@ -67,6 +76,14 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
         }
     }
     0
+}
+
+/// `/footprint` needs a user who reads its question. As a question to Qwen the line would be kept in the chat.
+fn no_footprint(cfg: &Config, line: &str) -> Result<(), String> {
+    match crate::footprint::command(line) {
+        Some(_) => rules::footprint(&Config { plain: true, ..cfg.clone() }, false).map(drop),
+        None => Ok(()),
+    }
 }
 
 /// `/model` or `/model NAME`: the name, or nothing.
@@ -199,6 +216,9 @@ fn print_events(
 /// Run one turn on a worker thread and print it in plain mode. `stop` (Ctrl-C, SIGTERM, SIGHUP) cancels the turn, so
 /// its commands and scout VM are stopped and main still cleans up.
 fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
+    if prompt.split_whitespace().next() == Some("/goal") {
+        return Err("/goal works on the full screen and in kestrel gui only, where you see its rounds and can stop them.".into());
+    }
     let (tx, rx) = mpsc::channel();
     let before = history.clone();
     let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -254,6 +274,10 @@ fn confirm(cfg: &Config, summary: &str, stop: &'static AtomicBool) -> bool {
         let _ = writeln!(io::stderr(), "  ⎿ declined, because this run may not ask: {}", sanitize::clean(summary).replace('\n', " "));
         return false;
     }
+    if crate::agent::inside::is_inside() {
+        let _ = writeln!(io::stderr(), "  ⎿ declined. {}", crate::agent::inside::WHY);
+        return false;
+    }
     cli_confirm(summary, stop)
 }
 
@@ -268,6 +292,21 @@ fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
 mod tests {
     use super::*;
     use crate::model::testutil::{find, Fake};
+
+    #[test]
+    fn plain_mode_has_no_goals() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        assert!(plain_turn(&Config::default(), "/goal make it", &mut Vec::new(), &STOP).unwrap_err().contains("/goal works"));
+    }
+
+    #[test]
+    fn a_footprint_never_runs_or_goes_to_qwen_here() {
+        let mem = Some(crate::memory::Memory::open(std::env::temp_dir().join("kestrel-plain-footprint")));
+        let cfg = Config { chat: true, memory: mem, prompt: vec!["/footprint".into(), "janex".into()], port: 1, ..Default::default() };
+        assert!(no_footprint(&cfg, "/OSINT janex").is_err_and(|e| e.contains("not in plain mode")) && no_footprint(&cfg, "/footprints").is_ok());
+        static STOP: AtomicBool = AtomicBool::new(false);
+        assert_eq!(run_prompt(&cfg, &STOP), 1);
+    }
 
     #[test]
     fn plain_mode_compacts_its_history() {

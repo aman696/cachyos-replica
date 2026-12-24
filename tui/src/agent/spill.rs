@@ -1,5 +1,6 @@
 //! Long output of `bash` and `grep`: Qwen gets a part of it, and the whole in a file that it can search and read in parts.
-//! The files lie in ~/.cache/kestrel/output/PID, for the user only, until kestrel ends.
+//! The files lie in ~/.cache/kestrel/output/PID, for the user only, until kestrel ends. Beside them are the pictures of
+//! `crop_image`, until the chat is cleared.
 
 use super::{Agent, OUT_CAP};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -21,7 +22,21 @@ fn root() -> Option<PathBuf> {
 
 /// The folder of this kestrel.
 pub(super) fn folder() -> Option<PathBuf> {
-    Some(root()?.join(std::process::id().to_string()))
+    let own = root()?.join(std::process::id().to_string());
+    // tests run side by side in one process, each in a thread with its name
+    Some(if cfg!(test) { own.join(std::thread::current().name().unwrap_or("worker")) } else { own })
+}
+
+/// Where `crop_image` keeps its pictures.
+pub(crate) fn crops() -> Option<PathBuf> {
+    Some(folder()?.join(crate::vision::CROPS))
+}
+
+/// Remove them: the chat they belong to is over.
+pub fn forget_crops() {
+    if let Some(d) = crops() {
+        let _ = fs::remove_dir_all(d);
+    }
 }
 
 /// Remove the files of this kestrel, at its end, and those of others that were killed.

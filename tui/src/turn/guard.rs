@@ -25,7 +25,7 @@ pub(super) struct LoopGuard {
 
 impl LoopGuard {
     /// Arguments as parsed JSON: spaces and the order of the keys make no difference.
-    fn key(c: &engine::ToolCall) -> (String, String) {
+    pub(super) fn key(c: &engine::ToolCall) -> (String, String) {
         (c.name.clone(), json::parse(&c.arguments).map_or_else(|_| c.arguments.trim().to_string(), |v| v.to_json()))
     }
 
@@ -50,7 +50,8 @@ impl LoopGuard {
     }
 
     pub(super) fn limit(&self, c: &engine::ToolCall) -> u32 {
-        let waits = c.name == "wait_for" || (c.name == "bash" && c.arguments.contains("sleep"));
+        // a debugger gets the same command again and again, and a terminal is looked at until something comes
+        let waits = matches!(c.name.as_str(), "wait_for" | "pty_send" | "pty_read") || (c.name == "bash" && c.arguments.contains("sleep"));
         if waits || acts_on_window(&c.name) || self.timed.get(&Self::key(c)) == Some(&0) { SAME_MAX_LOOSE } else { SAME_MAX }
     }
 
@@ -58,10 +59,10 @@ impl LoopGuard {
         self.row.clear();
         let key = Self::key(c);
         // (wait_for may say how long it took)
-        let h = hash(&steady(result, matches!(c.name.as_str(), "bash" | "wait_for")));
+        let h = hash(&steady(result, c.name == "wait_for" || runs(&c.name)));
         // 0: two good results of a command differed only in their times
         let raw = hash(result).max(1);
-        if c.name == "bash" && !result.starts_with("Error") {
+        if runs(&c.name) && !result.starts_with("Error") {
             let only_times = self.seen.get(&key).is_some_and(|s| s.0 == h);
             self.timed.entry(key.clone()).and_modify(|r| *r = if only_times && *r != raw { 0 } else { raw }).or_insert(raw);
         }
@@ -75,17 +76,22 @@ impl LoopGuard {
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall" | READ_OCR) || (c.name == "wait_for" && !self.seen.contains_key(&key));
-        if !looks && (c.name == "bash" || !result.starts_with("Error")) {
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        if !looks && (runs(&c.name) || !result.starts_with("Error")) {
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
         self.seen.insert(key, (h, 1));
     }
 }
 
+/// Does this tool run commands?
+fn runs(tool: &str) -> bool {
+    matches!(tool, "bash" | "pty_open" | "pty_send")
+}
+
 /// A result without what differs from run to run: spaces and, in the output of commands, how long something took
 /// ("0.36s", "12 ms", "0m0.012s").
-fn steady(result: &str, times: bool) -> String {
+pub(super) fn steady(result: &str, times: bool) -> String {
     const UNITS: [&str; 9] = ["ns", "us", "µs", "ms", "s", "sec", "secs", "second", "seconds"];
     let mut out = String::with_capacity(result.len());
     let mut words = result.split_whitespace().peekable();
@@ -128,6 +134,8 @@ mod tests {
         g.note(&ocr, "text 2");
         g.note(&ocr, "text 2");
         assert!(g.blocks(&ocr));
+        g.note(&call("crop_image", r#"{"path":"a.png"}"#), "Crop saved as x");
+        assert!(g.blocks(&bash), "a part of a picture is only a look, too");
     }
 
     #[test]

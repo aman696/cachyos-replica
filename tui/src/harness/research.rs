@@ -168,6 +168,18 @@ pub fn run_cachy_research(
     (job_dir, gate, last_err)
 }
 
+/// `/footprint --dark`: is this one word mentioned on onion pages? A run needs neither Qwen nor the search engine VM.
+/// The word is checked here once more, right before it leaves. Err: nothing was started.
+pub fn run_footprint(repo_root: &Path, name: &str, token: &str, cancel: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<(PathBuf, Val, Option<String>), String> {
+    let token = crate::footprint::single(token)?;
+    let mut cmd = Command::new(repo_root.join("bin/cachy-research"));
+    cmd.args(["run", name, "--footprint", token, "--net", "tor"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let last_err = follow_run(cmd.spawn().map_err(|e| format!("failed to start cachy-research: {}", e))?, cancel, status);
+    let job_dir = jobs_root().join(name);
+    let gate = read_gate(&job_dir);
+    Ok((job_dir, gate, last_err))
+}
+
 pub fn run_research_subcmd(repo_root: &Path, sub: &str, name: &str) -> bool {
     Command::new(repo_root.join("bin").join("cachy-research"))
         .args([sub, name])

@@ -98,18 +98,29 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #quiet { display: flex; align-items: center; gap: 2px; min-height: 32px; margin-top: 4px; font-size: 14px; color: var(--soft); }
 #quiet button { white-space: nowrap; }
 #quiet > button:not(.icon) { padding: 4px 8px; }
-#quiet > button:hover:not(:disabled, #send) { background: var(--tint); color: var(--ink); }
+#quiet button:hover:not(:disabled, #send) { background: var(--tint); color: var(--ink); }
 :is(#mode, #model, #think)::after { content: "▾"; content: "▾" / ""; margin-left: 5px; font-size: 11px; }
 #mode b { font-weight: 500; color: var(--ink); }
 #mode .dot { margin-right: 7px; vertical-align: 1px; }
 .dusk #mode b { color: var(--amber-ink); }
 #model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 #quiet #hint, #quiet #context.low { color: var(--accent); }
 #context { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 #quiet #stop { padding: 4px 12px; margin-left: 4px; border: 1px solid var(--edge); font-weight: 500; color: var(--ink); }
 #send { width: 32px; height: 32px; margin-left: 4px; border-radius: 9px; background: var(--fill); color: var(--on-accent); }
 #send:hover:not(:disabled) { background: color-mix(in srgb, var(--fill) 86%, #000); color: var(--on-accent); }
 #send:disabled { background: var(--tint); color: var(--soft); opacity: 1; }
+/* While it listens: this must be seen at once. */
+#speak { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 4px; font-size: 14px; }
+#speak .dot { width: 9px; height: 9px; background: var(--soft); }
+#speak[data-is=on] .dot { background: var(--red); animation: pulse 1.4s ease-in-out infinite; }
+#speak-time { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#speak-no { margin-left: auto; }
+#speak-level { flex: 1; display: flex; align-items: center; justify-content: end; gap: 2px; height: 18px; overflow: hidden; }
+#speak-level i { flex: none; width: 3px; height: 15%; border-radius: 2px; background: var(--red); forced-color-adjust: none; }
+#speak:not([data-is=on]) .dot { animation: pulse 1.4s ease-in-out infinite; }
+#speak[data-is=on] ~ #quiet #mic { color: var(--red); }
 #say { min-height: 28px; padding: 4px 14px; font-size: 13.5px; color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 #say.bad { color: var(--bad); }
 #dock > #jump { position: absolute; left: 50%; translate: -50%; bottom: calc(100% + 8px); width: auto; padding: 4px 12px; font-size: 13.5px; background: var(--raised); border: 1px solid var(--edge); border-radius: 99px; }
@@ -123,6 +134,46 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #queue .icon { width: 28px; height: 28px; }
 #queue .icon svg { width: 14px; height: 14px; }
 #queue button:focus-visible { outline-offset: -2px; }
+/* The goal that Qwen works towards: one line here, its steps in the panel. The yellow is that of a question. */
+#goal { display: flex; align-items: center; gap: 2px; margin-bottom: 8px; padding: 2px 4px 2px 2px; border: 1px solid var(--hair); border-radius: 10px; font-size: 14px; }
+#goal-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+#goal-open:hover { background: var(--tint); }
+#goal-open svg { width: 16px; height: 16px; color: var(--soft); }
+#goal:is([data-state=planning], [data-state=running]) #goal-open svg { color: var(--accent); }
+#goal[data-state=done] #goal-open svg { color: var(--good); }
+#goal b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+#goal span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+#goal[data-state=needs] { border-color: var(--eye); box-shadow: inset 3px 0 0 var(--eye); }
+#goal[data-state=needs] :is(span, svg) { color: var(--ink); }
+#goal[data-state=needs] span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+#goal-flip { padding: 4px 10px; font-weight: 500; }
+#goal-flip:hover { background: var(--tint); }
+#goal[data-state=needs] #goal-flip { background: var(--fill); color: var(--on-accent); }
+/* Qwen's terminals: one line, which opens to what they print. */
+#terms { container-type: inline-size; margin-bottom: 8px; border: 1px solid var(--hair); border-radius: 10px; background: var(--raised); overflow: hidden; font-size: 14px; color: var(--soft); }
+#term-bar { display: flex; flex: none; align-items: center; gap: 4px; min-height: 36px; padding: 3px 4px; }
+#term-bar button { padding: 3px 8px; white-space: pre; }
+#term-bar button:hover:not(:disabled) { background: var(--tint); }
+#term-bar button:focus-visible { outline-offset: -2px; }
+#term-open, #term-tabs, #term-tabs button { display: flex; min-width: 0; }
+#term-open { flex: 0 1 auto; }
+#terms:not(.open) #term-open { flex: 1; }
+#term-open::before { content: "▸"; content: "▸" / ""; flex: none; width: 12px; margin-right: 5px; text-align: center; font-size: 12px; line-height: 21px; transition: rotate .12s; }
+.open #term-open::before { rotate: 90deg; }
+#term-bar :is(bdi, .all) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#term-bar bdi { color: var(--ink); }
+#term-bar span:not(.all) { flex: none; }
+#term-tabs { gap: 2px; }
+@container (max-width: 520px) { #term-bar { flex-wrap: wrap; } #term-tabs { order: 1; flex: 0 0 100%; flex-wrap: wrap; } }
+#term-tabs [aria-selected=true] { background: var(--tint); }
+#term-bar #term-stop { flex: none; margin-left: auto; padding-inline: 12px; border: 1px solid var(--edge); color: var(--ink); }
+#term-out { flex: 0 1 auto; min-height: 0; height: min(14lh + 20px, 35vh); padding: 10px 14px; overflow: auto; overflow-anchor: none; border-top: 1px solid var(--hair); background: var(--well); color: var(--ink); font: 13px/1.5 var(--code); tab-size: 8; white-space: pre-wrap; overflow-wrap: anywhere; }
+#term-out.blank { color: var(--soft); }
+#term-out:focus-visible { outline-offset: -2px; }
+/* In a low window the output gives way, not the input. */
+#dock:has(> #terms.open) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#dock:has(> #terms.open) > * { flex: none; }
+#dock > #terms.open { flex: 0 1 auto; min-height: 36px; display: flex; flex-direction: column; }
 #files { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 #files:empty { display: none; }
 .file { display: flex; align-items: center; gap: 8px; padding: 3px 3px 3px 8px; font-size: 14px; max-width: 100%; border: 1px solid var(--hair); border-radius: 8px; }
@@ -238,10 +289,16 @@ details.now > summary::after { margin-left: 8px; vertical-align: 1px; }
 .code pre { padding: 12px 14px; overflow: auto; max-height: 70vh; }
 .code pre:focus-visible, .table:focus-visible, .diff pre:focus-visible { outline-offset: -2px; }
 .limited .preview { display: none; }
-.c-note { color: var(--soft); font-style: italic; }
+/* each at least 4.5:1 on the ground of code and on both grounds of a diff; a test in code.rs checks it */
+.c-note { color: light-dark(#545d6b, #9ba4b2); font-style: italic; }
 .c-str { color: light-dark(#8a3d12, #e3b18f); }
 .c-num { color: light-dark(#7a4a00, #e2c477); }
 .c-key { color: light-dark(#1d4fc4, #8db6fa); }
+.c-fn { color: light-dark(#6b3fa8, #c9a8f5); }
+.c-type { color: light-dark(#0b6068, #7ccfd4); }
+.c-const { color: light-dark(#9a2468, #f0a3c8); }
+.c-prop { color: light-dark(#3a4a66, #c0cbe0); }
+.c-attr { color: light-dark(#5d5a00, #cfcb7e); }
 .table { overflow: auto; max-width: 100%; }
 table { border-collapse: collapse; font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 22px 7px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
@@ -256,8 +313,8 @@ th { font-weight: 600; border-color: var(--edge); }
 summary .add { color: var(--good); } summary .del { color: var(--bad); }
 .diff pre { overflow: auto; max-height: 26rem; margin-top: 8px; padding: 8px 0; background: var(--well); border: 1px solid var(--hair); border-radius: 8px; }
 .diff pre div { padding: 0 14px; width: max-content; min-width: 100%; white-space: pre; }
-pre .add { background: var(--good-bg); color: var(--good); }
-pre .del { background: var(--bad-bg); color: var(--bad); }
+pre .add { background: var(--good-bg); } .add .sign { color: var(--good); font-weight: 700; }
+pre .del { background: var(--bad-bg); } .del .sign { color: var(--bad); font-weight: 700; }
 pre .name { font-weight: 700; } pre :is(.at, .ctx) { color: var(--soft); }
 .error { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { color: var(--soft); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -320,6 +377,9 @@ dialog .body > * + * { margin-top: 12px; }
 .keep { display: grid; gap: 6px; justify-items: start; }
 dialog h3 { font-size: 16px; font-weight: 500; }
 #box-body input[type=text] { width: 100%; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--sheet); }
+.fields { display: grid; gap: 4px; }
+.fields label { font-size: 14px; } .fields input + label { margin-top: 8px; }
+.check { display: block; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 22px 18px; }
 dl { display: grid; grid-template-columns: minmax(8rem, auto) 1fr; gap: 6px 20px; }
 dt { color: var(--soft); overflow-wrap: anywhere; } dd { overflow-wrap: anywhere; }
@@ -393,6 +453,35 @@ button.name:hover { background: var(--tint); }
 .pages button:hover { background: var(--tint); }
 .pages b { display: block; font-weight: 500; overflow-wrap: anywhere; }
 .pages span { font: 13px var(--code); color: var(--soft); overflow-wrap: anywhere; }
+
+#stage.goal { padding: 18px 20px 24px; }
+.goal > div { max-width: 40rem; }
+.goal h2 { font: 500 17px/1.45 var(--read); overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; margin-top: 6px; font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.goal-why { display: flex; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 8px; background: var(--well); }
+.goal-why svg { margin-top: 2px; }
+.goal-why b { font-weight: 500; }
+.goal-why p { overflow-wrap: anywhere; white-space: pre-line; }
+.goal-why p:empty { display: none; }
+.goal-why .soft { color: var(--soft); font-size: 14px; margin-top: 2px; }
+.goal ol { margin: 14px 0 0; padding: 0; list-style: none; }
+.goal li { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-top: 1px solid var(--hair); }
+.goal li > svg { margin-top: 2px; color: var(--soft); }
+.goal li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.goal li > i { flex: none; font-style: normal; font-size: 13.5px; line-height: 1.67; color: var(--soft); }
+.goal :is(.check, .goal-note) { margin-top: 2px; font-size: 13.5px; line-height: 1.45; color: var(--soft); }
+.goal-note { white-space: pre-line; }
+.goal-note summary { display: flex; font-size: inherit; white-space: pre-line; }
+.goal-note:not([open]) summary span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.goal [data-state=in_progress] > :is(svg, i) { color: var(--accent); }
+.goal [data-state=in_progress] p:first-child { font-weight: 500; }
+.goal [data-state=done] > svg { color: var(--good); }
+.goal [data-state=blocked] > :is(svg, i) { color: var(--bad); }
+.goal-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.goal-acts .btn { padding: 4px 12px; font-size: 14px; }
+[data-goal=needs] .goal-why { border-color: var(--eye); box-shadow: inset 3px 0 0 var(--eye); }
+[data-goal=done] .goal-why svg { color: var(--good); }
+@media (min-width: 900px) { #stage:is([data-goal=planning], [data-goal=running]) .goal-acts { display: none; } }      /* the line above the input has them */
 
 @media (max-width: 899px) {
   #panel { position: fixed; inset: var(--bar) 0 0; width: auto; z-index: 15; }

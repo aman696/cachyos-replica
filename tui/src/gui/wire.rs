@@ -4,12 +4,14 @@
 //! long to make again for every message.
 
 use super::artifacts::Artifacts;
+use super::code;
 use super::html;
 use super::tor::Tor;
+use crate::agent::Listed;
 use crate::json::escape_str;
 use crate::sanitize::clean;
 use crate::turn::StageState;
-use crate::ui::app::{schedule::scope, App, Block};
+use crate::ui::app::{rules, schedule::scope, App, Block};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -40,6 +42,8 @@ pub struct Wire {
     cwd: String,
     /// For the greeting; may be empty.
     user: String,
+    /// Is speech to text set up? The variables for it cannot change while kestrel runs.
+    voice: bool,
     blocks: Vec<Shown>,
     /// The JSON of each key, as it was sent last.
     state: Vec<(&'static str, String)>,
@@ -89,6 +93,12 @@ fn answer(app: &App, i: usize) -> (bool, bool) {
     (app.live_answer() != Some(i), app.laptop_block(i))
 }
 
+/// Does it stand below the line of a kept result? It is no answer of this chat: it can be copied, not asked again or saved.
+fn aside(app: &App, i: usize) -> &'static str {
+    let above = i.checked_sub(1).and_then(|j| app.blocks.get(j));
+    if matches!(above, Some(Block::Meta(t)) if t.starts_with(crate::footprint::RESULT)) { r#","aside":true"# } else { "" }
+}
+
 fn step_artifact(v: &View, i: usize, line: &str) -> Option<String> {
     v.app.laptop_block(i).then(|| v.artifacts.of_step(line)).flatten()
 }
@@ -135,7 +145,10 @@ fn block(v: &View, i: usize, html: &str) -> String {
             format!(r#"{{"k":"user","text":{}{}}}"#, text(t), turn)
         }
         Block::Log(t) => plain("log", &clean(t).replace('\n', " ")),
-        Block::Diff(t) => plain("diff", t),
+        Block::Diff(t) => {
+            let t = clean(t);
+            format!(r#"{{"k":"diff","text":{},"html":{}}}"#, escape_str(&t), escape_str(&code::diff(&t)))
+        }
         Block::Error(t) => plain("error", t),
         Block::Meta(t) => plain("note", t),
         Block::Stage { label, state, .. } => {
@@ -154,7 +167,7 @@ fn block(v: &View, i: usize, html: &str) -> String {
             format!(r#"{{"k":"step","text":{},"ok":{}{}}}"#, escape_str(failed.unwrap_or(&line)), failed.is_none(), artifact)
         }
         Block::Thinking { text: t, secs, .. } => format!(r#"{{"k":"thinking","text":{},"secs":{}}}"#, text(t.trim()), secs.map_or("null".into(), num)),
-        Block::Answer(t) if answer(v.app, i).0 => format!(r#"{{"k":"answer","html":{},"md":{}}}"#, escape_str(html), text(t)),
+        Block::Answer(t) if answer(v.app, i).0 => format!(r#"{{"k":"answer","html":{},"md":{}{}}}"#, escape_str(html), text(t), aside(v.app, i)),
         Block::Answer(_) => format!(r#"{{"k":"answer","html":{}}}"#, escape_str(html)),
     }
 }
@@ -163,7 +176,7 @@ impl Wire {
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_default();
         let user = escape_str(&name(&std::env::var("USER").unwrap_or_default()));
-        Wire { cwd: text(&cwd.to_string_lossy()), user, blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
+        Wire { cwd: text(&cwd.to_string_lossy()), user, voice: crate::voice::Tools::find().ready().is_ok(), blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
     }
 
     fn state(&self, v: &View) -> Vec<(&'static str, String)> {
@@ -198,10 +211,13 @@ impl Wire {
             ("regenerate", app.can_regenerate().to_string()),
             ("confirm", app.question().map_or_else(null, |(id, t)| format!(r#"{{"id":{},"text":{}}}"#, id, text(t.trim_end())))),
             ("queued", format!("[{}]", app.queued().iter().map(|q| format!(r#"{{"id":{},"text":{}}}"#, q.id, text(&q.text))).collect::<Vec<_>>().join(","))),
+            ("goal", app.goal_json()),
             ("artifacts", v.artifacts.list().to_json()),
             ("preview", escape_str(v.preview)),
+            ("terminals", terminals(app)),
             ("tor", tor),
             ("tor_ready", tor_ready.to_string()),
+            ("voice", self.voice.to_string()),
         ]
     }
 
@@ -275,6 +291,12 @@ impl Wire {
         }
         Some(s + "]}")
     }
+}
+
+fn terminals(app: &App) -> String {
+    let all = rules::terminals(&app.cfg).map_or(Vec::new(), |t| t.list());
+    let one = |t: &Listed| format!(r#"{{"id":{},"command":{},"alive":{},"rev":{}}}"#, t.id, text(&t.command), t.alive, t.rev);
+    format!("[{}]", all.iter().map(one).collect::<Vec<_>>().join(","))
 }
 
 fn busy_secs(app: &App) -> String {
@@ -368,6 +390,16 @@ pub mod tests {
     fn finished(answer: &str) -> TurnEvent {
         let route = crate::harness::RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
         TurnEvent::Finished { route, answer: answer.into() }
+    }
+
+    #[test]
+    fn the_page_learns_whether_speech_to_text_is_set_up() {
+        for set_up in [true, false] {
+            let mut b = Both::new(laptop());
+            b.wire.voice = set_up;
+            b.sync();
+            assert_eq!(b.page.state["voice"], Val::Bool(set_up));
+        }
     }
 
     #[test]

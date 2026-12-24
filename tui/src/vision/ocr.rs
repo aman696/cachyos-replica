@@ -2,6 +2,7 @@
 //! second a page). Without RapidOCR, PaddleOCR-VL does (1.8 GB, much slower).
 //! The same for a part of the screen, with a picture from `grim`.
 
+use super::crop::{page_of, Page};
 use super::service::{run, run_on_desktop, Job};
 use super::{copy_image, is_image, Temp, Tools, GIB};
 use crate::pdf;
@@ -21,13 +22,13 @@ const PAGE_LIMIT: Duration = Duration::from_secs(240);
 const LIGHT: &str = include_str!("light.py");
 const LIGHT_LIMIT: Duration = Duration::from_secs(60);
 /// Pixels of the long side: A4 at 150 dpi. Not a resolution, because a hostile PDF can have pages of any size.
-const LONG_SIDE: u32 = 1754;
+pub(super) const LONG_SIDE: u32 = 1754;
 
 /// Below this RapidOCR has probably met something it cannot read. Measured: clear print 0.98 and more, formulas 0.94,
 /// Hindi 0.75.
 const SURE: f64 = 0.95;
 
-const BOTH: &str = "this page has now had its fast and its slow reading. A cell or value that is still blank or obscured is unreadable: report it to the user as unreadable. Do not read, crop or render this page again for it, and do not work it out from other values. If only the slow reading has it, say that it is unconfirmed";
+pub(super) const BOTH: &str = "this page has now had its fast and its slow reading. A cell or value that is still blank or obscured is unreadable: report it to the user as unreadable. Do not read, crop or render this page again for it, and do not work it out from other values. If only the slow reading has it, say that it is unconfirmed";
 const FORMULAS: &str = "formulas lose their fractions, roots and small numbers in this reading: never write one from it, and not from memory. If the user needs a formula, read this page once with ocr: \"careful\"";
 const BLANK: &str = "the columns of a table are right, count the cells. A (blank) cell can be empty in the original, or not readable. If the user needs that value, read this page once with ocr: \"careful\"; if it is still blank then, report it as unreadable";
 const FAST_FIRST: &str = "kestrel used the fast reader first. If this answers the question, stop here. If not (a formula, handwriting, another script, what a drawing shows), ask again for the slow reader";
@@ -36,23 +37,39 @@ const FAST_FIRST: &str = "kestrel used the fast reader first. If this answers th
 /// for a number under a stamp.
 #[derive(Default)]
 pub struct Seen {
-    fast: Vec<Page>,
-    slow: Vec<Page>,
+    pub(super) fast: Vec<Page>,
+    pub(super) slow: Vec<Page>,
     /// Time that the slow readers took: parts cut out of a page are new files, and would go on for ever.
-    spent: Duration,
+    pub(super) spent: Duration,
 }
 
 /// So long may the slow readers work in one turn; the one that runs then still ends.
-const SLOW_LIMIT: Duration = Duration::from_secs(120);
-
-/// File, time of its last change (Qwen may draw a picture again) and page.
-type Page = (PathBuf, Option<std::time::SystemTime>, u64);
+pub(super) const SLOW_LIMIT: Duration = Duration::from_secs(120);
 
 impl Seen {
     fn pages(path: &Path, reader: Reader, offset: Option<u64>, limit: Option<u64>) -> Vec<Page> {
-        let (first, time) = (offset.unwrap_or(1).max(1), path.metadata().and_then(|m| m.modified()).ok());
-        let count = if is_picture_file(path) { 1 } else { limit.unwrap_or(reader.usual()).clamp(1, PAGES) };
-        (first..first.saturating_add(count)).map(|n| (path.to_path_buf(), time, n)).collect()
+        if is_picture_file(path) {
+            return vec![page_of(path, 1)];
+        }
+        let (first, count) = (offset.unwrap_or(1).max(1), limit.unwrap_or(reader.usual()).clamp(1, PAGES));
+        (first..first.saturating_add(count)).map(|n| page_of(path, n)).collect()
+    }
+
+    /// Err: one of these pages has had its slow reading.
+    pub(super) fn not_again(&self, pages: &[Page]) -> Result<(), String> {
+        pages.iter().find(|p| self.slow.contains(p)).map_or(Ok(()), |p| Err(format!("page {} was not read again: {}", p.1, BOTH)))
+    }
+
+    /// Let a slow reader work, if there is time left, and count that.
+    pub(super) fn slowly<T>(&mut self, pages: Vec<Page>, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.spent >= SLOW_LIMIT {
+            return Err("the slow readers have used their 2 minutes for this answer. Answer now with what you have, name what is unreadable or unsure, and offer to go on. Text from ocr: \"text\" is still possible".into());
+        }
+        let t0 = Instant::now();
+        let res = read();
+        self.spent += t0.elapsed();
+        self.slow.extend(res.is_ok().then_some(pages).into_iter().flatten());
+        res
     }
 
     /// `read`, with the reader that this page gets now.
@@ -66,22 +83,13 @@ impl Seen {
             return res;
         };
         let pages = Seen::pages(path, asked, offset, limit);
-        if let Some(p) = pages.iter().find(|p| self.slow.contains(p)) {
-            return Err(format!("page {} was not read again: {}", p.2, BOTH));
-        }
+        self.not_again(&pages)?;
         if tools.is_some_and(|t| t.light.is_some()) && !pages.iter().all(|p| self.fast.contains(p)) {
             let res = read(tools, path, Some(Reader::Text), offset, Some(pages.len() as u64), cancel, plain)?;
             self.fast.extend(pages);
             return Ok(format!("{}\n[{}]", res, FAST_FIRST));
         }
-        if self.spent >= SLOW_LIMIT {
-            return Err("the slow readers have used their 2 minutes for this answer. Answer now with what you have, name what is unreadable or unsure, and offer to go on. Text from ocr: \"text\" is still possible".into());
-        }
-        let t0 = Instant::now();
-        let res = read(tools, path, ocr, offset, limit, cancel, plain);
-        self.spent += t0.elapsed();
-        self.slow.extend(res.is_ok().then_some(pages).into_iter().flatten());
-        res
+        self.slowly(pages, || read(tools, path, ocr, offset, limit, cancel, plain))
     }
 }
 
@@ -128,7 +136,7 @@ struct Pages {
 }
 
 /// At most 32; none of anything but a file.
-fn first_bytes(path: &Path) -> Vec<u8> {
+pub(super) fn first_bytes(path: &Path) -> Vec<u8> {
     let mut v = Vec::new();
     if path.is_file() {
         let _ = fs::File::open(path).and_then(|f| f.take(32).read_to_end(&mut v));
@@ -215,7 +223,7 @@ impl Tools {
         self.can(reader)
     }
 
-    fn can(&self, reader: Reader) -> Result<(), String> {
+    pub(super) fn can(&self, reader: Reader) -> Result<(), String> {
         if self.light.is_some() {
             return Ok(());
         }
@@ -225,7 +233,7 @@ impl Tools {
 
     /// What this reader sees in one image, and what Qwen has to know about that. A model that is not installed is replaced
     /// by the fast reader, and Qwen is told.
-    fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<String>), String> {
+    pub(super) fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<String>), String> {
         let slow = match reader {
             Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => Some(self.describe(image, "What does it show?", cancel)?),
             Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => Some(self.large(image, cancel)?),
@@ -339,12 +347,16 @@ impl ScreenOcr {
     }
 }
 
-/// Page `n` as an image in `tmp`. Ok(None): the PDF ends before it.
-fn image(t: &Tools, path: &Path, n: u64, tmp: &Temp, cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
-    let prog = t.pdftoppm.as_deref().ok_or("pdftoppm is not installed")?;
-    let root = tmp.0.join(format!("page{}", n));
-    let (page, side) = (n.to_string(), LONG_SIDE.to_string());
+/// Page `n` as an image in `tmp`, `side` pixels long, or only a part of it: [x, y, width, height] in pixels of that size.
+/// Ok(None): the PDF ends before it.
+pub(super) fn image(t: &Tools, path: &Path, n: u64, (side, part): (u32, Option<[u32; 4]>), tmp: &Temp, cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
+    let prog = t.pdftoppm.as_deref().ok_or("pdftoppm (from poppler) is not installed")?;
+    let root = tmp.0.join(format!("{}{}", if part.is_some() { "part" } else { "page" }, n));
+    let (page, side) = (n.to_string(), side.to_string());
     let mut args: Vec<OsString> = ["-png", "-scale-to", &side, "-singlefile", "-f", &page, "-l", &page].map(OsString::from).to_vec();
+    for (name, v) in ["-x", "-y", "-W", "-H"].iter().zip(part.into_iter().flatten()) {
+        args.extend([name.into(), v.to_string().into()]);
+    }
     args.extend([path.into(), root.clone().into()]);
     let out = run(&Job { prog, args, limit: Duration::from_secs(20), mem: GIB }, cancel)?;
     let png = root.with_extension("png");
@@ -361,12 +373,17 @@ fn image(t: &Tools, path: &Path, n: u64, tmp: &Temp, cancel: &AtomicBool) -> Res
     }
 }
 
-fn pages(t: &Tools, path: &Path, reader: Reader, first: u64, count: u64, cancel: &AtomicBool) -> Result<Pages, String> {
-    // absolute: the programs run in /
+/// Its absolute path, because the programs run in /, if it is not too large.
+pub(super) fn pdf_file(path: &Path) -> Result<PathBuf, String> {
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     if path.metadata().map_err(|e| format!("cannot read PDF: {}", e))?.len() > pdf::FILE_CAP {
         return Err(format!("PDF is too large (limit {} MiB)", pdf::FILE_CAP >> 20));
     }
+    Ok(path)
+}
+
+fn pages(t: &Tools, path: &Path, reader: Reader, first: u64, count: u64, cancel: &AtomicBool) -> Result<Pages, String> {
+    let path = pdf_file(path)?;
     let t0 = Instant::now();
     let mut r = Pages { text: String::new(), first, last: first, more: true, note: String::new() };
     for n in first..first.saturating_add(count) {
@@ -375,7 +392,7 @@ fn pages(t: &Tools, path: &Path, reader: Reader, first: u64, count: u64, cancel:
             break;
         }
         let tmp = Temp::new()?;
-        let page = image(t, &path, n, &tmp, cancel).and_then(|img| match img {
+        let page = image(t, &path, n, (LONG_SIDE, None), &tmp, cancel).and_then(|img| match img {
             None => Ok(None),
             Some(img) => t.look(reader, &img, cancel).map(Some),
         });

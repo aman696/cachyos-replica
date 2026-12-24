@@ -31,7 +31,8 @@ pub(super) fn searx_once(body: String) -> (u16, std::thread::JoinHandle<String>)
 
 fn read_head(s: &mut TcpStream) -> String {
     let (mut req, mut b) = (String::new(), [0u8; 2048]);
-    while !req.contains("\r\n\r\n") {
+    // a TLS hello never gets an answer: https fails at once
+    while !req.contains("\r\n\r\n") && !req.starts_with('\x16') {
         match s.read(&mut b) {
             Ok(n) if n > 0 => req.push_str(&String::from_utf8_lossy(&b[..n])),
             _ => break,
@@ -46,7 +47,7 @@ pub(super) fn fake_warp(body: String, status: &'static str, ctype: &'static str)
 }
 
 /// The same, but `answer` gets the request and gives status, header lines and body.
-pub(super) fn fake_site(answer: impl Fn(&str) -> (String, String) + Send + 'static) -> String {
+pub(crate) fn fake_site(answer: impl Fn(&str) -> (String, String) + Send + 'static) -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
@@ -68,4 +69,28 @@ pub(super) fn fake_site(answer: impl Fn(&str) -> (String, String) + Send + 'stat
         }
     });
     addr
+}
+
+/// A SearXNG for many searches: `results` gets the query and gives the list as JSON. Also returns the queries.
+pub(crate) fn fake_searx(results: impl Fn(&str) -> String + Send + 'static) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (port, asked) = (l.local_addr().unwrap().port(), std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let req = read_head(&mut s);
+            let Some(q) = req.strip_prefix("GET /search?q=").and_then(|r| r.split('&').next()) else { continue }; // liveness probe
+            let mut bytes = Vec::new();
+            let mut left = q.bytes();
+            while let Some(b) = left.next() {
+                let hex: String = if b == b'%' { left.by_ref().take(2).map(char::from).collect() } else { String::new() };
+                bytes.push(u8::from_str_radix(&hex, 16).unwrap_or(b));
+            }
+            let q = String::from_utf8(bytes).unwrap();
+            log.lock().unwrap().push(q.clone());
+            let _ = write!(s, "HTTP/1.0 200 OK\r\n\r\n{{\"results\":{}}}", results(&q));
+        }
+    });
+    (port, asked)
 }

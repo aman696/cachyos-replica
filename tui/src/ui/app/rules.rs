@@ -1,6 +1,7 @@
 //! What the commands need of the mode and of --tools. The slash commands and the panels of `kestrel gui` both ask here, so
 //! that no way in allows more than the other.
 
+use crate::agent::Terminals;
 use crate::memory::Memory;
 use crate::turn::{Config, ToolScope};
 use std::path::PathBuf;
@@ -19,6 +20,11 @@ pub fn laptop_with_all_tools(cfg: &Config, cmd: &str) -> Result<(), String> {
         (_, ToolScope::Full) => Ok(()),
         _ => Err(all_tools_only(cmd)),
     }
+}
+
+/// `/goal`: its rounds are turns with all tools, and the user is there to answer their questions.
+pub fn goal(cfg: &Config) -> Result<(), String> {
+    laptop_with_all_tools(cfg, "goal")
 }
 
 /// Files of the laptop go only to a chat that has the laptop's tools.
@@ -58,6 +64,27 @@ pub fn chats(cfg: &Config) -> Result<&Memory, String> {
 pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     laptop_with_all_tools(cfg, "schedule").map_err(|e| if cfg.chat { format!("{} Start kestrel without --tools.", e) } else { e })?;
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
+}
+
+/// `/terminals`, and the terminals in `kestrel gui`.
+pub fn terminals(cfg: &Config) -> Result<&Terminals, String> {
+    laptop_with_all_tools(cfg, "terminals")?;
+    cfg.terminals().ok_or("There are no terminals here.".into())
+}
+
+/// `/footprint`: the data folder that holds its dossiers. Only for a user who sits at the screen or the page.
+pub fn footprint(cfg: &Config, dark: bool) -> Result<PathBuf, String> {
+    if cfg.plain || cfg.tools != ToolScope::Full {
+        return Err("/footprint is started by you in the terminal or in kestrel gui, not in plain mode and not with --tools.".into());
+    }
+    match (cfg.chat, cfg.force_net.as_deref()) {
+        (true, _) if dark => return Err("Laptop mode has no dark web. Use /mode dark first, then the same line with --dark.".into()),
+        (false, Some("internet")) if dark => return Err("This mode searches only the normal web. Use /mode dark first, then the same line with --dark.".into()),
+        (false, Some("none")) => return Err("The direct mode searches nothing. Use /mode chat, or /mode dark for --dark.".into()),
+        _ => {}
+    }
+    let data = cfg.memory.as_ref().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for dossiers.")?;
+    crate::footprint::store::check(&data).map(|()| data)
 }
 
 /// The Tor window of `kestrel gui`: a dark web page belongs to the VM modes, as its text does.

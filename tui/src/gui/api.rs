@@ -1,4 +1,4 @@
-//! `/api/do` and `/api/upload`, on the thread of the connection. What needs the chat goes to the loop, which owns `App`;
+//! `/api/do`, `/api/upload` and `/api/transcribe`, on the thread of the connection. What needs the chat goes to the loop, which owns `App`;
 //! everything slow is done here, with a copy of the settings. `data.rs` answers `/api/get`.
 
 use super::artifacts::Artifacts;
@@ -6,6 +6,7 @@ use super::data::FileList;
 use super::export::Export;
 use super::http::{Request, Response};
 use super::tor::{Tor, TorAsk};
+use super::transcribe::Transcriber;
 use super::uploads::Uploads;
 use crate::json::{self, escape_str, Val};
 use crate::sanitize::clean;
@@ -84,6 +85,7 @@ pub struct Api {
     pub(super) artifacts: Artifacts,
     pub uploads: Uploads,
     pub tor: Tor,
+    pub voice: Transcriber,
     pub(super) trash: Trash,
     pub(super) files: FileList,
     pub(super) limit: Duration,
@@ -104,7 +106,7 @@ fn done(text: Option<String>) -> String {
 
 impl Api {
     pub fn new(calls: Sender<Call>, artifacts: Artifacts) -> Self {
-        Api { calls, artifacts, uploads: Uploads::default(), tor: Tor::new("".as_ref()), trash: Trash::default(), files: FileList::default(), limit: LIMIT }
+        Api { calls, artifacts, uploads: Uploads::default(), tor: Tor::new("".as_ref()), voice: Transcriber::default(), trash: Trash::default(), files: FileList::default(), limit: LIMIT }
     }
 
     /// The whole answer to an `/api/*` request.
@@ -112,12 +114,13 @@ impl Api {
         let res = match (r.method.as_str(), r.path.as_str()) {
             ("POST", "/api/do") => self.action(&r.body),
             ("POST", "/api/upload") => self.upload(r.arg("name"), &r.body),
+            ("POST", "/api/transcribe") => self.voice.answer(r),
             ("GET", "/api/get") => self.get(r),
             ("GET", "/api/tor") => match self.tor.stream() {
                 Ok(r) => return r,
                 Err(e) => Err(e),
             },
-            (_, "/api/do" | "/api/upload" | "/api/get" | "/api/tor") => refuse(405, "wrong method"),
+            (_, "/api/do" | "/api/upload" | "/api/transcribe" | "/api/get" | "/api/tor") => refuse(405, "wrong method"),
             _ => refuse(404, "there is nothing at this address"),
         };
         match res {
@@ -171,6 +174,12 @@ impl Api {
             "note_forget" => {
                 let cfg = self.config()?;
                 return rules::memory(&cfg).map_err(status(403))?.forget(&named("name")?).map(|t| done(Some(t))).map_err(status(404));
+            }
+            // here and not in the loop: it can take a moment
+            "terminal_kill" => {
+                let id = v.get("id").and_then(Val::as_u64).ok_or(Refused(400, "\"id\" is needed".into()))?;
+                let cfg = self.config()?;
+                return rules::terminals(&cfg).map_err(status(403))?.close(id).map(|()| done(None)).map_err(status(404));
             }
             "dossier_save" => Ask::SaveDossier(named("name")?),
             "schedule" => match (text("cmd")?.as_str(), named("name")?) {

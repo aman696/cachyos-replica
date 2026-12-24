@@ -129,6 +129,23 @@ impl App {
             self.line_taken(text);
             return Action::Cancel;
         }
+        if let Some(res) = self.goal_now(&text) {
+            let (line, action) = match res {
+                Ok(done) => {
+                    self.line_taken(text);
+                    done
+                }
+                Err(why) => (why, Action::None),
+            };
+            // the list shows the rest of `/goal status`
+            self.notice = line.lines().next().map(str::to_string);
+            return action;
+        }
+        if let Some((_, arg)) = command(&text).filter(|c| c.0.eq_ignore_ascii_case("terminals")) {
+            self.show_terminals(arg.trim());
+            self.line_taken(text);
+            return Action::None;
+        }
         if self.switching.is_none() {
             match self.queue_line(&text) {
                 Ok(()) => self.line_taken(text),
@@ -156,8 +173,17 @@ impl App {
         if text.is_empty() {
             return Action::None;
         }
+        if App::wants_to_speak(&text) {
+            self.line_taken(text);
+            self.start_voice();
+            return Action::None;
+        }
         if self.busy {
             return self.submit_later(text);
+        }
+        // before anything keeps the line: it says who is looked for
+        if let Some(arg) = crate::footprint::command(&text) {
+            return self.footprint(arg);
         }
         self.line_taken(text.clone());
         if App::wants_to_stop(&text) {
@@ -172,6 +198,9 @@ impl App {
             }
             if cmd.eq_ignore_ascii_case("model") {
                 return self.model(arg.trim());
+            }
+            if cmd.eq_ignore_ascii_case("goal") {
+                return self.goal_command(arg.trim());
             }
             if cmd.eq_ignore_ascii_case("schedule") {
                 return self.schedule(arg.trim());
@@ -211,6 +240,9 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.voice_key(key) {
+            return Action::None;
+        }
         if self.confirm.is_some() {
             return self.answer_confirm(key, ctrl);
         }
@@ -234,6 +266,8 @@ impl App {
                 }
             }
             KeyCode::Char('t') if ctrl => self.show_thinking = !self.show_thinking,
+            KeyCode::Char('r') if ctrl => self.start_voice(),
+            KeyCode::Char('g') if ctrl => self.goal_open = !self.goal_open,
             KeyCode::Char('u') if ctrl => self.set_input(String::new()),
             KeyCode::Esc => {
                 if self.busy {

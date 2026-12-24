@@ -12,6 +12,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::PathBuf;
 
+mod goal;
+
 struct Client<'a> {
     api: &'a Api,
     desk: &'a Mutex<Desk>,
@@ -22,7 +24,7 @@ struct Client<'a> {
 }
 
 fn req(method: &str, path: &str, query: &[(&str, &str)], body: &[u8]) -> Request {
-    Request { method: method.into(), path: path.into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.into() }
+    Request { method: method.into(), path: path.into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.into(), ..Request::default() }
 }
 
 impl Client<'_> {
@@ -923,6 +925,32 @@ fn the_tor_window_belongs_to_the_vm_modes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With "no" as the answer: a yes would search for real.
+#[test]
+fn a_footprint_asks_the_page_and_leaves_no_trace() {
+    let cfg = laptop("footprint");
+    let data = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    crate::footprint::store::save(&data, false, "20260102-030405", "# Public footprint\n\n<http://a.example.org/x>", r#"{"searched":"janex"}"#).unwrap();
+    let (desk, _, _) = session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let bad = c.send("/footprint Jane Example");
+        assert!(bad.0 == 403 && error(&bad).contains("in quotes"), "{:?}", bad);
+        assert!(error(&c.send("/footprint janex --dark")).contains("/mode dark"));
+        assert_eq!(ok(c.send("/footprint janex about: Pune")), OK);
+        c.until("the question", |p| p.state.get("confirm").is_some_and(|q| q.get_str("text").is_some_and(|t| t.contains("adult who agreed"))));
+        let id = c.page.state["confirm"].get("id").and_then(Val::as_u64).unwrap();
+        assert_eq!(ok(c.act(&format!(r#"{{"do":"confirm","id":{},"yes":false}}"#, id))), OK);
+        c.until_idle();
+        assert_eq!(c.page.texts("user"), [""; 0]);
+        assert_eq!(ok(c.send("/footprint show 1")), OK);
+        c.until("the result", |p| p.blocks.last().is_some_and(|b| b.get("aside") == Some(&Val::Bool(true))));
+        assert_eq!(ok(c.send("/footprint delete 1")), OK);
+        c.until("the question", |p| p.state.get("confirm").is_some_and(|q| q.get_str("text").is_some_and(|t| t.contains("for good"))));
+    });
+    assert!(desk.app.history.is_empty() && desk.app.input_hist.is_empty());
+    assert_eq!(crate::footprint::store::list(&data, false).len(), 1, "without a yes it stays");
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 /// The real page and server with a painted screen, to look at in a browser: prints the address, ends when `stop` is in the
 /// folder. With FILM=1 the whole screen changes all the time. cargo test --offline look_at_the_page -- --ignored --nocapture
 #[test]
@@ -948,4 +976,50 @@ fn look_at_the_page() {
     gui.serve_until_quit(&Mutex::new(Fake::new("qwen")), &stop, false);
     println!("{}", std::fs::read_to_string(dir.join("log")).unwrap_or_default());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn terminals_are_shown_and_ended_but_never_typed_into() {
+    let open = |t: &crate::agent::Terminals| {
+        let mut a = crate::agent::Agent::new(std::env::temp_dir());
+        (a.terminals, a.mem) = (Some(t.clone()), None);
+        let args = r#"{"command":"printf '<b>\\033[1mhi\\n'; exec cat"}"#;
+        a.run(&crate::engine::ToolCall { id: "c".into(), name: "pty_open".into(), arguments: args.into() }, &AtomicBool::new(false));
+    };
+    let (port, _) = mock_server_log(vec![reply(&["slow"; 40], 100)]);
+    let (desk, ..) = session(Config { port, ..laptop("terminals") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let all = |p: &Page| p.state.get("terminals").and_then(Val::as_arr).map_or(0, |a| a.len());
+        c.catch_up();
+        let t = lock(c.desk).app.cfg.terminals.clone().unwrap();
+        open(&t);
+        c.until("the terminal", |p| all(p) == 1);
+        let one = c.page.state["terminals"].as_arr().unwrap()[0].clone();
+        assert!(one.get("id").and_then(Val::as_u64) == Some(1) && one.get("alive") == Some(&Val::Bool(true)) && one.get_str("command").unwrap().contains("cat") && one.get("rev").is_some());
+        let r = c.get("terminal", &[("id", "1")]);
+        assert!(r.0 == 200 && r.1.get_str("text").unwrap().starts_with("<b>hi") && r.1.get("code") == Some(&Val::Null), "{:?}", r);
+        assert_eq!([c.get("terminal", &[("id", "9")]).0, c.get("terminal", &[("id", "x")]).0, c.get("terminal", &[]).0], [404, 400, 400]);
+        assert_eq!([c.act(r#"{"do":"terminal_kill","id":9}"#).0, c.act(r#"{"do":"terminal_kill"}"#).0], [404, 400]);
+        // also while Qwen works
+        c.send("q");
+        c.until("busy", |p| p.state.get("busy") == Some(&Val::Bool(true)));
+        assert_eq!(c.act(r#"{"do":"terminal_kill","id":1}"#).0, 200);
+        c.until("its end", |p| p.state["terminals"].as_arr().unwrap()[0].get("alive") == Some(&Val::Bool(false)));
+        assert_eq!(c.get("terminal", &[("id", "1")]).1.get("alive"), Some(&Val::Bool(false)));
+        assert!(lock(c.desk).app.busy);
+        c.act(r#"{"do":"stop"}"#);
+        c.until_idle();
+        open(&t);
+    });
+    let t = desk.app.cfg.terminals.unwrap();
+    assert!(t.list().is_empty(), "they end with kestrel");
+    let vm = Config { chat: false, ..laptop("terminals-vm") };
+    for cfg in [vm, Config { tools: ToolScope::Readonly, ..laptop("terminals-ro") }] {
+        session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+            let t = lock(c.desk).app.cfg.terminals.clone().unwrap();
+            open(&t);
+            assert_eq!([c.get("terminal", &[("id", "1")]).0, c.act(r#"{"do":"terminal_kill","id":1}"#).0], [403, 403]);
+            c.catch_up();
+            assert_eq!(c.page.state.get("terminals").and_then(Val::as_arr).map(|a| a.len()), Some(0));
+        });
+    }
 }

@@ -54,11 +54,15 @@ Inside kestrel:
 | `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
 | `/dossier` | Lists kept answers; `/dossier save NAME` keeps the last answer with its sources, `/dossier show NAME` shows one. VM modes have a list of their own, and there "save this as NAME" does the same |
+| `/goal OBJECTIVE` | Qwen writes a checklist and works on it in rounds until the end is checked. `/goal status`, `pause`, `resume`, `cancel`; Esc pauses, Ctrl-G shows the steps. It stops after 25 rounds, when it is stuck, and at every question to you: risky actions still need your yes (L) |
+| `/terminals` | What Qwen keeps open, such as a debugger or a serial monitor (at most 2); `/terminals close NUMBER` ends one (L) |
+| `/voice` | Speak instead of typing, also Ctrl-R (page: microphone button or Alt+V). Up to 120 s, turned into text on this laptop; the text goes into the input and is never sent by itself. See `KESTREL_WHISPER_CLI` below |
+| `/footprint` | What the public web says about you, or an adult who agreed, or your child: `/footprint "FULL NAME" USERNAME EMAIL PHONE about: CITY, SCHOOL`. Also `/osint`; `list`, `show N`, `delete N`. See [below](#checking-your-own-footprint) |
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/stop` | Stops Qwen, like Esc |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
-(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. `@path` puts a file into the question: a list opens while you type, Up/Down choose, Tab or Enter insert, Esc closes it; `@path:10-20` takes only these lines (L, `--tools full`). Pasted text, also with several lines, waits in the input line until you press Enter. While Qwen works, Enter puts a message into a queue (at most 5; above the input line you see how many wait and the oldest one). They are sent one after the other, but only after an answer that ended well: Esc or `/stop` stops Qwen and gives them back to you. Up on an empty line takes back the newest one. Commands wait until Qwen is done. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
+(L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`, and so do `/goal`, `/terminals` and `/footprint`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. `@path` puts a file into the question: a list opens while you type, Up/Down choose, Tab or Enter insert, Esc closes it; `@path:10-20` takes only these lines (L, `--tools full`). Pasted text, also with several lines, waits in the input line until you press Enter. While Qwen works, Enter puts a message into a queue (at most 5; above the input line you see how many wait and the oldest one). They are sent one after the other, but only after an answer that ended well: Esc or `/stop` stops Qwen and gives them back to you. Up on an empty line takes back the newest one. Commands wait until Qwen is done. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
 
 Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`. VM modes keep only the answers you save (in `vm/dossiers/` there); their research files are deleted after each answer.
 
@@ -89,6 +93,25 @@ Optional: scanned PDFs without text, and image files, are read by OCR, at most 3
 | Qwen3-VL | `/see`, drawings, plots, photos | If you or Qwen ask for it |
 
 A slow reader runs once a page and for about 2 minutes an answer. What is still blank then is reported as unreadable. The slow two run on the CPU, or on an AMD graphics chip with `KESTREL_VISION_DEVICE=vulkan`; the NVIDIA card stays free for Qwen.
+
+In laptop mode Qwen can also:
+
+- list the functions and types of source code with their lines, and read one of them (`symbols`: Rust, Python, C, C++, JavaScript, TypeScript);
+- zoom into a part of a PNG, JPEG, GIF, BMP or PDF page, up to 4 times larger, and read its text (`crop_image`). WebP must be converted first. The crops are private files that go when the chat is cleared or kestrel ends;
+- keep up to 2 terminals open for programs that ask something (`pty_open`). The rules of `bash` apply to what it types, and it never types passwords. A terminal ends after 30 idle minutes, with a new chat or a change of mode.
+
+Code blocks and diffs in these languages have colours, in the terminal and in the page. A block over 30 KB stays plain.
+
+Optional: with a small embedding model, `/resume WORDS` and Qwen's own search of old chats and notes also find by meaning, not only by the same words (`KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL` below). It runs on the CPU and ends after an idle minute.
+
+## Checking your own footprint
+
+`/footprint` asks before every run, and only you can start it. It runs a fixed set of searches, reads at most 25 public pages without logging in anywhere, follows at most three usernames one step further, and separates likely matches from possible namesakes.
+
+- Every finding is a quote with its address. Emails, phone numbers, postal addresses and birth dates that you did not type are masked, and what looks like a password is removed. Masking goes by patterns, so an unusual spelling can slip through.
+- `--dark` (after `/mode dark`) also asks onion search engines, each time for one email, username or phone number alone, never for the name. Each word gets its own VM over Tor.
+- The result is saved only in `~/.local/share/kestrel/footprints/`, for you alone, and never goes into chats, memory or exports.
+- Finding nothing does not prove that nothing is there.
 
 ## Safety
 
@@ -125,6 +148,9 @@ You need none of these for daily use. An empty default means "not set".
 |---|---|---|
 | `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
 | `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
+| `KESTREL_GOAL_MAX_STEPS` | `25` | Rounds of one `/goal`, 1 to 200 |
+| `KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL` | `whisper-cli` on `PATH`; no model | For `/voice`: whisper.cpp's `whisper-cli` and a model such as `ggml-small-q5_1.bin` (190 MB, from Hugging Face `ggerganov/whisper.cpp`). Runs on the CPU, about 4 s for 11 s of speech |
+| `KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL` | | For finding by meaning: a `llama-server` and an embedding model such as `embeddinggemma-300M-Q8_0.gguf` (334 MB). Both must be set, else kestrel searches by words |
 | `KESTREL_EDIT_FORMAT` | | `hashline`: Qwen edits files by line tags instead of by exact text. An experiment, not measured yet |
 | `KESTREL_AUTO_VERIFY` | on | `off`: no second look at answers, and no reminder to run changed code. Otherwise, in laptop mode, proofs and hard maths, answers Qwen was unsure of and calculations done without a command get a check of at most 12 s (`checking answer…`, then `✓ verified` or a correction; Esc skips it). Not in chats over 12,000 characters, after web pages, in deep research, with limited tools or with MiroThinker |
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
@@ -180,7 +206,7 @@ make lint        # ruff, shellcheck, clippy
 make test-kvm    # real VMs; needs the images and AC power
 ```
 
-`make check` also fails on a warning or a skipped test. On 2026-12-24 it ran 2,230 checks in 17 suites, 924 of them kestrel's Rust tests. GitHub Actions runs `make test` and `make lint` on every push, deepscout's tests in `search/` included.
+`make check` also fails on a warning or a skipped test. On 2026-12-24 it ran 2,488 checks in 19 suites, 1,125 of them kestrel's Rust tests. GitHub Actions runs `make test` and `make lint` on every push, deepscout's tests in `search/` included.
 
 `scripts/test-injection-kestrel.py` tests planted instructions against the live model; `make test` runs only its self-test (`--dry`). Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
 

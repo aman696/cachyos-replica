@@ -114,6 +114,7 @@ pub(super) fn obj<const N: usize>(fields: [(&str, Val); N]) -> Val {
 fn own_tools() -> Vec<String> {
     let web = crate::web::tool_defs();
     let mut defs = crate::agent::tool_defs();
+    defs.extend(crate::agent::terminal_defs());
     defs.extend(crate::memory::tool_defs());
     defs.extend_from_slice(web.as_arr().unwrap_or(&[]));
     defs.iter().filter_map(|d| Some(d.get("function")?.get_str("name")?.to_string())).collect()
@@ -186,7 +187,7 @@ mod tests {
         assert!(names(&m).is_empty() && p[0].contains("read_screen_ocr is already used"), "{:?}", p);
         let (m, p) = add("open", vec![tool("result")]);
         assert!(names(&m).is_empty() && p[0].contains("open_result is already used"), "{:?}", p);
-        assert!(["bash", "read", "search", "open", "find", "remember", "forget"].iter().all(|n| own_tools().iter().any(|o| o == n)));
+        assert!(["bash", "pty_open", "pty_send", "read", "search", "open", "find", "remember", "forget"].iter().all(|n| own_tools().iter().any(|o| o == n)));
     }
 
     #[test]

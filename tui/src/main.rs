@@ -5,7 +5,9 @@
 //! - `model.rs`: the list of models, which one fits which mode, switching
 //! - `turn/`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
 //! - `harness/`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
+//! - `goal/`: `/goal`, an objective that Qwen works on in rounds
 //! - `gui/`: `kestrel gui`, the same chat in a browser page
+//! - `voice/`: speech to text with whisper.cpp
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
 //! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
@@ -15,6 +17,8 @@ mod clipboard;
 mod engine;
 mod handoff;
 mod harness;
+mod highlight;
+mod syntax;
 mod json;
 mod markdown;
 mod opener;
@@ -25,6 +29,8 @@ mod compact;
 mod sanitize;
 mod cite;
 mod files;
+mod goal;
+mod footprint;
 mod pdf;
 mod plain;
 mod project;
@@ -33,6 +39,7 @@ mod think;
 mod trash;
 mod undo;
 mod vision;
+mod voice;
 mod turn;
 mod agent;
 mod attach;
@@ -110,6 +117,11 @@ fn load_session_data(cfg: &mut Config) {
     cfg.load_project();
 }
 
+/// Does this start show the full screen?
+fn is_screen(cfg: &Config) -> bool {
+    !cfg.gui && cfg.prompt.is_empty() && !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 /// The browser page, one prompt, the full screen, or plain mode. Returns the exit code.
 fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     if cfg.gui {
@@ -124,7 +136,7 @@ fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     }
     if !cfg.prompt.is_empty() {
         plain::run_prompt(&cfg, &STOP_REQUESTED)
-    } else if !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
+    } else if is_screen(&cfg) {
         match ui::run(cfg, qwen, &STOP_REQUESTED) {
             Ok(()) => 0,
             Err(e) => {
@@ -180,6 +192,10 @@ fn main() {
         let default = engine::default_model().map_or_else(|e| format!("Problem with {}", e), |m| format!("Default: {}", m.name));
         println!("{}\n{}\nUse one: kestrel --model NAME, or /model NAME in a chat.", model::list(&engine::models(), &engine::skipped_models(), None), sanitize::clean(&default));
         std::process::exit(0);
+    }
+    if (cfg.gui || is_screen(&cfg)) && agent::inside::is_inside() {
+        note(agent::inside::WHY);
+        std::process::exit(1);
     }
     let qwen = Mutex::new(attach_engine(&cfg)); // /model switches it on another thread
     load_session_data(&mut cfg);

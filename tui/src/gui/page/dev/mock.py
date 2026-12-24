@@ -5,11 +5,15 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit
-  ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
-What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
+  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit terminals
+         novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
+         goal goalneeds goalpaused goaldone
+  ui:    model mode think depth more slash files side notes tasks panel code pages page full goal   (clicked by /dev.js)
+What a prompt does: words like "clock", "file", "error", "ask", "long", "slow", "terminal" choose the script, see `play`.
+/goal TEXT plans, works through its steps, meets a blocked one, changes the list and ends well. Words in TEXT: "fast", "ask" (a question
+for approval), "stuck" (pauses, because Qwen needs the user), "silent" (a message that is added leaves no question in the chat).
 """
-import html, json, os, re, sys, threading, time
+import html, itertools, json, os, re, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -22,6 +26,25 @@ CSP = (f"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 's
 PREVIEW_CSP = (f"sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads; default-src {PREVIEW} 'unsafe-inline' "
                "'unsafe-eval' data: blob:; form-action 'none'; base-uri 'none'")
 READER_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+
+
+def coloured(code):
+    """The classes of code.rs, enough to see them in the Python below."""
+    kinds = [("c-note", r"#.*"), ("c-str", r'"""[\s\S]*?"""|f?"[^"\n]*"'), ("c-key", r"\b(?:import|def|return|if)\b"), ("c-fn", r"\b\w+(?=\()"), ("c-num", r"\b\d[\w.-]*"), ("c-const", r"\b[A-Z]+\b")]
+    out, at = "", 0
+    for m in re.finditer("|".join(f"({r})" for _, r in kinds), code):
+        out += html.escape(code[at:m.start()]) + f'<span class="{kinds[m.lastindex - 1][0]}">{html.escape(m[0])}</span>'
+        at = m.end()
+    return out + html.escape(code[at:])
+
+
+def diff_html(text):
+    out = ""
+    for l in text.splitlines():
+        row = {"+": "add", "-": "del", "@": "at"}.get(l[:1], "ctx")
+        if not l.startswith(("+++ ", "--- ")):
+            out += f'<div class="{row}">' + (f'<span class="sign">{l[0]}</span>{coloured(l[1:])}' if row in ("add", "del") else coloured(l) or " ") + "</div>"
+    return out
 
 
 def md_html(md, links=True):
@@ -40,7 +63,9 @@ def md_html(md, links=True):
             code, i = [], i + 1
             while i < len(lines) and not lines[i].startswith("```"):
                 code.append(lines[i]); i += 1
-            out.append(f'<pre data-lang="{html.escape(l[3:].strip())}"><code>{html.escape(chr(10).join(code))}\n</code></pre>')
+            lang = l[3:].strip()
+            text = "\n".join(code)
+            out.append(f'<pre data-lang="{html.escape(lang)}"><code>{coloured(text) if lang == "python" else html.escape(text)}\n</code></pre>')
             i += 1
         elif m := re.match(r"(#+) (.*)", l):
             out.append(f"<h{len(m[1])}>{inline(m[2])}</h{len(m[1])}>"); i += 1
@@ -216,6 +241,25 @@ The directory was checked in the last 30 days: {PAGES[1][0]}
 Not read, only named there: http://nnotreadexamplemock.onion/
 """
 
+# What the pretend terminals print. A tag in it has to stay text.
+SERIAL = lambda: itertools.chain([">>> import serial\n", ">>> port = serial.Serial('/dev/ttyUSB0', 115200)\n", ">>> for line in port: print(line.decode(), end='')\n", "... \n", "ESP-ROM:esp32 <b>rst:0x1</b> (POWERON_RESET)\n"],
+                         (f"I ({n * 200}) adc: raw {1980 + n * 37 % 90}, {1590 + n * 29 % 70} mV\n" for n in itertools.count(1)))
+BUILD = [*(f"[{n}/14] Building C object {f}.c.obj\n" for n, f in enumerate(["main", "adc", "filter", "wifi", "log", "timer", "uart", "gpio"], 1)),
+         "adc.c:12:9: error: 'adc1_get_raw' undeclared <img src=x onerror=alert(1)>\n   12 |     sum += adc1_get_raw(ch);\n      |            ^~~~~~~~~~~~\n", "ninja: build stopped: subcommand failed.\n"]
+# text, check
+GOAL = [("Read src/filter.py and its tests", "both files were read"), ("Put the right corner into filter.py", "python3 src/filter.py prints 995 Hz"),
+        ("Run the tests", "python3 -m pytest -q ends without a failure"), ("Draw the circuit as low-pass.svg", "the file opens in the browser"),
+        ("Measure the sweep from 10 Hz to 100 kHz and keep it as a table", "docs/measured/sweep.csv has 14 rows"), ("Write the numbers into README.md", "README.md names 995 Hz"), ("Commit the work", "git status shows nothing")]
+GOAL_NEW = [("Run the tests with unittest, because pytest is not installed", "python3 -m unittest ends with OK"), ("Draw the circuit as low-pass.svg", "the file opens in the browser"),
+            ("Measure the sweep from 10 Hz to 100 kHz and keep it as a table", "docs/measured/sweep.csv has 14 rows"), ("Write the numbers and how to run the tests into README.md", "README.md names 995 Hz and unittest"), ("Commit the work", "git status shows nothing")]
+GOAL_NOTE = ("python3 -m pytest -q: No module named pytest. It is not installed here, and installing something needs your yes. The tests are plain unittest classes, "
+             "so they also run without it.\nTried: python3 -m pytest -q, python -m pytest -q")
+GOAL_WHY = "Qwen needs you: two values fit, 995 Hz and 1061 Hz. Which one do you want in the README?"
+
+
+def goal_steps(texts, done=0, note=""):
+    return [{"text": t, "check": c, "state": "done" if i < done else "pending", "note": note if i < done else ""} for i, (t, c) in enumerate(texts)]
+
 
 def reader(address, text, quote):
     parts = [p for p in text.split("\n\n")]
@@ -244,6 +288,7 @@ class Kestrel:
         self.job = getattr(self, "job", 0) + 1       # an older script stops when it sees another number
         self.queue_id = getattr(self, "queue_id", 0)
         self.content, self.confirm_t0, self.reply = {}, 0, None
+        self.terms, self.term_id = [], getattr(self, "term_id", 0)
         self.tasks = [{"name": "kicad-news", "when": "every day at 08:00", "state": "next run tomorrow 08:00", "tools": "web", "paused": False},
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
         self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
@@ -254,8 +299,10 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False}
+                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True, "goal": None, "terminals": []}
+        self.goal_pause = False
         self.blocks, self.number = [], 0
+        self.hears, self.wav = "", b""
 
     def numbered(self, block):
         """A question that can be changed. The number only grows: it is no position."""
@@ -305,6 +352,32 @@ class Kestrel:
         for i, (addr, name, text, quote) in enumerate(PAGES):
             self.artifact(f"p{i}", name, "webpage", [reader(addr, text, quote)], path=addr)
             self.content[f"p{i}t"] = text
+
+    def tell_terminals(self):
+        self.set(terminals=[{k: t[k] for k in ("id", "command", "alive", "rev")} for t in self.terms])
+
+    def terminal(self, command, lines, code=0, pace=0.2):
+        """A new terminal that prints these lines and ends. The ended ones make room for it."""
+        with self.lock:
+            self.term_id += 1
+            t = {"id": self.term_id, "command": command, "alive": True, "rev": 1, "text": "", "code": None}
+            self.terms = [x for x in self.terms if x["alive"]] + [t]
+            self.tell_terminals()
+        threading.Thread(target=self.print_lines, args=(t, lines, code, pace), daemon=True).start()
+        return t
+
+    def print_lines(self, t, lines, code, pace):
+        for line in itertools.chain(lines, [None]):
+            time.sleep(pace)
+            with self.lock:
+                if not t["alive"] or t not in self.terms:
+                    return
+                t.update({"alive": False, "code": code} if line is None else {"text": (t["text"] + line)[-65536:]}, rev=t["rev"] + 1)
+                self.tell_terminals()
+
+    def two_terminals(self):
+        self.terminal("python3 -q", SERIAL())
+        self.terminal("idf.py build", BUILD, code=2, pace=0.5)
 
     # ---- scripts
     def wait(self, job, secs):
@@ -383,6 +456,22 @@ class Kestrel:
         self.set(confirm=None)
         return self.reply
 
+    def footprint(self, job, arg):
+        """No turn: the page shows it, and the chat does not get it."""
+        try:
+            if not arg.startswith(("list", "show")):
+                if not self.ask(job, f"Search the public web for this person?\n\n  {arg}\n\nThese words go to search engines, and the pages found are opened.\n\nIs this you, or an adult who agreed, or your own child?\nWithout your OK nothing is sent."):
+                    self.put({"k": "note", "text": "Not searched. Nothing was sent."})
+                    return self.set(busy=False, busy_secs=0.0)
+                self.put({"k": "stage", "label": "Reading pages (3 of at most 17)", "state": "running"})
+                self.wait(job, 0.6)
+                self.put({"k": "stage", "label": "Read 5 pages, 1 failed", "state": "done"}, at=-1)
+            md = "# Public footprint\n\n## 3. Publicly exposed contact and location details\n\n**3.1 email address: janex**  \n<https://example.org/janex>\n\n> `Mail j•••@example.com, Pune`\n\nWhy: the username janex on the page.\n"
+            self.put({"k": "note", "text": "Footprint result. Qwen does not see it, and it is not part of this chat."}, {"k": "answer", "html": md_html(md, self.s["mode"] == "chat"), "md": md, "aside": True})
+            self.set(busy=False, busy_secs=0.0)
+        except InterruptedError:
+            pass
+
     def play(self, job, t):
         if self.s["mode"] != "chat":
             for label in ["Choosing where to look", "Searching", "Reading 10 pages"]:
@@ -408,12 +497,134 @@ class Kestrel:
                 self.artifact("a1", "clock.html", "html", vs, show=i == 0)
                 self.wait(job, 1)
             self.write(job, "The clock is in `clock.html`. It has a hand for the seconds and needs no internet.")
+        elif "terminal" in t:
+            self.put({"k": "step", "text": "terminal: python3 -q", "ok": True}, {"k": "step", "text": "terminal: idf.py build", "ok": True})
+            self.two_terminals()
+            self.wait(job, 4)
+            self.write(job, "The board sends about 1620 mV. The build stops at `adc.c`, line 12.")
         elif "file" in t:
-            self.put({"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+            self.put({"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
             self.set(undo=self.s["undo"] + 1)
             self.write(job, "The corner is right now: **995 Hz** instead of 1592 Hz.")
         else:
             self.write(job, LONG, pace=0.3 if "slow" in t else 0.05)
+
+    # ---- a goal
+    def goal(self, **kw):
+        self.set(goal={**self.s["goal"], **kw})
+
+    def goal_step(self, n, **kw):
+        self.goal(steps=[{**x, **kw} if i == n else x for i, x in enumerate(self.s["goal"]["steps"])])
+
+    def goal_run(self, pace=None):
+        """Starts it, or goes on with it."""
+        self.job += 1
+        self.goal_pause = False
+        self.set(busy=True, busy_secs=0.0)
+        threading.Thread(target=self.goal_guard, args=(self.job, pace or (0.25 if "fast" in self.s["goal"]["objective"] else 1.6)), daemon=True).start()
+
+    def goal_guard(self, job, pace):
+        try:
+            while self.goal_round(job, pace):
+                self.set(busy=False, busy_secs=0.0)      # the page may see a moment without work between two rounds
+                self.wait(job, 0.05)
+                waiting = self.s["queued"]
+                self.set(busy=True, busy_secs=0.0, queued=waiting[1:])
+                if waiting and "silent" not in self.s["goal"]["objective"]:
+                    self.put({"k": "user", "text": waiting[0]["text"]})
+        except InterruptedError:
+            return
+        self.set(busy=False, busy_secs=0.0, queued=[])
+
+    def goal_work(self, job, secs):
+        """A pause ends the round a little later, also a very long one."""
+        end = time.time() + secs
+        while time.time() < end and not self.goal_pause:
+            self.wait(job, 0.05)
+        self.wait(job, min(secs, 0.6))
+
+    def goal_round(self, job, pace):
+        """False: nothing new starts."""
+        g = self.s["goal"]
+        n = next((i for i, x in enumerate(g["steps"]) if x["state"] in ("pending", "in_progress")), None)
+        if g["state"] == "planning":
+            self.put({"k": "step", "text": "read src/filter.py", "ok": True})
+            self.goal_work(job, pace)
+            self.goal(steps=goal_steps(GOAL), **({} if self.goal_pause else {"state": "running"}))
+        elif n is None:
+            self.write(job, "The goal is reached: the filter has its corner at **995 Hz**, the tests pass, and the work is committed.", pace=0.02)
+            self.goal(state="done", why="")
+            return False
+        else:
+            text = g["steps"][n]["text"]
+            self.goal(round=g["round"] + 1)
+            self.put({"k": "note", "text": f"Goal, round {g['round'] + 1} of {g['max']}"})
+            self.goal_step(n, state="in_progress")
+            self.put({"k": "step", "text": f"$ step {n + 1}: {text}", "ok": text != "Run the tests"})
+            self.goal_work(job, pace)
+            if text == "Run the tests":
+                self.goal_step(n, state="blocked", note=GOAL_NOTE)
+                self.wait(job, pace)
+                self.goal(steps=self.s["goal"]["steps"][:n + 1] + goal_steps(GOAL_NEW))
+            elif "ask" in g["objective"] and n == 4:
+                self.goal_step(n, state="done", note="" if self.ask(job, ASK) else "You said no, so this was left out.")
+            elif "stuck" in g["objective"] and n == 6 and not g["steps"][n]["note"]:
+                self.goal_step(n, state="blocked", note="It waits for your choice.")
+                self.goal(state="paused", why=GOAL_WHY)
+                return False
+            else:
+                self.goal_step(n, state="done", note="" if n % 2 else "Took 2 tries.")
+        if self.goal_pause:
+            self.goal_pause = False
+            self.goal(why="You paused it.")
+            return False
+        return True
+
+    def goal_command(self, text):
+        """While nothing runs, a refusal is an error in the chat and the answer is fine, as in the real one."""
+        busy = self.s["busy"]
+        status, answer = self.goal_order(text)
+        if status == 200 or busy:
+            return status, answer
+        self.put({"k": "error", "text": answer["error"]})
+        return 200, {"ok": True}
+
+    def goal_order(self, text):
+        g, busy = self.s["goal"], self.s["busy"]
+        if text in ("pause", "resume", "cancel", "status", "") and not g:
+            return 409, {"error": "There is no goal."}
+        if text == "pause":
+            if g["state"] not in ("planning", "running"):
+                return 409, {"error": "The goal does not run."}
+            self.goal_pause = True
+            self.goal(state="paused", why="The present round still ends, then nothing new starts.")
+            return 200, {"ok": True, "text": "The goal pauses when this round ends. Esc stops the round now."}
+        elif text == "resume" and self.goal_pause and busy:      # takes the pause back
+            self.goal_pause = False
+            self.goal(state="running" if g["steps"] else "planning", why="")
+        elif text == "resume":
+            if g["state"] != "paused" or busy:
+                return 409, {"error": "The goal is not paused." if g["state"] != "paused" else "Qwen is still working."}
+            self.goal(state="running" if g["steps"] else "planning", why="", steps=[{**x, "state": "pending"} if x["note"] == "It waits for your choice." else x for x in g["steps"]])
+            self.goal_run()
+        elif text == "cancel" and g["state"] in ("done", "stopped"):
+            self.set(goal=None)
+        elif text == "cancel":
+            if g["state"] != "paused" or self.goal_pause:
+                self.job += 1
+                self.set(confirm=None, busy=False, busy_secs=0.0)
+            self.goal(state="stopped", why="You cancelled it.")
+        elif text in ("status", ""):
+            return 200, {"ok": True, "text": f"Goal: {g['state']}, round {g['round']} of {g['max']}."}
+        elif busy:
+            return 409, {"error": "Commands work when Qwen is done. Wait for the answer, or stop it first."}
+        elif "refuse" in text or g and g["state"] in ("planning", "running", "paused"):
+            return 409, {"error": "There is a goal in this chat already." if g else "No model is running. /model NAME starts one."}
+        else:
+            self.put({"k": "user", "text": "/goal " + text})
+            self.set(goal={"objective": text, "state": "planning", "why": "", "steps": [], "round": 1, "max": 25})
+            self.goal_run()
+        return 200, {"ok": True}
 
     def finished(self, prompt, md, *before, links=True):
         self.blocks += [self.numbered({"k": "user", "text": prompt}), *before, {"k": "answer", "html": md_html(md, links), "md": md}]
@@ -431,11 +642,11 @@ class Kestrel:
                 s.update(context={"used": 31200, "limit": 50000}, speed=98.1)
             if name in ("work", "made"):
                 s["undo"] = 1
-                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
             if name == "edit":               # a long question, a changed file, a file without a step
                 s["undo"] = 1
                 self.finished("My filter is noisy. What I measured so far:\n\n" + "\n".join(f"{i + 1}. at {(i + 1) * 100} Hz the reading jumps by {i % 5 + 2} counts, <b>not</b> more" for i in range(40)), "Use a capacitor of 100 nF at the pin.", *work)
-                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
                 self.artifact("a5", "filter.py", "code", [PY])
                 self.finished("Is the corner right?", "Yes: `filter.py` prints 995 Hz.", *work[:4])
             if name == "made":
@@ -449,8 +660,15 @@ class Kestrel:
                     self.finished("Which newspapers run a SecureDrop page?", VM_ANSWER, *[{"k": "stage", "label": l, "state": "done"} for l in ("Chose the dark web", "Searched 2 times", "Read 10 pages", "Checked the notes")], links=False)
             if name == "error":
                 self.blocks += [{"k": "note", "text": "2 scheduled task updates waiting"}, {"k": "user", "text": "Flash the board"}, {"k": "step", "text": "$ make flash", "ok": False}, {"k": "error", "text": "The model stopped answering (connection reset). Send the question again."}]
+            if name == "terminals":
+                self.finished("Read the ADC of my board while you build the new version", "Both are running in terminals.", *work[:2])
+                self.two_terminals()
             if name == "first":              # nothing was ever done here
                 self.first, self.inbox, self.tasks = True, [], []
+            if name.startswith("voice"):
+                self.hears = name[5:]
+            if name == "novoice":
+                s["voice"] = False
             if name == "limited":
                 s.update(tools="readonly", computer_use=False)
             if name == "nomodel":
@@ -466,6 +684,23 @@ class Kestrel:
                 self.begin("What does a slow capacitor do to the corner?")
                 for t in ("And with 10 nF?", "Put these values into src/filter.py, run the tests and tell me which of them fail and why", "Then:\n- make a drawing\n- commit it"):
                     self.queue(t)
+            if name.startswith("goal"):
+                self.finished("I need a low-pass for the ADC of my ESP32, about 1 kHz. Which parts?", LONG, *work)
+                self.blocks += [{"k": "user", "text": "/goal Get the filter right, with tests, a drawing and the numbers in the README"}, *work[1:4], {"k": "step", "text": "$ python3 -m pytest -q", "ok": False}]
+                steps = [{**x, "state": "done", "note": "" if i else "There are 6 tests, all for corner()."} for i, x in enumerate(goal_steps(GOAL)[:2])]
+                state = {"goal": "running", "goalneeds": "paused", "goalpaused": "paused", "goaldone": "done"}[name]
+                if name == "goal":
+                    steps += [{**goal_steps(GOAL)[2], "state": "blocked", "note": GOAL_NOTE}, *goal_steps(GOAL_NEW)]
+                    steps[3]["state"] = "in_progress"
+                else:
+                    steps += goal_steps(GOAL_NEW, 5 if name == "goaldone" else 3)
+                    if name == "goalneeds":
+                        steps[5].update(state="blocked", note="It waits for your choice.")
+                s.update(context={"used": 31200, "limit": 50000}, goal={"objective": "Get the filter right, with tests, a drawing and the numbers in the README", "state": state, "why": {"goalneeds": GOAL_WHY, "goalpaused": "You paused it."}.get(name, ""), "steps": steps, "round": 4 if name == "goal" else 9, "max": 25})
+                if name == "goal":           # stays at this step for an hour
+                    self.goal_run(3600)
+                elif name == "goaldone":
+                    self.blocks.append({"k": "answer", "html": "<p>The goal is reached: the corner is at <strong>995 Hz</strong>.</p>", "md": "The goal is reached: the corner is at **995 Hz**."})
             if name == "many":
                 for i in range(40):
                     self.finished(f"Question {i + 1}: what about the corner at {i + 1} kHz?", LONG if i % 4 == 0 else f"At {i + 1} kHz use `C = {round(100 / (i + 1), 1)} nF`.", *work[:3])
@@ -482,9 +717,12 @@ class Kestrel:
             t = o["text"].strip()
             if s["switching"]:
                 return 409, {"error": f"The model {s['switching']} is still starting. Send it when it is ready, or stop first."}
-            if s["busy"] and t.startswith("/"):
+            if t.split(" ")[0] == "/goal" and (not s["busy"] or t[6:].strip() in ("pause", "resume", "cancel", "status")):
+                return self.goal_command(t[6:].strip())
+            busy = s["busy"] or (s["goal"] or {}).get("state") in ("planning", "running")       # also between two rounds
+            if busy and t.startswith("/"):
                 return 409, {"error": "Commands work when Qwen is done. Wait for the answer, or stop it first."}
-            if s["busy"]:
+            if busy:
                 if "@/etc/" in t:
                     return 403, {"error": "This file may not be read."}
                 if len(s["queued"]) >= 5:
@@ -515,6 +753,12 @@ class Kestrel:
                 self.put({"k": "note", "text": f"Undone: src/filter.py. {s['undo']} more turns can be undone."})
             elif cmd == "clear":
                 self.new()
+            elif cmd in ("footprint", "osint") and '"' not in arg and " " in arg.split(" about:")[0].replace(" --dark", "") and "@" not in arg:
+                return 403, {"error": "Put the full name in quotes: /footprint \"Jane Example\""}
+            elif cmd in ("footprint", "osint"):
+                self.job += 1
+                self.set(busy=True, busy_secs=0.0)
+                threading.Thread(target=self.footprint, args=(self.job, arg), daemon=True).start()
             elif cmd == "help":
                 self.put({"k": "note", "text": "Commands:\n  /mode chat|auto|direct|web|dark   switch mode\n  /model    list the models\n  /quit     exit"})
             else:
@@ -526,6 +770,8 @@ class Kestrel:
         elif d in ("edit_turn", "regenerate"):
             if s["busy"]:
                 return 409, {"error": "Qwen is still working. Stop it first, or wait."}
+            if s["goal"] and s["goal"]["state"] in ("planning", "running", "paused"):
+                return 409, {"error": "There is a goal in this chat that is not over. /goal cancel ends it; then earlier questions can be edited or asked again."}
             if d == "regenerate" and not s["regenerate"]:
                 return 400, {"error": "There is no answer to make again."}
             turns = {b["turn"]: n for n, b in enumerate(self.blocks) if "turn" in b}
@@ -541,6 +787,8 @@ class Kestrel:
             self.begin(text, at=n)
         elif d == "stop":
             self.job += 1
+            if s["goal"] and (self.goal_pause or s["goal"]["state"] in ("planning", "running")):
+                self.goal(state="paused", why="You stopped it.")
             self.set(confirm=None, queued=[])
             if s["busy"]:
                 threading.Timer(0.4, self.end_stop, (self.job,)).start()
@@ -592,6 +840,13 @@ class Kestrel:
             else:
                 t["paused"] = o["cmd"] == "pause"
                 t["state"] = "paused" if t["paused"] else "next run tomorrow 08:00"
+        elif d == "terminal_kill":
+            t = next((t for t in self.terms if t["id"] == o["id"]), None)
+            if not t:
+                return 404, {"error": "This terminal is gone."}
+            with self.lock:
+                t.update(alive=False, rev=t["rev"] + 1)
+                self.tell_terminals()
         elif d == "snippet":
             if s["mode"] != "chat":
                 return 403, {"error": "Previews work in laptop mode only."}
@@ -621,9 +876,9 @@ class Kestrel:
 
     def new(self):
         self.job += 1
-        self.blocks = []
+        self.blocks, self.terms = [], []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None)
+        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None, goal=None, terminals=[])
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
@@ -647,6 +902,9 @@ class Kestrel:
             return 200, {"html": md_html(f"# {a['name']}\n\nAsked in the VM on 2026-12-20.\n\n- first point\n- second point")}
         if not full:
             return 403, {"error": "This works in laptop mode with all tools only."}
+        if what == "terminal":
+            t = next((t for t in self.terms if str(t["id"]) == a.get("id")), None)
+            return (200, {k: t[k] for k in ("text", "alive", "rev", "code")}) if t else (404, {"error": "This terminal is gone."})
         if what == "export":
             asked = [b["text"] for b in self.blocks if b["k"] == "user"]
             return (200, {"text": "# Chat with Qwen\n\n" + "".join(f"## You\n\n> {q}\n\n" for q in asked), "questions": len(asked), "hidden": 1}) if asked else (404, {"error": "There is no finished question in this chat to export yet."})
@@ -680,7 +938,7 @@ DEV_JS = r"""
 const q = new URLSearchParams(location.search), $$ = s => document.querySelector(s);
 if (q.get('theme')) document.cookie = `kestrel-colours=${q.get('theme')}; path=/; samesite=strict`;
 // For tests: `const` and `let` of app.js are not on `window`.
-window.dev = () => ({ slots, listening, below: below() });
+window.dev = () => ({ slots, listening, voice, below: below() });
 // A still picture in place of the Tor window, as long as screen.js is not there.
 addEventListener('load', () => { window.startScreen ||= (canvas, key) => {
   [canvas.width, canvas.height] = [1280, 800];
@@ -695,10 +953,20 @@ const inMenu = (...t) => { $$('#bird').click(); t.forEach((x, i) => setTimeout((
 const word = t => [...document.querySelectorAll('#art-bar .word')].find(b => b.textContent === t)?.click();
 const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => $$('#mode').click(), chats: () => $$('#chats').click(), think: () => inMenu('Thinking'), more: () => inMenu('More'),
   del: () => $$('#shelf-list .chat:not(:has([aria-current])) .bin').click(), notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
-  panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
+  goal: () => $$('#goal-open').click(), panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
   page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));
 """
+
+
+def not_wav(b):
+    """Why this is not 16 kHz, mono, 16-bit PCM, or None. As strict as the real one: one header of 44 bytes, true lengths."""
+    if len(b) < 44 or b[:4] != b"RIFF" or b[8:16] != b"WAVEfmt " or b[36:40] != b"data":
+        return "no WAV header"
+    if struct.unpack("<IHHIIHH", b[16:36]) != (16, 1, 1, 16000, 32000, 2, 16):
+        return "not 16 kHz, mono, 16 bits"
+    if struct.unpack("<I", b[4:8])[0] != len(b) - 8 or struct.unpack("<I", b[40:44])[0] != len(b) - 44:
+        return "wrong length"
 
 
 class Base(BaseHTTPRequestHandler):
@@ -732,10 +1000,12 @@ class App(Base):
             return self.answer(200, "text/html; charset=utf-8", page, **{"Cross-Origin-Resource-Policy": "same-origin"})
         if u.path == "/dev.js":
             return self.answer(200, "text/javascript", DEV_JS)
+        if u.path == "/dev/wav":             # the last sound that was written down
+            return self.answer(200, "audio/wav", K.wav)
         if u.path == "/dev/posts":           # what the page sent, for tests
             out, K.posts = K.posts, []
             return self.json(200, out)
-        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
+        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/voice.js": "text/javascript", "/terminal.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
         if u.path in kinds:
             return self.answer(200, kinds[u.path] + "; charset=utf-8", open(PAGE + u.path, "rb").read())
         if self.headers.get("X-Kestrel-Key") != KEY:
@@ -796,6 +1066,17 @@ class App(Base):
             return self.json(401, {"error": "The key is missing or wrong."})
         if u.path == "/api/do":
             return self.json(*K.do(json.loads(body)))
+        if u.path == "/api/transcribe":
+            why = not_wav(body) if self.headers.get("Content-Type") == "audio/wav" else "not audio/wav"
+            K.wav = body
+            K.posts.append({"wav": len(body), "why": why})
+            if not K.s["voice"]:
+                return self.json(409, {"error": "Speech is not set up. Set KESTREL_WHISPER_CLI to the program whisper-cli and KESTREL_WHISPER_MODEL to a model file, then start kestrel again."})
+            time.sleep(6 if K.hears == "slow" else 0.4)
+            said = {"409": "Another recording is being written down.", "413": "too long", "415": "not a WAV", "422": "nothing was understood"}.get(K.hears)
+            if why or said:
+                return self.json(int(K.hears) if said else 415, {"error": said or why})
+            return self.json(200, {"text": "Which capacitor do I need for one kilohertz?"})
         if u.path == "/api/upload":
             name = parse_qs(u.query)["name"][0]
             K.posts.append({"upload": name, "size": len(body)})

@@ -11,7 +11,7 @@ mod route;
 
 pub use answer::synthesize_answer;
 pub use dossier::{format_gate_summary, load_dossier_notes, load_page_texts, load_unread, Note, PageText};
-pub use research::{delete_job, run_cachy_research, run_research_subcmd, slug, stop_search_vm};
+pub use research::{delete_job, run_cachy_research, run_footprint, run_research_subcmd, slug, stop_search_vm};
 pub use route::{route_prompt, RouteDecision};
 
 pub const MAX_HISTORY_TURNS: usize = 6;

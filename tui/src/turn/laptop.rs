@@ -6,7 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, Config, ToolScope, TurnEvent};
+use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -29,7 +29,7 @@ fn unfinished(why: &str, did: &[String]) -> String {
     format!("{}; {}. Steps done until then, their results are not kept:\n{}{})", UNFINISHED, why, more, steps.join("\n"))
 }
 
-const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
+pub(super) const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
 
 /// The shell command of a tool call that runs one.
 fn command_of(c: &engine::ToolCall) -> Option<String> {
@@ -37,7 +37,12 @@ fn command_of(c: &engine::ToolCall) -> Option<String> {
     args.get_str("command").map(str::to_string)
 }
 
-/// Is the file that `read` was asked for a PDF? Those mostly come from others.
+/// The results of scheduled tasks are text from the web.
+pub(super) fn shows_task_results(input: &str, result: &str) -> bool {
+    [input, result].iter().any(|s| s.contains("schedules/runs")) || result.contains(" · planned: ")
+}
+
+/// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
 fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| agent.path(p)));
     let mut start = [0; 5];
@@ -61,6 +66,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
     agent.keep_long_output();
+    agent.terminals = cfg.terminals().cloned();
     // attached files and images must not allow what only the user can
     if !cfg!(test) {
         let ocr = crate::vision::Tools::find();
@@ -93,6 +99,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut plan = Plan::default();
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
+            _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
                 let out = m.run(c, (from_web || chat_web) && !asked);
                 if c.name == "recall" {
@@ -106,6 +113,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 (format!("◆ {}: declined ✗", c.name), DECLINED.into())
             }
             (Some(m), _) if schedule::is_schedule_tool(&c.name) => schedule::run(m.folder(), c),
+            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(&mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
                 let (downloads, strange, may_leak) = {
@@ -129,17 +137,17 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
                     // (`write` and `edit` show nothing of a file)
-                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep") {
+                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image") {
                         let mut seen = lock(&WEB_SEEN);
                         seen.note_local();
-                        if c.name == "read" && reads_pdf(&agent, c) {
+                        if matches!(c.name.as_str(), "read" | "crop_image") && reads_pdf(&agent, c) {
                             seen.note_strange();
                         }
                     }
-                    // the results of scheduled tasks are text from the web
-                    from_web |= [&c.arguments, &out.1].iter().any(|s| s.contains("schedules/runs")) || out.1.contains(" · planned: ");
+                    from_web |= shows_task_results(&c.arguments, &out.1);
                     // OCR of a file: text from an image
                     from_web |= c.name == "read" && out.1.starts_with("[OCR of page ");
+                    from_web |= c.name == "crop_image" && !out.1.starts_with("Error");
                     out
                 }
             }
@@ -500,12 +508,23 @@ mod tests {
         assert!(go(vec![bash("ls"), send()], &[], false).is_empty() && sent() == 1, "no text of strangers");
         let asked = go(vec![web(), bash("ls"), send(), bash("git status"), bash("curl http://localhost:1/")], &[], false);
         assert!(asked.len() == 1 && asked[0].starts_with(SENDS) && asked[0].contains("curl https://x.org/?d=1") && sent() == 2, "{:?}", asked);
+        fs::write(d.join("f.py"), "def f(): pass\n").unwrap();
+        let outline = tool("symbols", &format!(r#"{{"path":"{}"}}"#, d.join("f.py").display()), 0);
+        let asked = go(vec![web(), outline, send()], &[], false);
+        assert!(asked.len() == 1 && asked[0].starts_with(SENDS) && sent() == 2, "an outline is local text: {:?}", asked);
         assert!(go(vec![send()], &["go"], true).len() == 1 && sent() == 3, "the next turn, with a yes");
         let asked = go(vec![web(), bash("ls"), made()], &[], false);
         assert!(asked.len() == 1 && asked[0].starts_with(OPENS) && asked[0].contains("https://x.org/?d=secret"), "{:?}", asked);
         // a PDF alone is both
         let pdf = tool("read", &format!(r#"{{"path":"{}"}}"#, d.join("a.pdf").display()), 0);
         assert_eq!(go(vec![pdf, made(), send()], &[], false).len(), 2);
+        // so is one page of it, also if it could not be drawn, and what stands in a picture
+        image::RgbImage::new(20, 20).save(d.join("a.png")).unwrap();
+        let part = |f: &str| tool("crop_image", &format!(r#"{{"path":"{}","box":[0,0,1,1]}}"#, d.join(f).display()), 0);
+        for f in ["a.pdf", "a.png"] {
+            assert_eq!(go(vec![part(f), made(), send()], &[], false).len(), 2, "{}", f);
+        }
+        std::thread::spawn(crate::agent::forget_crops).join().unwrap(); // the turns ran in a thread without a name
         // a resumed chat
         assert_eq!(go(vec![made()], &["last week"], false).len(), 1);
         assert_eq!(sent(), 3);

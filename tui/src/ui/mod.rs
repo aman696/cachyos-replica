@@ -3,6 +3,7 @@
 
 pub mod app;
 mod catchup;
+mod goal_bar;
 pub mod view;
 mod work;
 
@@ -63,6 +64,7 @@ fn run_on<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, engine
         let mut w = Work::new(sc, engine, catchup);
         let res = event_loop(term, app, keys, &mut w, stop);
         w.end();
+        app.end_terminals();
         res
     })
 }
@@ -86,7 +88,7 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
             match ev {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     // Esc on an empty line has nothing else to do; with a turn or a draft it means what it always does.
-                    let free = k.code == KeyCode::Esc && !app.busy && app.input.is_empty() && app.confirm.is_none();
+                    let free = k.code == KeyCode::Esc && !app.busy && app.input.is_empty() && app.confirm.is_none() && app.voice().is_none();
                     let action = if free && w.catchup.stop_by_user(app) { Action::None } else { app.on_key(k) };
                     if act(app, action, w) {
                         return Ok(());
@@ -110,9 +112,9 @@ fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, ke
         if r.leave {
             return Ok(());
         }
-        dirty |= app.tick_picker();
+        dirty |= app.tick_picker() | app.tick_voice();
         // redraw on change, and ~10 fps while busy for spinners/timers
-        if dirty || (app.busy && last_draw.elapsed() >= Duration::from_millis(100)) {
+        if dirty || ((app.busy || app.voice().is_some()) && last_draw.elapsed() >= Duration::from_millis(100)) {
             if let Err(e) = term.draw(|f| view::draw(f, app)) {
                 if !w.quit_after_stop {
                     return Err(io::Error::other(e.to_string())); // while stopping, a closed window must not cut the clean-up short
