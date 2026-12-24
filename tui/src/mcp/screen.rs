@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const NAME_CAP: usize = 80;
 const TEXT_CAP: usize = 2000;
+/// Of the text before an element without a name.
+const NEAR_CAP: usize = 40;
 /// Lines of a list, and of a change after an action.
 const LIST_MAX: usize = 250;
 const NEW_MAX: usize = 20;
@@ -213,6 +215,60 @@ fn worth(acts: bool, primary: Option<&str>) -> u8 {
     }
 }
 
+/// The program lists all elements of one level before the next one. As a person reads: what is in an element comes right
+/// after it, and only so an icon stands next to the entry it belongs to.
+fn in_reading_order(tree: &[Val]) -> Vec<&Val> {
+    let num = |v: &Val, k: &str| v.get(k).and_then(Val::as_u64);
+    let at: BTreeMap<u64, usize> = tree.iter().enumerate().filter_map(|(k, n)| Some((num(n, "index")?, k))).collect();
+    let mut inner: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut todo = Vec::new();
+    for (k, n) in tree.iter().enumerate().rev() {
+        match num(n, "parent_index").and_then(|p| at.get(&p)).filter(|p| **p != k) {
+            Some(p) => inner.entry(*p).or_default().push(k),
+            None => todo.push(k),
+        }
+    }
+    let mut out = Vec::with_capacity(tree.len());
+    let mut left = vec![true; tree.len()];
+    while let Some(k) = todo.pop() {
+        if std::mem::take(&mut left[k]) {
+            out.push(&tree[k]);
+            todo.extend(inner.remove(&k).unwrap_or_default());
+        }
+    }
+    // those in a circle, which no program should have
+    out.extend(left.iter().zip(tree).filter(|(l, _)| **l).map(|(_, n)| n));
+    out
+}
+
+/// Elements without a name say which text stands before them, and which one of several they are.
+fn name_neighbours(out: &mut [Item]) {
+    let mut text = String::new();
+    let mut k = 0;
+    while k < out.len() {
+        let bare = |i: &Item| i.name.is_empty() && i.about.is_empty() && (i.acts || i.field);
+        if !bare(&out[k]) {
+            let said = if out[k].text_in.is_some() { out[k].label.trim_matches('"') } else { &out[k].name };
+            if !said.is_empty() {
+                // a page must not write what looks like the rest of a line
+                text = clip(&said.replace(['"', '(', ')', '[', ']'], " "), NEAR_CAP);
+            }
+            k += 1;
+            continue;
+        }
+        let role = out[k].role.clone();
+        let many = out[k..].iter().take_while(|i| bare(i) && i.role == role && i.parent == out[k].parent).count();
+        for n in 0..many {
+            let i = &mut out[k + n];
+            if !text.is_empty() {
+                let which = if many > 1 { format!(", {} of {}", n + 1, many) } else { String::new() };
+                i.detail = format!(" (after \"{}\"{}){}", text, which, i.detail);
+            }
+        }
+        k += many;
+    }
+}
+
 /// The elements worth showing, in the order of the window.
 pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let num = |v: &Val, k: &str| v.get(k).and_then(Val::as_u64);
@@ -225,7 +281,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     let mut shown: BTreeMap<u64, usize> = BTreeMap::new();
     let mut unnamed: BTreeMap<String, usize> = BTreeMap::new();
-    for node in tree {
+    for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
         let (role, name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
@@ -342,6 +398,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             None => out.push(item),
         }
     }
+    name_neighbours(&mut out);
     out
 }
 

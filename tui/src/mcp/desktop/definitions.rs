@@ -43,7 +43,7 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
             vec![("timeout_secs", "integer", "At most this many seconds: 1 to 10, 5 if left out.")],
         ),
         "see_window" => (
-            "Ask a small vision model about a picture of a window: icons without names, a schematic, a waveform, a drawing. Slow, can be wrong: only if neither get_app_state nor read_screen_ocr tells. The window must be visible.",
+            "Ask a small vision model about a picture of a window: icons without names, a schematic, a waveform, a drawing. Slow (30 s), can be wrong, and cannot say where something is or which element it is: only if neither get_app_state nor read_screen_ocr tells. The window must be visible.",
             vec![WINDOW, ("question", "string", "What you want to know, as exactly as you can.")],
             vec![("crop", "array", "Only this part, enlarged: [x1, y1, x2, y2] as fractions from 0.0 to 1.0 of width and height, from the top left.")],
         ),
