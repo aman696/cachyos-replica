@@ -26,8 +26,10 @@ const ANCESTOR: &str = "clickancestor";
 /// Elements that are made to be clicked, whatever actions the program reports.
 const CLICKABLE: [&str; 12] =
     ["button", "push button", "link", "tab", "page tab", "menu item", "check box", "radio button", "combo box", "list item", "tree item", "toggle button"];
+/// Elements with a value that is set and not typed.
+const SLIDES: [&str; 4] = ["slider", "spin button", "spinbutton", "dial"];
 /// The states a line can show in parentheses.
-const MARKS: [&str; 8] = ["read-only", "focused", "content hidden", "disabled", "checked", "pressed", "selected", "expanded"];
+const MARKS: [&str; 9] = ["read-only", "several lines", "focused", "content hidden", "disabled", "checked", "pressed", "selected", "expanded"];
 
 /// One line without characters nobody can see (the model could not repeat them) and without the marks browsers put where
 /// another element stands.
@@ -156,7 +158,9 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let (primary, own) = actions(node, clickable);
         // a bullet of a page is a list item without a name: that is text
         let bullet = name.is_empty() && matches!(kind.as_str(), "list item" | "tree item");
-        let acts = own || (clickable && !bullet);
+        // often without a name and without an action: `set_value` moves it
+        let slides = SLIDES.contains(&kind.as_str()) && node.get("value").is_some_and(|v| !matches!(v, Val::Null));
+        let acts = own || (clickable && !bullet) || slides;
         let primary = primary.filter(|_| acts);
         let editable = has("editable") && !has("read-only");
         let mut around = Vec::new();
@@ -209,6 +213,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let about = plain(node.get_str("description").unwrap_or(""), 60);
         let marks: Vec<&str> = [
             (field && !editable).then_some("read-only"),
+            (editable && has("multi-line")).then_some("several lines"),
             (field && has("focused")).then_some("focused"),
             (secret && !clickable).then_some("content hidden"),
             (!has("sensitive") && !has("enabled") && acts).then_some("disabled"),

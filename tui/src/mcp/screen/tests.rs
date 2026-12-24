@@ -454,3 +454,15 @@ fn equal_elements_are_quick_too() {
     println!("took {:?}", start.elapsed());
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
 }
+
+/// A slider of a web page often has neither a name nor an action; left out, Qwen pressed "Submit" without moving it.
+#[test]
+fn a_slider_without_a_name_and_a_field_for_several_lines_are_shown() {
+    let tree = json::parse(r#"[{"index":1,"role":"slider","value":0,"states":["sensitive"]},{"index":2,"role":"slider","states":["sensitive"]},
+        {"index":3,"role":"entry","states":["editable","multi-line","sensitive"]},{"index":4,"role":"entry","states":["editable","sensitive"]},
+        {"index":5,"role":"scroll bar","value":3,"states":["sensitive"]}]"#).unwrap();
+    let list = items(tree.as_arr().unwrap());
+    let lines: Vec<String> = list.iter().map(Item::line).collect();
+    assert_eq!(lines, ["slider #1 value 0", "entry #1 (several lines): \"\"", "entry #2: \"\""]);
+    assert_eq!(pick(&list, "slider #1", None, true).unwrap().index, 1);
+}
