@@ -7,9 +7,10 @@
 //!   So a file that git ignores, or that the `glob` argument leaves out, does not stop the search.
 //!
 //! `glob` shows names only, so a `.env` somewhere below the folder does not matter there.
+//! `symbols` is checked like `read` for a file and like `grep` for a folder, with the source files as its `glob` argument.
 
 use super::file_tools::{glob_start, rg_file_args};
-use super::{is_agent_tool, is_readonly_tool, resolve};
+use super::{is_agent_tool, is_readonly_tool, resolve, symbols};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use std::ffi::OsStr;
@@ -72,13 +73,31 @@ const FILES: &[&str] = &[
 ];
 const ENDINGS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".kdbx", ".kdb", ".agekey", "_history"];
 
-/// Must this call of `read`, `glob` or `grep` be refused in a run without the user? `cwd` is the agent's working folder.
+/// Must this call of `read`, `glob`, `grep` or `symbols` be refused in a run without the user? `cwd` is the agent's working folder.
 /// The other laptop tools are always refused; tools that are not the agent's are not judged here.
 pub fn is_private_call(call: &ToolCall, cwd: &Path) -> bool {
+    let (home, data) = own_folders();
+    refused(call, cwd, home.as_deref(), data.as_deref())
+}
+
+/// The home folder and kestrel's own.
+fn own_folders() -> (Option<PathBuf>, Option<PathBuf>) {
     let dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let home = dir("HOME");
     let data = dir("XDG_DATA_HOME").or(home.as_ref().map(|h| h.join(".local/share"))).map(|d| d.join("kestrel"));
-    refused(call, cwd, home.as_deref(), data.as_deref())
+    (home, data)
+}
+
+/// For a walk through `base`, a real path that was asked for: is this file or folder below it private?
+pub(super) fn below(base: &Path) -> impl Fn(&Path, bool) -> bool + Send + Sync + 'static {
+    let (home, data) = own_folders();
+    below_in(base, home.as_deref(), data.as_deref())
+}
+
+fn below_in(base: &Path, home: Option<&Path>, data: Option<&Path>) -> impl Fn(&Path, bool) -> bool + Send + Sync + 'static {
+    let base = base.to_path_buf();
+    let places: Vec<PathBuf> = places(home, data).into_iter().filter(|p| *p != base && p.starts_with(&base)).collect();
+    move |p, folder| places.iter().any(|x| p.starts_with(x)) || (!folder && private_name(p.strip_prefix(&base).unwrap_or(p)))
 }
 
 /// Is this file in a private place, by its path or its name? `data`: kestrel's own folder.
@@ -99,7 +118,7 @@ fn refused(call: &ToolCall, cwd: &Path, home: Option<&Path>, data: Option<&Path>
     if call.name == "glob" {
         path = glob_start(s("pattern"), &path).map_or(path, |(dir, _)| dir);
     }
-    if call.name == "grep" && !path.trim_end_matches('/').is_empty() {
+    if matches!(call.name.as_str(), "grep" | "symbols") && !path.trim_end_matches('/').is_empty() {
         path.truncate(path.trim_end_matches('/').len()); // as Agent::grep does: "link/" to a file would be opened
     }
     let base = resolve(&path, cwd, home);
@@ -114,6 +133,7 @@ fn refused(call: &ToolCall, cwd: &Path, home: Option<&Path>, data: Option<&Path>
     }
     both.iter().any(|p| places.iter().any(|x| x.starts_with(p)))
         || (call.name == "grep" && base.is_dir() && grep_reaches_private(&base, cwd, args.get_str("glob")))
+        || (call.name == "symbols" && base.is_dir() && grep_reaches_private(&base, cwd, Some(&symbols::pattern())))
 }
 
 /// The private places that exist, each also as the place its links lead to.
@@ -345,6 +365,35 @@ mod tests {
         let out = a.run(&call("grep", r#"{"pattern":"SECRET"}"#), &std::sync::atomic::AtomicBool::new(false)).1;
         assert_eq!(out, "a.rs:1:SECRET");
         assert!(!check(&h, &h.join("p"), "glob", r#"{"pattern":"*"}"#), "names only");
+    }
+
+    #[test]
+    fn symbols_is_checked_like_read_and_grep() {
+        let h = home("symbols", &["p/a.py", "p/.env", "p/sub/b.py", "q/a.py", "q/.ssh/x.py", "r/id_rsa.py", ".config/chromium/x.py", ".ssh/x.py", ".claude/x.py", "vault/x.py"]);
+        symlink(h.join(".ssh/x.py"), h.join("p/link.py")).unwrap();
+        symlink(h.join(".ssh"), h.join("p/dir")).unwrap();
+        symlink(h.join("vault"), h.join(".gnupg")).unwrap();
+        let s = |cwd: &str, args: &str| check(&h, &h.join(cwd), "symbols", args);
+        let at = |cwd: &str, path: &str| s(cwd, &format!(r#"{{"path":"{}","symbol":"x"}}"#, path));
+        for path in ["link.py", "link.py/", "dir", "dir/x.py", "dir/", "~", "..", "/", "~/.config", "~/.ssh", "~/.ssh/x.py", "../vault/x.py", "../vault", "~/.claude/x.py", "/proc", "../q", "../q/.ssh/x.py", "../r", "../r/id_rsa.py"] {
+            assert!(at("p", path), "{}", path);
+        }
+        assert!(s("", "{}") && s("", "no json") && s("q", "{}") && s("", r#"{"path":" "}"#), "the working folder counts");
+        for path in ["a.py", ".", "sub/", "../p", "~/p/sub/b.py"] {
+            assert!(!at("p", path), "{}", path);
+        }
+        assert!(!s("p", "{}"), "a .env is never opened by it");
+    }
+
+    #[test]
+    fn a_walk_leaves_out_what_is_private() {
+        let h = home("below", &[".config/chromium/x.py", ".config/a.py", "p/id_rsa.py", "p/.mozilla/x.py", "p/a.py", "vault/x.py", "data/kestrel/x.py"]);
+        symlink(h.join("vault"), h.join(".gnupg")).unwrap();
+        let below = below_in(&h, Some(&h), Some(&h.join("data/kestrel")));
+        for (path, folder) in [(".config/chromium", true), ("vault", true), ("vault/x.py", false), ("data/kestrel", true), ("p/id_rsa.py", false), ("p/.mozilla/x.py", false)] {
+            assert!(below(&h.join(path), folder), "{}", path);
+        }
+        assert!(!below(&h.join("p"), true) && !below(&h.join(".config/a.py"), false) && !below(&h.join("p/a.py"), false));
     }
 
     #[test]

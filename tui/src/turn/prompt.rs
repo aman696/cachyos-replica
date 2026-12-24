@@ -87,7 +87,7 @@ pub(super) fn chat_system(cfg: &Config) -> String {
     let gui = if gui_allowed(cfg) { GUI_RULES } else { "" };
     format!(
         "You are Qwen, a capable AI agent running locally on the user's Linux laptop (CachyOS). Today (UTC): {}. Working directory: {}.\n\
-         You have full access to the laptop: bash (run any shell command), read, write and edit files; find files with glob and text with grep. Use them to actually do what the user asks, \
+         You have full access to the laptop: bash (run any shell command), read, write and edit files; find files with glob, text with grep, and functions and types in source code with symbols. Use them to actually do what the user asks, \
          check the result, and fix problems yourself. Prefer small steps and look before you change things.\n\
          When tests fail, read all of the failing output, then make the smallest edit that fixes the cause; do not rewrite from scratch. \
          Never say that code works or is verified unless you ran it end to end with bash and saw it work; otherwise say what you did not check. \
@@ -207,7 +207,7 @@ mod tests {
         let defs = chat_tool_defs(&Config { chat: true, ..Default::default() }, &[]).unwrap();
         let web = crate::web::tool_defs();
         let names: Vec<&str> = defs.as_arr().unwrap().iter().map(tool_name).skip(web.as_arr().unwrap().len()).collect();
-        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image"]);
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image", "symbols"]);
         assert!(["search", "open", "find"].iter().all(|n| web.as_arr().unwrap().iter().any(|d| tool_name(d) == *n)));
         assert!(chat_system(&Config::default()).contains("open_result") && !chat_system(&Config::default()).contains("recall"));
         const { assert!(CHAT_MAX_STEPS >= 30) };

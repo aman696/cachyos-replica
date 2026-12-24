@@ -48,7 +48,7 @@ const SHORT_NOTE: &str = "Otherwise reply with a short correction only, at most 
 const FILES: &str = " Files were written in this turn and stay as they are: name the ones that still have the error.";
 
 /// Tools whose results are the user's own.
-const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "ls", "open_result", "remember", "recall", "forget", "pty_close"];
+const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "symbols", "ls", "open_result", "remember", "recall", "forget", "pty_close"];
 
 /// What the tools of this turn did, as far as a check needs it.
 #[derive(Default)]
@@ -485,6 +485,8 @@ mod tests {
         assert!(d.cut && !worth_it(CALC, "435", &d, Think::Low, false) && worth_it(HARD, "x", &d, Think::High, false));
         let mut d = Did::default();
         (0..=RESULTS).for_each(|_| d.note(&call("read", "{}"), "x"));
+        d.note(&call("symbols", "{}"), "x");
+        assert!(!d.web);
         assert!(d.cut, "one was dropped");
         for (tool, args) in [("get_app_state", "{}"), ("mail__list", "{}"), ("bash", r#"{"command":"curl https://a.b"}"#)] {
             let mut d = Did::default();

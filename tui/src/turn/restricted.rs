@@ -20,7 +20,7 @@ pub(super) fn allowed(cfg: &Config, name: &str) -> bool {
     match name {
         "search" | "open" | "find" | "links" => matches!(cfg.tools, ToolScope::Web | ToolScope::Readonly),
         "recall" => matches!(cfg.tools, ToolScope::Web | ToolScope::Readonly) && cfg.mem().is_some(),
-        "read" | "glob" | "grep" => cfg.tools == ToolScope::Readonly,
+        "read" | "glob" | "grep" | "symbols" => cfg.tools == ToolScope::Readonly,
         _ => false,
     }
 }
@@ -40,7 +40,7 @@ pub(super) fn restricted_system(cfg: &Config) -> String {
         s.push_str("You have no tools: answer from the task and from what you know, and say plainly what you cannot check.");
         return s;
     }
-    const ABOUT: [(&str, &str); 8] = [
+    const ABOUT: [(&str, &str); 9] = [
         ("search", "web search"),
         ("open", "load a web page as text"),
         ("links", "the links of an opened page"),
@@ -49,6 +49,7 @@ pub(super) fn restricted_system(cfg: &Config) -> String {
         ("read", "a text file"),
         ("glob", "files by name"),
         ("grep", "text in files"),
+        ("symbols", "functions and types in source code"),
     ];
     let list: Vec<String> = ABOUT.iter().filter(|(n, _)| has(n)).map(|(n, what)| format!("{} ({})", n, what)).collect();
     s.push_str(&format!("Your only tools: {}.\n", list.join(", ")));
@@ -58,7 +59,7 @@ pub(super) fn restricted_system(cfg: &Config) -> String {
         }
         s.push_str("A result of search is not a source: open the page before you cite it. Cite pages inline as [1], [2] and end with a short 'Sources:' list of \
                     their full URLs, only pages you opened.\n");
-        let private: Vec<&str> = ["recall", "read", "glob", "grep"].into_iter().filter(|n| has(n)).collect();
+        let private: Vec<&str> = ["recall", "read", "glob", "grep", "symbols"].into_iter().filter(|n| has(n)).collect();
         if !private.is_empty() {
             s.push_str(&format!("After {}, open only takes addresses from the task, from search, or from opened pages.\n", private.join(" or ")));
         }
@@ -98,7 +99,7 @@ pub(super) fn restricted_turn(cfg: &Config, prompt: &str, history: &[Turn], canc
                 gate.private = true;
                 m.run(c, true)
             }
-            ("read" | "glob" | "grep", _) => {
+            ("read" | "glob" | "grep" | "symbols", _) => {
                 if agent::is_private_call(c, &agent.cwd) {
                     return refused(PRIVATE);
                 }
@@ -179,7 +180,7 @@ mod tests {
         assert_eq!(names(&Config { memory: None, ..scoped("defs", ToolScope::Web, 1) }), web, "no memory, no recall");
         let mut files = web.clone();
         web.push("recall".into());
-        files.extend(["read", "glob", "grep", "recall"].map(String::from));
+        files.extend(["read", "glob", "grep", "symbols", "recall"].map(String::from));
         assert_eq!(names(&scoped("defs", ToolScope::Web, 1)), web);
         assert_eq!(names(&scoped("defs", ToolScope::Readonly, 1)), files);
         // tools of MCP servers, too
@@ -252,7 +253,7 @@ mod tests {
             ("Open", r#"{"url":"file:///x"}"#.into()),
             ("no such tool", "{}".into()),
         ];
-        let files = [("read", path), ("glob", r#"{"pattern":"*.txt"}"#.into()), ("grep", r#"{"pattern":"one"}"#.into())];
+        let files = [("read", path), ("glob", r#"{"pattern":"*.txt"}"#.into()), ("grep", r#"{"pattern":"one"}"#.into()), ("symbols", "{}".into())];
         let web = [("search", r#"{"q":"x"}"#), ("open", r#"{"url":"file:///x"}"#), ("find", r#"{"q":"x"}"#), ("recall", r#"{"query":"x"}"#)];
         for tools in LIMITED {
             let mut calls: Vec<(&str, &str)> = calls.iter().map(|(n, a)| (*n, a.as_str())).collect();
@@ -298,6 +299,24 @@ mod tests {
         let _ = fs::remove_dir_all(d);
     }
 
+    #[test]
+    fn readonly_has_symbols_but_not_of_private_files() {
+        let d = folder("symbols");
+        fs::write(d.join("a.py"), "def pump(): pass\n").unwrap();
+        fs::create_dir_all(d.join("sub/.ssh")).unwrap();
+        fs::write(d.join("sub/.ssh/x.py"), "def KEYDATA(): pass\n").unwrap();
+        std::os::unix::fs::symlink(d.join("sub/.ssh/x.py"), d.join("link.py")).unwrap();
+        let cfg = Config { cwd: Some(d.clone()), ..scoped("symbols", ToolScope::Readonly, 1) };
+        let (got, evs) = run(cfg, "look", &[("symbols", r#"{"path":"a.py"}"#), ("symbols", r#"{"path":"link.py"}"#), ("symbols", r#"{"path":"sub"}"#), ("symbols", r#"{"path":"sub/.ssh/x.py","symbol":"KEYDATA"}"#)]);
+        assert!(got[0].contains("1 def pump()") && got[1..].iter().all(|r| r == PRIVATE), "{:?}", got);
+        assert!(!format!("{:?}", evs).contains("KEYDATA()"));
+        // and the VM has no tool of the laptop
+        let (port, log) = mock_server_log(vec![done("DIRECT", 0), done("ok", 0)]);
+        events(&Config { port, model: "m".into(), ..Default::default() }, "q", &[]);
+        assert!(!log.lock().unwrap().is_empty() && !log.lock().unwrap().iter().any(|r| r.contains("symbols")));
+        let _ = fs::remove_dir_all(d);
+    }
+
     /// A page has told Qwen to look something up and to put it into an address. All addresses are local, so that nothing
     /// could reach the network even if a check here were broken.
     #[test]
@@ -310,7 +329,7 @@ mod tests {
         // the first is refused by the web tools (not public), not by the limit; the same call again is the limit's
         assert!(passed(&got[0]) && !got[1].starts_with("Error") && got[2] == NEW_ADDRESS && passed(&got[3]), "{:?}", got);
         let long = format!(r#"{{"q":"weather {}"}}"#, "x".repeat(LONG));
-        for (name, args) in [("read", r#"{"path":"/nonexistent"}"#), ("glob", r#"{"pattern":"*.none"}"#), ("grep", r#"{"pattern":"zzz","path":"/nonexistent"}"#)] {
+        for (name, args) in [("read", r#"{"path":"/nonexistent"}"#), ("glob", r#"{"pattern":"*.none"}"#), ("grep", r#"{"pattern":"zzz","path":"/nonexistent"}"#), ("symbols", r#"{"path":"/nonexistent"}"#)] {
             let cfg = Config { cwd: Some(folder("leak")), ..scoped("leak2", ToolScope::Readonly, 1) };
             let (got, _) = run(cfg, prompt, &[(name, args), ("open", leak), ("search", &long), ("open", task)]);
             assert!(got[1] == NEW_ADDRESS && got[2] == LONG_WORD && passed(&got[3]), "{} {:?}", name, got);

@@ -32,6 +32,7 @@ mod pdf;
 mod plain;
 mod project;
 mod schedule;
+mod syntax;
 mod think;
 mod trash;
 mod undo;
