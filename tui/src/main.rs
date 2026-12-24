@@ -35,6 +35,7 @@ mod pdf;
 mod plain;
 mod project;
 mod schedule;
+mod settings;
 mod think;
 mod trash;
 mod undo;
@@ -55,6 +56,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 use turn::Config;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -101,7 +103,7 @@ fn attach_engine(cfg: &Config) -> engine::EngineUse {
     });
     if let Err(why) = init_res {
         note(&format!("model on 127.0.0.1:{} not usable ({})", cfg.port, why));
-        qwen.finish(&mut note);
+        qwen.finish(None, &mut note);
         std::process::exit(1);
     }
     qwen
@@ -115,6 +117,18 @@ fn load_session_data(cfg: &mut Config) {
         cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
     }
     cfg.load_project();
+}
+
+/// How long the model stays loaded afterwards. The setting counts for a chat; a single question or a scheduled run keeps the
+/// model only with --keep.
+fn keep(cfg: &Config) -> Option<Duration> {
+    let saved = || settings::text("KESTREL_KEEP").filter(|_| cfg.gui || is_screen(cfg));
+    cfg.keep.unwrap_or_else(|| {
+        engine::keep_time(&saved()?).unwrap_or_else(|e| {
+            note(&format!("KESTREL_KEEP: {}", e));
+            None
+        })
+    })
 }
 
 /// Does this start show the full screen?
@@ -150,7 +164,7 @@ fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
 }
 
 /// Stop all that this kestrel started. process::exit in main skips Drop. The order matters: Qwen goes last.
-fn clean_up(qwen: engine::EngineUse) {
+fn clean_up(qwen: engine::EngineUse, keep: Option<Duration>) {
     turn::stop_mcp();
     opener::close();
     if web::SEARX_STARTED.load(Ordering::SeqCst) {
@@ -158,7 +172,7 @@ fn clean_up(qwen: engine::EngineUse) {
         web::searxng_host(&cli::find_repo_root(), "stop");
     }
     harness::stop_search_vm(&cli::find_repo_root());
-    qwen.finish(&mut note);
+    qwen.finish(keep, &mut note);
 }
 
 fn main() {
@@ -168,10 +182,16 @@ fn main() {
         signal(SIGINT, on_stop_signal);
     }
     let args: Vec<String> = env::args().skip(1).collect();
+    if engine::keeper(&args, &STOP_REQUESTED).is_some() {
+        return;
+    }
     if let Some(mut c) = cli::script_command(&cli::find_repo_root(), &args) {
         let e = c.exec(); // comes back only when it failed
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
+    }
+    if args.first().is_some_and(|a| a == "setup") {
+        std::process::exit(settings::setup::run(&args[1..]));
     }
     if let Some(by_hand) = engine::by_hand(&args, &|n| n.map_or_else(engine::default_model, engine::find_model)) {
         let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", c.exec()));
@@ -199,10 +219,11 @@ fn main() {
     }
     let qwen = Mutex::new(attach_engine(&cfg)); // /model switches it on another thread
     load_session_data(&mut cfg);
+    let keep = keep(&cfg);
     LazyLock::force(&opener::OPENER); // the session starts now
     let exit_code = run(cfg, &qwen);
     agent::clean_up();
-    clean_up(qwen.into_inner().unwrap_or_else(PoisonError::into_inner));
+    clean_up(qwen.into_inner().unwrap_or_else(PoisonError::into_inner), keep);
     std::process::exit(if STOP_REQUESTED.load(Ordering::SeqCst) { 130 } else { exit_code });
 }
 

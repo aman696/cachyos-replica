@@ -123,6 +123,9 @@ host (Linux)                                         guest (KVM, direct kernel b
 - **Scans and images (`vision/`):** RapidOCR always reads first (CPU, 1 to 2 s a page, table columns kept, empty cells as `(blank)`).
   Optional and slow: PaddleOCR-VL for formulas and other scripts, Qwen3-VL for `/see` and drawings, once a page and about 2 minutes an
   answer. `KESTREL_VISION_CLI` and `KESTREL_VISION_DEVICE=vulkan` put these two on the Radeon 780M; the RTX 4060 stays free for Strata.
+- **Keep (`engine/keep.rs`):** with `--keep` the last kestrel leaves a small process of its own that watches time, RAM and battery and then stops the engine. The next
+  kestrel takes over from it through `.keep` beside the lock files. Strata models only.
+- **Settings (`settings/`):** `settings.toml` in the data folder, read only through `settings::get` (the variable wins). `kestrel setup` writes it after a yes.
 - **Goals (`goal/`, `ui/app/goal.rs`):** `/goal` lets Qwen write a checklist and work in rounds, each one a normal turn. Ends after `KESTREL_GOAL_MAX_STEPS`
   rounds (25), when nothing moves, on Esc and at any question for the user. The tool `checklist` stays last in the tool list.
 - **Code (`syntax.rs`, `agent/symbols/`, `highlight/`):** tree-sitter for the tool `symbols` and for the colours of code blocks and diffs. Every parse

@@ -135,13 +135,13 @@ mod tests {
         assert_eq!(e.running.as_deref(), Some(&b));
         assert_eq!(switch(&mut u, &b), Ok(false));
         assert_eq!(starts(&dir), 2);
-        v.finish(&mut |_| {});
+        v.finish(None, &mut |_| {});
         assert!(up(port), "u still uses it");
         assert_eq!(switch(&mut u, &a), Ok(true));
         v = attached(&dir, port, &a);
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(up(port));
-        v.finish(&mut |_| {});
+        v.finish(None, &mut |_| {});
         assert!(!up(port), "the last one stops what the switch started");
         let _ = fs::remove_dir_all(dir);
     }
@@ -172,7 +172,7 @@ mod tests {
         assert!(!up(port) && u.current().is_none());
         fs::remove_file(dir.join("files/normal/broken")).unwrap();
         assert_eq!(switch(&mut u, &a), Ok(true));
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(!up(port));
         let _ = fs::remove_dir_all(dir);
     }
@@ -195,7 +195,7 @@ mod tests {
         let n = starts(&dir);
         assert!(u.switch(&b, false, &AtomicBool::new(true), &mut |_| {}).unwrap_err().why.contains("stopped"));
         assert_eq!(starts(&dir), n);
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -212,7 +212,7 @@ mod tests {
         assert!(u.own().is_empty());
         assert_eq!(switch(&mut u, &b), Ok(true));
         assert!(hand.try_wait().unwrap().is_some(), "stopped");
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(!up(port));
         stop_fake(&mut hand);
         let _ = fs::remove_dir_all(dir);
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(switch(&mut u, &qwen), Ok(true));
         assert!(verify_port_for(port, &miro).is_err());
         assert_eq!(switch(&mut u, &miro), Ok(true));
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(!up(port), "the last kestrel stops llama-server");
 
         // Started by hand: an attached kestrel leaves it alone, a switch stops it.
@@ -258,12 +258,12 @@ mod tests {
         while !up(port) && Instant::now() < end {
             thread::sleep(Duration::from_millis(50));
         }
-        attached(&dir, port, &miro).finish(&mut |_| {});
+        attached(&dir, port, &miro).finish(None, &mut |_| {});
         assert!(up(port));
         let mut u = attached(&dir, port, &miro);
         assert_eq!(switch(&mut u, &qwen), Ok(true));
         assert!(hand.try_wait().unwrap().is_some());
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(!up(port));
         let _ = fs::remove_dir_all(dir);
     }

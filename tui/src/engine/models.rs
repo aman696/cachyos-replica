@@ -167,7 +167,7 @@ impl Places {
         let data = dir("XDG_DATA_HOME").or(dir("HOME").map(|h| h.join(".local/share")));
         Places {
             qwen: qwen_dir(),
-            models: dir("KESTREL_MODELS_DIR").unwrap_or_else(|| DEFAULT_MODELS_DIR.into()),
+            models: crate::settings::get("KESTREL_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| DEFAULT_MODELS_DIR.into()),
             user_file: data.map(|d| d.join("kestrel/models.toml")),
         }
     }

@@ -1,7 +1,7 @@
 //! Speech to text without the internet, with `whisper-cli` of whisper.cpp: `/voice` in the terminal (`ui/app/voice.rs`)
 //! and the microphone button of `kestrel gui` (`gui/transcribe.rs`). `mic.rs` records, `wav.rs` checks and converts sound.
 //!
-//! `KESTREL_WHISPER_CLI` and `KESTREL_WHISPER_MODEL` turn it on. The program runs once per recording, like the vision
+//! `KESTREL_WHISPER_CLI` and `KESTREL_WHISPER_MODEL` turn it on, as variables or in settings.toml. The program runs once per recording, like the vision
 //! helpers (`vision/service.rs`): without network, with limits, on the CPU or with `KESTREL_VISION_DEVICE=vulkan` on the AMD
 //! graphics chip, and it never sees the NVIDIA card. The sound is one private file, removed right after use; the text only
 //! ever goes into the input line, for the user to read.
@@ -77,7 +77,7 @@ impl Tools {
             (None, _) => "whisper-cli was",
             _ => "the model was",
         };
-        Err(Fail::Missing(format!("Speech to text is not set up: {} not found. Set KESTREL_WHISPER_CLI to the full path of whisper-cli (from whisper.cpp) and KESTREL_WHISPER_MODEL to that of a model file (ggml-….bin), then start kestrel again.", what)))
+        Err(Fail::Missing(format!("Speech to text is not set up: {} not found. kestrel setup in a terminal looks for them and turns them on. Or set KESTREL_WHISPER_CLI to the full path of whisper-cli (from whisper.cpp) and KESTREL_WHISPER_MODEL to that of a model file (ggml-….bin), then start kestrel again.", what)))
     }
 
     /// What was said, in one paragraph. `sound`: 16 kHz, one channel.

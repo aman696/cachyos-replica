@@ -57,11 +57,15 @@ const SUPPLIES: &str = "/sys/class/power_supply";
 /// The warning for a chat on battery power: once, and again after the charger was in between.
 pub fn battery_note() -> Option<&'static str> {
     static TOLD: AtomicBool = AtomicBool::new(false);
-    note_once(on_battery(Path::new(SUPPLIES)), &TOLD)
+    note_once(on_battery_now(), &TOLD)
 }
 
 fn note_once(battery: bool, told: &AtomicBool) -> Option<&'static str> {
     (!told.swap(battery, Ordering::SeqCst) && battery).then_some("⚠ On battery: the model drains it fast and runs slower. Plug in for full speed.")
+}
+
+pub(super) fn on_battery_now() -> bool {
+    on_battery(Path::new(SUPPLIES))
 }
 
 /// Like `on_ac` in qwen4_linux.py, but a computer without a mains device in the list is not "on battery".
@@ -179,7 +183,7 @@ pub(super) fn wait_started(mut child: Child, model: &Model, wait_s: u64, stop: &
             return Err(format!("the launcher of the model {} ended early ({}){}", model.name, st, hint));
         }
         if Instant::now() >= deadline {
-            break format!("timed out waiting {}s for the model {}; stopped it again{}", wait_s, model.name, if on_battery(Path::new(SUPPLIES)) { " (on battery, loading takes longer)" } else { "" });
+            break format!("timed out waiting {}s for the model {}; stopped it again{}", wait_s, model.name, if on_battery_now() { " (on battery, loading takes longer)" } else { "" });
         }
         thread::sleep(Duration::from_millis(50));
     };

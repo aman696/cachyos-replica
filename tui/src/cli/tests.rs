@@ -325,3 +325,15 @@ fn command_gui_takes_the_options_of_the_screen() {
         assert!(!c.gui && c.prompt.len() == 1, "{:?}", v);
     }
 }
+
+#[test]
+fn keep_takes_a_time_and_is_off_by_itself() {
+    use std::time::Duration;
+    assert_eq!(parse(&[]).unwrap().keep, None, "the setting decides");
+    assert_eq!(parse(&["--keep", "30m"]).unwrap().keep, Some(Some(Duration::from_secs(1800))));
+    assert_eq!(parse(&["gui", "--keep=2h"]).unwrap().keep, Some(Some(Duration::from_secs(7200))));
+    assert_eq!(parse(&["--keep", "off"]).unwrap().keep, Some(None));
+    for v in [&["--keep"][..], &["--keep", "for ever"], &["--keep", "13h"], &["--keep=0m"]] {
+        assert!(parse(v).is_err(), "{:?}", v);
+    }
+}

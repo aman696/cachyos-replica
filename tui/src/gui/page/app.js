@@ -935,6 +935,7 @@ const MORE = {
     canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: S.busy, run: () => run('/footprint list') },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
     allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: S.busy, run: () => deleteChat() },
+    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', gap: true, off: S.busy, run: () => run('/setup') },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
 };
 const mainRows = () => [
@@ -955,7 +956,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
+const COMMANDS = /^(setup|footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {

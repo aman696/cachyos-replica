@@ -212,8 +212,17 @@ impl App {
             goal_saved: "null".into(),
             find: engine::find_model,
         }
+        .with_settings_note()
         .with_schedule_banner()
     }
+    /// Else a feature would be off without a word.
+    fn with_settings_note(mut self) -> Self {
+        if let Some(e) = crate::settings::problem() {
+            self.push(Block::Error(crate::sanitize::clean(&e)));
+        }
+        self
+    }
+
     /// With the models of model::testutil.
     #[cfg(test)]
     pub fn for_tests(cfg: Config) -> Self {
