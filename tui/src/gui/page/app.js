@@ -906,6 +906,7 @@ const MORE = {
     allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
     !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
+    allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
 };
 const mainRows = () => [
@@ -1011,6 +1012,18 @@ function copyLast() {
 async function handoff() {
   const q = await question('Hand over to a cloud AI', 'kestrel copies this chat as one text and saves it. Passwords and keys that it recognises are left out. Read it before you paste it somewhere.', 'Copy the text', { ask: 'What should the other AI answer? (optional)' });
   if (q !== null) run(('/handoff ' + q).trim());
+}
+/** The server makes the text, because it knows what looks like a password. */
+async function exportChat() {
+  try {
+    const { text, questions, hidden } = await get('export');
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
+    // only digits and "-", in the time of this laptop
+    const name = `kestrel-${new Date().toLocaleString('sv').replace(/\D+/g, '-')}.md`;
+    h('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    say(`Exported ${plural(questions, 'question')} to ${name}.` + (S.busy ? ' What runs now is not in it.' : '') + (hidden ? ` ${plural(hidden, 'line')} removed that looked like a password or key.` : ''));
+  } catch (e) { say(e.message, true); }
 }
 async function status() {
   try {

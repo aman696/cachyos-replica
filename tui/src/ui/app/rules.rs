@@ -29,6 +29,14 @@ pub fn files(cfg: &Config) -> Result<(), String> {
     }
 }
 
+/// "Export Markdown" of `kestrel gui`, as `/copy` and `/handoff`: text of a VM mode stays there unless the user saves an answer.
+pub fn export(cfg: &Config) -> Result<(), String> {
+    laptop_with_all_tools(cfg, "export").map_err(|_| match cfg.chat {
+        true => "Export Markdown does not work with --tools web, readonly or none.".into(),
+        false => "Export Markdown works in laptop mode only. In a VM mode, \"save this as NAME\" keeps the last answer.".into(),
+    })
+}
+
 /// `/memory`
 pub fn memory(cfg: &Config) -> Result<&Memory, String> {
     cfg.mem().ok_or("Memory works in laptop mode only (/mode chat); VM modes save nothing.".into())

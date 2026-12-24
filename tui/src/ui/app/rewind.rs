@@ -14,9 +14,9 @@ pub(super) struct Asked {
     /// Never used twice, so that an old page cannot cut another turn than the one it shows.
     id: u64,
     /// Its place in `blocks`.
-    block: usize,
+    pub(super) block: usize,
     /// Turns in the history before it.
-    before: usize,
+    pub(super) before: usize,
     /// Bytes of the saved chat before it; 0 in the VM modes.
     saved: usize,
     /// `/see`: the image is gone.

@@ -3,6 +3,7 @@
 
 use super::artifacts::Artifacts;
 use super::data::FileList;
+use super::export::Export;
 use super::http::{Request, Response};
 use super::tor::{Tor, TorAsk};
 use super::uploads::Uploads;
@@ -35,6 +36,8 @@ pub enum Ask {
     /// The settings as they are now, for work beside the loop.
     Config,
     Status,
+    /// The chat as a Markdown file.
+    Export,
     Send(String),
     /// `turn`: the number that the page got with the question.
     EditTurn { turn: u64, text: String },
@@ -58,6 +61,7 @@ pub enum Told {
     Done,
     Text(String),
     Config(Box<Config>),
+    Export(Export),
     /// Of a new artifact.
     Id(String),
 }

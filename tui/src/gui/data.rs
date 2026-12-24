@@ -98,6 +98,10 @@ impl Api {
                 Told::Text(t) => obj([("text", s(&t))]),
                 _ => return refuse(500, "no status"),
             },
+            "export" => match self.ask(Ask::Export)? {
+                Told::Export(e) => obj([("text", Val::Str(e.text)), ("questions", Val::Num(e.questions as f64)), ("hidden", Val::Num(e.hidden as f64))]),
+                _ => return refuse(500, "no file"),
+            },
             "chats" => {
                 let cfg = self.config()?;
                 let m = rules::chats(&cfg).map_err(status(403))?;

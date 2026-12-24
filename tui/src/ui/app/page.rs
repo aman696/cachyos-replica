@@ -118,6 +118,35 @@ impl App {
         self.task_to_run(&rules::schedule_root(&self.cfg)?, name)
     }
 
+    /// The turns of this chat that are over, for the export: those that are on the page no more, from the history and so
+    /// without their steps, then the blocks of the others, from a question on.
+    pub fn finished_turns(&self) -> (Vec<&Turn>, &[Block]) {
+        let mut end = if self.busy { self.turn_start.min(self.blocks.len()) } else { self.blocks.len() };
+        // text of a VM mode can still stand above
+        let start = self.zones.last().map_or(0, |z| z.0).min(end);
+        if self.busy && matches!(self.blocks[start..end].last(), Some(Block::User(_))) {
+            end -= 1; // the question that runs
+        }
+        let first = (start..end).find(|i| matches!(self.blocks[*i], Block::User(_)));
+        let older = match first {
+            None => self.history.len(),
+            // a question without an entry is one of the summary, and those before it are, too
+            Some(i) => self.asked.iter().find(|a| a.block == i).map_or(0, |a| a.before),
+        };
+        let older = self.history.iter().take(older).filter(|t| t.user != crate::compact::MARK).collect();
+        (older, &self.blocks[first.unwrap_or(end)..end])
+    }
+
+    /// Is the older part of this chat a summary?
+    pub fn has_summary(&self) -> bool {
+        self.history.first().is_some_and(|t| t.user == crate::compact::MARK)
+    }
+
+    /// Turns of a resumed chat that are only in its file.
+    pub fn left_out(&self) -> usize {
+        self.left_out
+    }
+
     pub fn undos(&self) -> usize {
         self.undo.len()
     }

@@ -154,7 +154,7 @@ fn finish_address(out: &mut String, start: usize, address: &str) {
 }
 
 /// Stops lines like `>>>>…` or `- - - …`: the parser walks every open block on every line, so depth costs time.
-fn limit_nesting(md: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn limit_nesting(md: &str) -> std::borrow::Cow<'_, str> {
     let b = md.as_bytes();
     let mut cuts = Vec::new();
     let mut i = 0;

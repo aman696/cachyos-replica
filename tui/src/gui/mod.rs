@@ -3,11 +3,12 @@
 //! - here: the loop, which owns `App` like the one of the screen (`ui/mod.rs`) and shares its rounds (`ui/work.rs`)
 //! - `http.rs`: the two servers; `api.rs`, `data.rs`: requests; `wire.rs`: `App` as JSON; `uploads.rs`
 //! - `tor.rs`: the Tor Browser of a throwaway VM
-//! - `artifacts.rs`: what Qwen made; `html.rs`: Markdown to HTML; `page/`: the page
+//! - `artifacts.rs`: what Qwen made; `export.rs`: the chat as a file; `html.rs`: Markdown to HTML; `page/`: the page
 
 mod api;
 mod artifacts;
 mod data;
+mod export;
 mod html;
 mod http;
 mod tor;
@@ -17,7 +18,7 @@ mod wire;
 use crate::json::escape_str;
 use crate::model::Switcher;
 use crate::turn::{Config, ToolScope};
-use crate::ui::app::{is_command, Action, App};
+use crate::ui::app::{is_command, rules, Action, App};
 use crate::ui::{act, CatchUp, Work, FRAME};
 use api::{refuse, status, Api, Ask, Call, Refused, Reply, Told};
 use artifacts::Artifacts;
@@ -134,12 +135,17 @@ impl Desk {
 
     fn do_it<S: Switcher>(&mut self, ask: Ask, w: &mut Work<S>) -> Result<(Told, bool), Refused> {
         let app = &mut self.app;
-        if w.quit_after_stop && !matches!(ask, Ask::Config | Ask::Status | Ask::Stop | Ask::Confirm { .. } | Ask::Quit) {
+        if w.quit_after_stop && !matches!(ask, Ask::Config | Ask::Status | Ask::Export | Ask::Stop | Ask::Confirm { .. } | Ask::Quit) {
             return refuse(409, "kestrel is ending.");
         }
         let told = match ask {
             Ask::Config => Told::Config(Box::new(app.cfg.clone())),
             Ask::Status => Told::Text(app.status()),
+            // also while Qwen works: what is finished does not change
+            Ask::Export => {
+                rules::export(&app.cfg).map_err(status(403))?;
+                Told::Export(export::export(app).ok_or(Refused(404, "There is no finished question in this chat to export yet.".into()))?)
+            }
             Ask::Send(text) => {
                 if App::wants_to_stop(&text) {
                     return Ok((Told::Done, act(app, Action::Cancel, w)));
@@ -192,16 +198,16 @@ impl Desk {
             Ask::Confirm { id, yes } => app.answer_question(id, yes).map(|()| Told::Done).map_err(status(409))?,
             Ask::Resume(name) => {
                 self.idle()?;
-                crate::ui::app::rules::chats(&self.app.cfg).map_err(status(403))?;
+                rules::chats(&self.app.cfg).map_err(status(403))?;
                 self.app.open_chat(&name).map(|()| Told::Done).map_err(status(404))?
             }
             Ask::SaveDossier(name) => {
                 self.idle()?;
-                crate::ui::app::rules::dossiers(&self.app.cfg).map_err(status(403))?;
+                rules::dossiers(&self.app.cfg).map_err(status(403))?;
                 Told::Text(self.app.save_last_answer(&name).map_err(status(400))?)
             }
             Ask::RunTask(name) => {
-                crate::ui::app::rules::schedule_root(&app.cfg).map_err(status(403))?;
+                rules::schedule_root(&app.cfg).map_err(status(403))?;
                 let name = app.scheduled(&name).map_err(status(404))?;
                 w.catchup.ask_for(&app.cfg, name).map_err(status(409))?.map_or(Told::Done, Told::Text)
             }

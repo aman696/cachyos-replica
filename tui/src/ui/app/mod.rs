@@ -130,6 +130,8 @@ pub struct App {
     /// The questions of this chat that are on the screen and in the history, the oldest first: `rewind.rs`.
     asked: Vec<rewind::Asked>,
     asked_id: u64,
+    /// The oldest turns of a resumed chat, which did not fit.
+    left_out: usize,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -179,6 +181,7 @@ impl App {
             chat_no: 0,
             asked: Vec::new(),
             asked_id: 0,
+            left_out: 0,
             find: engine::find_model,
         }
         .with_schedule_banner()
@@ -203,6 +206,7 @@ impl App {
     fn begin_chat(&mut self) {
         self.chat_no += 1;
         self.asked.clear();
+        self.left_out = 0;
         self.cfg.past = Past::New;
         self.zones.retain(|z| z.0 < self.blocks.len());
         self.zones.push((self.blocks.len(), self.cfg.chat));

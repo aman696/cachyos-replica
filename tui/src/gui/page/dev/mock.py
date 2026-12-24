@@ -635,6 +635,9 @@ class Kestrel:
             return 200, {"html": md_html(f"# {a['name']}\n\nAsked in the VM on 2026-12-20.\n\n- first point\n- second point")}
         if not full:
             return 403, {"error": "This works in laptop mode with all tools only."}
+        if what == "export":
+            asked = [b["text"] for b in self.blocks if b["k"] == "user"]
+            return (200, {"text": "# Chat with Qwen\n\n" + "".join(f"## You\n\n> {q}\n\n" for q in asked), "questions": len(asked), "hidden": 1}) if asked else (404, {"error": "There is no finished question in this chat to export yet."})
         if what == "chats":
             titles = ["RC low-pass for the ESP32 ADC", "Why does the bootloop come back after deep sleep, and how do I read the reset reason?", "KiCad: footprint for a TO-220 lying flat", "Sort the photos of the lab by date", "Explain the Miller effect"]
             all_ = [{"name": f"2026-12-{24 - i // 2:02}-{i}", "time": f"2026-12-{24 - i // 2:02} {10 - i // 4:02}:11", "title": titles[i % 5], "turns": i % 7 + 1} for i in range(24)]

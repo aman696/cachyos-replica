@@ -69,6 +69,7 @@ impl App {
         self.clear_blocks();
         self.begin_chat();
         self.cfg.past = Past::Resumed;
+        self.left_out = left_out;
         self.cfg.load_project();
         let old = if left_out > 0 { format!(" The {} oldest turns are left out; Qwen can look them up.", left_out) } else { String::new() };
         let what = format!("Resumed the chat {} with {} turns.{}", name, turns.len(), old);

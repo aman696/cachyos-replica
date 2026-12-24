@@ -431,6 +431,43 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
 }
 
 #[test]
+fn the_chat_is_exported_in_laptop_mode_only() {
+    let (port, _) = mock_server_log(vec![reply(&["The ", "password: hunter2\n", "ends"], 0), reply(&["slow"; 20], 100)]);
+    session(Config { port, ..laptop("export") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let none = c.get("export", &[]);
+        assert!(none.0 == 404 && error(&none).contains("no finished question"), "{:?}", none);
+        c.send("first");
+        c.catch_up();
+        c.until_idle();
+        c.send("second");
+        c.until("a part", |p| p.texts("answer").len() == 2);
+        // it works while Qwen does, and changes nothing
+        let before = lock(c.desk).app.blocks.len();
+        let (s, v) = c.get("export", &[]);
+        let text = v.get_str("text").unwrap();
+        assert_eq!((s, text), (200, "# Chat with Qwen\n\n## You\n\n> first\n\n## Qwen\n\n> [removed: looked like a password or key]\n> ends\n"));
+        assert_eq!((v.get("questions").and_then(Val::as_u64), v.get("hidden").and_then(Val::as_u64)), (Some(1), Some(1)));
+        assert!(lock(c.desk).app.busy && lock(c.desk).app.blocks.len() == before);
+        c.act(r#"{"do":"stop"}"#);
+        c.until_idle();
+        // a VM mode: refused, also with text that could be exported
+        c.send("/mode dark");
+        lock(c.desk).app.start_turn("dark");
+        lock(c.desk).app.apply(TurnEvent::Error("stopped".into()));
+        let no = c.get("export", &[]);
+        assert!(no.0 == 403 && error(&no).contains("laptop mode only") && error(&no).contains("save this as"), "{:?}", no);
+    });
+    for tools in [ToolScope::Web, ToolScope::Readonly, ToolScope::None] {
+        session(Config { tools, ..laptop("exportlimited") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+            lock(c.desk).app.start_turn("q");
+            lock(c.desk).app.apply(TurnEvent::Error("stopped".into()));
+            let no = c.get("export", &[]);
+            assert!(no.0 == 403 && error(&no).contains("--tools"), "{:?}", no);
+        });
+    }
+}
+
+#[test]
 fn panels_show_the_notes_files_and_schedules() {
     let cfg = laptop("panels");
     let m = cfg.memory.as_ref().unwrap().clone();
