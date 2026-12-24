@@ -634,6 +634,7 @@ mod tests {
         script(&d.join("bin/llama-mtmd-cli"), "#!/bin/sh\necho '12 files'\n");
         fs::write(d.join("screen"), "2 files").unwrap();
         fs::write(d.join("clients"), r#"[{"address":"0x7","class":"org.files","pid":3,"workspace":{"id":1},"monitor":0,"at":[0,0],"size":[300,200]}]"#).unwrap();
+        fs::write(d.join("locked"), r#"{"locked":false}"#).unwrap();
         fs::write(d.join("monitors"), r#"[{"id":0,"width":800,"height":600,"x":0,"y":0,"scale":1,"activeWorkspace":{"id":1}}]"#).unwrap();
         fs::write(d.join("model"), "x").unwrap();
         // this process runs only this test

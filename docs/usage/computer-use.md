@@ -94,12 +94,12 @@ Other tools of the program are not offered. Qwen gets text only: the program's s
 
 ### Windows without text
 
-Some programs show nothing to screen readers, for example games, remote desktops and some older toolkits. For them Qwen has `read_screen_ocr`: kestrel takes a picture of the window with `grim`, and the OCR model that also reads scanned PDFs turns it into text. It runs on the CPU, without the network. `get_app_state` names the tool when a window has no text.
+Some programs show nothing to screen readers, for example games, remote desktops and some older toolkits. For them Qwen has `read_screen_ocr`: kestrel takes a picture of the window with `grim`, and RapidOCR, which also reads scanned PDFs, turns it into text. It runs on the CPU, without the network. `get_app_state` names the tool when a window has no text.
 
-It needs Hyprland (`hyprctl`), `grim`, `llama-mtmd-cli` and the OCR model (`KESTREL_OCR_MODEL`, see the [README](../../README.md)). kestrel looks for them once, when computer use starts for the first time; if something is missing, the tool is not offered. After installing it, start kestrel again.
+It needs Hyprland (`hyprctl`), `grim` and RapidOCR (`KESTREL_RAPIDOCR_DIR`, see the [README](../../README.md)); PaddleOCR-VL (`KESTREL_OCR_MODEL`) works too, but is much slower. kestrel looks for them once, when computer use starts for the first time; if something is missing, the tool is not offered. After installing it, start kestrel again.
 
-- **It is slow**: the model is loaded for each picture and reads it on the CPU. After 240 seconds it is given up; Esc stops it earlier. If there is not enough free memory, it is refused.
-- **Only the window's place is in the picture**, never the whole screen. The window must be on a visible workspace. If another window lies at the same place, this one must have the focus. A window that floats above it, a notification or a menu is still in the picture; Qwen is told about other windows. If the window moved or changed while the picture was taken, the picture is not read.
+- **It takes a moment**: with RapidOCR 1 to 2 seconds a picture (AMD Ryzen 7 7840HS), as it is started for each one. After 60 seconds it is given up (PaddleOCR-VL: 240); Esc stops it earlier. If there is not enough free memory, it is refused.
+- **Only the window's place is in the picture**, never the whole screen. The window must be on a visible workspace. If another window lies at the same place, this one must have the focus. A window that floats above it, a notification or a menu is still in the picture; Qwen is told about other windows. A locked screen is not read. If the window moved or changed while the picture was taken, the picture is not read.
 - **Nothing is kept**: the picture is in a private temporary folder and is deleted right after, also when you stop it. The text is part of the chat, like the text of other windows.
 - **The text always counts as web text**, whatever program it is, so afterwards Qwen needs your yes before it acts.
 - **It is only for reading.** The text can be wrong, a large window is made smaller first, and nothing in it can be clicked by its name.

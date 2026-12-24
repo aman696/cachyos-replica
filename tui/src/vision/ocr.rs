@@ -1,4 +1,5 @@
-//! PDFs without usable text (scans, garbled tables): `pdftoppm` makes an image of each page, the OCR model reads it.
+//! PDFs without usable text (scans, garbled tables): `pdftoppm` makes an image of each page, RapidOCR reads it (small, about a
+//! second a page). Without RapidOCR, PaddleOCR-VL does (1.8 GB, much slower).
 //! The same for a part of the screen, with a picture from `grim`.
 
 use super::service::{run, run_on_desktop, Job};
@@ -16,6 +17,9 @@ const PAGES: u64 = 3;
 /// No further page is started after this long.
 const ENOUGH: Duration = Duration::from_secs(240);
 const PAGE_LIMIT: Duration = Duration::from_secs(240);
+/// Run by RapidOCR's Python; it makes lines of the pieces that RapidOCR sees.
+const LIGHT: &str = include_str!("light.py");
+const LIGHT_LIMIT: Duration = Duration::from_secs(60);
 /// Pixels of the long side: A4 at 150 dpi. Not a resolution, because a hostile PDF can have pages of any size.
 const LONG_SIDE: u32 = 1754;
 
@@ -80,11 +84,30 @@ impl Tools {
         if self.pdftoppm.is_none() {
             return Err("pdftoppm (from poppler) is not installed".into());
         }
-        self.ready(&self.ocr).map(|_| ())
+        self.can_read()
+    }
+
+    fn can_read(&self) -> Result<(), String> {
+        if self.light.is_some() {
+            return Ok(());
+        }
+        self.ready(&self.ocr).map(|_| ()).map_err(|e| format!("RapidOCR is not installed (KESTREL_RAPIDOCR_DIR in the README), and {}", e))
     }
 
     /// The text in one image.
     fn read_image(&self, image: &Path, cancel: &AtomicBool) -> Result<String, String> {
+        if let Some(python) = &self.light {
+            self.has_room(GIB)?;
+            // -I: nothing from the folder it runs in or from the user's own Python
+            let args = vec!["-I".into(), "-B".into(), "-c".into(), LIGHT.into(), image.into()];
+            let out = run(&Job { prog: python, args, limit: LIGHT_LIMIT, mem: 2 * GIB }, cancel)?;
+            if !out.ok {
+                let log = crate::sanitize::clean(&out.err);
+                let why = log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
+                return Err(format!("RapidOCR failed: {}", why.chars().take(200).collect::<String>()));
+            }
+            return Ok(crate::sanitize::clean(&out.out).trim_end().chars().take(super::TEXT_MAX).collect());
+        }
         // no --image-max-tokens: the model's own limit is higher than 1024, and small print needs it
         self.ask(&self.ocr, image, "OCR:", (None, 4096), PAGE_LIMIT, cancel)
     }
@@ -115,7 +138,7 @@ impl ScreenOcr {
         let path = if cfg!(test) { PathBuf::from(std::env::var_os("KESTREL_TEST_DIR")?).join("bin").into() } else { std::env::var_os("PATH")? };
         let prog = |name| crate::mcp::on_path_in(&path, name);
         let found = ScreenOcr { tools: Tools::find(), grim: prog("grim")?, hyprctl: prog("hyprctl")? };
-        found.tools.ready(&found.tools.ocr).ok()?;
+        found.tools.can_read().ok()?;
         Some(found)
     }
 
@@ -267,6 +290,21 @@ mod tests {
         let r = web_pdf(Some(&f.tools()), b"%PDF-", NONE(), &GO).unwrap();
         assert!(r.contains("page 1 to 1") && r.contains("download"), "{}", r);
         assert_eq!(read(Some(&f.tools()), &scan(&f), true, None, None, &AtomicBool::new(true), NONE).unwrap_err(), "stopped");
+    }
+
+    #[test]
+    fn the_light_reader_comes_first_and_needs_no_large_model() {
+        let light = "[ \"$1 $2 $3\" = '-I -B -c' ] || exit 9; cp \"$5\" $D/image; dirname \"$5\" > $D/dir; printf '%s\\n' \"$4\" > $D/script; printf '  if x:\\n\\033[2J    y\\n\\n'";
+        let f = Fakes::installed("light", "of the large model").add("light", light);
+        fs::remove_file(f.0.join("model")).unwrap();
+        let r = read(Some(&f.tools()), &scan(&f), true, None, Some(1), &GO, NONE).unwrap();
+        assert!(r.contains("[page 1]\n  if x:\n    y\n"), "{:?}", r);
+        assert!(f.read("runs").is_empty() && f.read("image").ends_with("page 1") && f.read("script").trim() == LIGHT.trim() && !Path::new(f.read("dir").trim()).exists());
+        let mut t = f.tools();
+        t.free = || GIB;
+        assert!(t.read_image(&f.0.join("image"), &GO).unwrap_err().contains("not enough free RAM"));
+        let f = f.add("light", "echo Traceback >&2; echo 'ValueError: bad picture' >&2; exit 1");
+        assert_eq!(f.tools().read_image(&f.0.join("image"), &GO).unwrap_err(), "RapidOCR failed: ValueError: bad picture");
     }
 
     const SHOOTS: &str = "printf '%s ' \"$@\" > $D/shot; for f; do :; done; printf '\\x89PNG\\r\\n\\x1a\\nscreen' > \"$f\"";

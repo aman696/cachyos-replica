@@ -1,5 +1,6 @@
-//! Reads images on the CPU with llama.cpp's `llama-mtmd-cli`: `/see` describes one (Qwen3-VL), `ocr.rs` reads scanned PDF
-//! pages and pictures of windows (PaddleOCR-VL). Each call starts the program and ends it, so nothing stays in RAM and the GPU is not touched.
+//! Reads images on the CPU: `/see` describes one with llama.cpp's `llama-mtmd-cli` (Qwen3-VL), `ocr.rs` reads scanned PDF
+//! pages and pictures of windows with RapidOCR (`light.py`) or, without it, PaddleOCR-VL. Each call starts the program and
+//! ends it, so nothing stays in RAM and the GPU is not touched.
 //! What stands in an image is untrusted, like a web page.
 
 mod ocr;
@@ -44,6 +45,8 @@ pub struct Tools {
     pdftoppm: Option<PathBuf>,
     vision: Model,
     ocr: Model,
+    /// The Python in RapidOCR's own folder.
+    light: Option<PathBuf>,
     free: fn() -> u64,
 }
 
@@ -67,6 +70,8 @@ impl Tools {
                 "Qwen/Qwen3-VL-4B-Instruct-GGUF",
             ),
             ocr: model(["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"], ["PaddleOCR-VL-1.6-GGUF.gguf", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf"], "OCR", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF"),
+            // a test must not depend on what is installed here
+            light: var("KESTREL_RAPIDOCR_DIR").or_else(|| (!cfg!(test)).then(|| "/mnt/shared/AI/tools/rapidocr".into())).map(|d| d.join("bin/python")).filter(|p| p.is_file()),
             free: mem_available,
         }
     }
@@ -85,16 +90,21 @@ impl Tools {
         }
     }
 
-    /// Let the model `m` answer `prompt` about `image`. `max`: (tokens the image may take, tokens of the answer).
-    fn ask(&self, m: &Model, image: &Path, prompt: &str, max: (Option<u32>, u32), limit: Duration, cancel: &AtomicBool) -> Result<String, String> {
-        let cli = self.ready(m)?;
-        let size = |p: &Path| p.metadata().map_or(0, |x| x.len());
-        let need = size(&m.file) + size(&m.mmproj) + GIB;
+    fn has_room(&self, need: u64) -> Result<(), String> {
         let free = (self.free)();
         if free < need + KEEP_FREE {
             let gib = |b: u64| b as f64 / GIB as f64;
             return Err(format!("not enough free RAM for the image model: {:.1} GiB free, {:.1} GiB needed. Close something and try again", gib(free), gib(need + KEEP_FREE)));
         }
+        Ok(())
+    }
+
+    /// Let the model `m` answer `prompt` about `image`. `max`: (tokens the image may take, tokens of the answer).
+    fn ask(&self, m: &Model, image: &Path, prompt: &str, max: (Option<u32>, u32), limit: Duration, cancel: &AtomicBool) -> Result<String, String> {
+        let cli = self.ready(m)?;
+        let size = |p: &Path| p.metadata().map_or(0, |x| x.len());
+        let need = size(&m.file) + size(&m.mmproj) + GIB;
+        self.has_room(need)?;
         // in a file: other programs can read arguments, and a backslash in it stays one
         let tmp = Temp::new()?;
         let ask = tmp.write("prompt.txt", prompt.replace("<__media__>", "").as_bytes())?;
@@ -252,7 +262,7 @@ printf '\\x89PNG\\r\\n\\x1a\\npage %s' $p > $1.png";
         pub(crate) fn tools(&self) -> Tools {
             let m = |what| Model { file: self.0.join("model"), mmproj: self.0.join("mmproj"), what, page: "some/page" };
             let prog = |n: &str| Some(self.0.join(n)).filter(|p| p.exists());
-            Tools { cli: prog(CLI), pdftoppm: prog("pdftoppm"), vision: m("VISION"), ocr: m("OCR"), free: || 8 * GIB }
+            Tools { cli: prog(CLI), pdftoppm: prog("pdftoppm"), vision: m("VISION"), ocr: m("OCR"), light: prog("light"), free: || 8 * GIB }
         }
         pub(crate) fn read(&self, name: &str) -> String {
             String::from_utf8_lossy(&fs::read(self.0.join(name)).unwrap_or_default()).into_owned()

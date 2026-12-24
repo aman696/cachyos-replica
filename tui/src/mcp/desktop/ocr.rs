@@ -102,6 +102,13 @@ fn place_in(clients: &str, monitors: &str, id: u64, owner: (&str, Option<u64>)) 
 }
 
 fn place(screen: &ScreenOcr, id: u64, owner: (&str, Option<u64>), cancel: &AtomicBool) -> Result<Place, String> {
+    // the lock screen is no window in the list, and would be in the picture in place of this one
+    let locked = json::parse(&screen.list("locked", cancel)?).ok().and_then(|v| v.get("locked").and_then(Val::as_bool));
+    match locked {
+        Some(false) => {}
+        Some(true) => return Err("the screen is locked, so a picture would show the lock screen. The user has to unlock it first".into()),
+        None => return Err("Hyprland does not say whether the screen is locked, so no picture was taken".into()),
+    }
     place_in(&screen.list("clients", cancel)?, &screen.list("monitors", cancel)?, id, owner)
 }
 
@@ -208,6 +215,7 @@ mod tests {
             .add("hyprctl", "[ \"$1\" = -j ] && cat $D/$2");
         fs::write(f.0.join("clients"), format!("[{}]", clients.join(","))).unwrap();
         fs::write(f.0.join("monitors"), MONITORS).unwrap();
+        fs::write(f.0.join("locked"), r#"{"locked": false}"#).unwrap();
         let m = desk_with(Duration::from_secs(20), Some(f.screen()));
         (f, m)
     }
@@ -243,6 +251,20 @@ mod tests {
         set(&mut m, r#"{"gone":1}"#);
         assert!(ocr(&mut m).contains("There is no window 7"));
         assert_eq!(f.read("shots"), "");
+    }
+
+    #[test]
+    fn a_locked_screen_is_not_read() {
+        let (f, mut m) = screen("ocr-locked", "x", &[client(7, "org.calc", 1, CALC, "")]);
+        for (says, why) in [(r#"{"locked": true}"#, "the screen is locked"), ("unknown request", "does not say")] {
+            fs::write(f.0.join("locked"), says).unwrap();
+            assert!(ocr(&mut m).contains(why), "{}", says);
+        }
+        assert!(f.read("shots").is_empty() && f.read("runs").is_empty());
+        // locked while the picture was taken: nobody reads it
+        fs::write(f.0.join("locked"), r#"{"locked": false}"#).unwrap();
+        let f = f.add("grim", "for f; do :; done; printf '\\x89PNG\\r\\n\\x1a\\nscreen' > \"$f\"; echo '{\"locked\": true}' > $D/locked");
+        assert!(ocr(&mut m).contains("the screen is locked") && f.read("runs").is_empty());
     }
 
     #[test]

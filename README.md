@@ -118,7 +118,8 @@ You need none of these for daily use. An empty default means "not set".
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
 | `KESTREL_MODELS_DIR` | `/mnt/shared/AI/models` | Folder with `run-mirothinker.sh` and its model |
 | `KESTREL_VISION_MODEL`, `KESTREL_VISION_MMPROJ` | `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `mmproj-Qwen3VL-4B-Instruct-F16.gguf` in `KESTREL_MODELS_DIR` | Model for `/see`, from Hugging Face `Qwen/Qwen3-VL-4B-Instruct-GGUF` (3.3 GB) |
-| `KESTREL_OCR_MODEL`, `KESTREL_OCR_MMPROJ` | `PaddleOCR-VL-1.6-GGUF.gguf`, `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` in `KESTREL_MODELS_DIR` | Model that reads scanned PDFs, from `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` (1.8 GB). Also needs `pdftoppm` |
+| `KESTREL_RAPIDOCR_DIR` | `/mnt/shared/AI/tools/rapidocr` | Python environment with RapidOCR, which reads scanned PDFs and pictures of windows (about 400 MB, no GPU): `uv venv --python 3.12 DIR`, then `uv pip install --python DIR/bin/python rapidocr==3.10.1 onnxruntime==1.26.0`. Take no `onnxruntime` from 1.29 on: it reports to Microsoft. Scanned PDFs also need `pdftoppm` |
+| `KESTREL_OCR_MODEL`, `KESTREL_OCR_MMPROJ` | `PaddleOCR-VL-1.6-GGUF.gguf`, `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` in `KESTREL_MODELS_DIR` | Used only without RapidOCR: a large model for the same, from `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` (1.8 GB). Also needs `pdftoppm` |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
 | `KESTREL_GUI_INDICATOR` | `1` | `0` turns off the mark on the screen while Qwen uses a window |
 | `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` and `kestrel schedule` only. The kestrel screen does not use it, so with it set the two do not share scheduled tasks |
