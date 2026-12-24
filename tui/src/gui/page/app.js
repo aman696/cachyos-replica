@@ -36,7 +36,7 @@ const kept = (k, v) => {
 
 
 function setTheme(t) {
-  kept('theme', t);
+  kept('colours', t);
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   showTheme();
 }
@@ -50,7 +50,7 @@ function showTheme() {
 }
 night.addEventListener('change', showTheme);
 $('theme').onclick = () => setTheme(isDark() ? 'light' : 'dark');
-setTheme(kept('theme') || 'auto');
+setTheme(kept('colours') || 'dark');
 
 // ---------------------------------------------------------------- server
 
@@ -760,7 +760,7 @@ const modeRows = () => Object.entries(MODES).map(([k, m]) => ({ name: k === 'aut
 const WHERE = { find: 'Where Qwen works', rows: q => [wait(), ...hits(modeRows(), q), S.tools !== 'full' && { text: 'This session was started with --tools, which works in laptop mode only.' }] };
 const THINKING = { find: 'How much Qwen thinks', rows: q => [wait(), vm() && { text: 'Used in laptop mode only. The VM has its own setting.' }, ...hits(choices('think', S.think, THINK), q)] };
 const RESEARCH = { find: 'How deep Qwen researches', rows: q => [wait(), ...hits(choices('profile', S.profile, DEPTH), q)] };
-const COLOURS = { find: 'Colours', rows: q => hits(Object.entries({ auto: 'As the system', light: 'Light', dark: 'Dark' }).map(([k, name]) => ({ name, on: (kept('theme') || 'auto') === k, keep: true, run: () => { setTheme(k); fillMenu(); } })), q) };
+const COLOURS = { find: 'Colours', rows: q => hits(Object.entries({ dark: 'Dark', light: 'Light', auto: 'As the system' }).map(([k, name]) => ({ name, on: (kept('colours') || 'dark') === k, keep: true, run: () => { setTheme(k); fillMenu(); } })), q) };
 const MODELS = {
   find: 'Models',
   async rows(q) {
@@ -796,7 +796,7 @@ const mainRows = () => [
   (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
-  { name: 'Colours', value: { auto: 'As the system', light: 'Light', dark: 'Dark' }[kept('theme') || 'auto'], page: COLOURS },
+  { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], page: COLOURS },
   { name: 'Status', run: status },
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },

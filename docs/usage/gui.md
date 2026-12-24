@@ -15,7 +15,7 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 
 - **Click Menu at the top right, press Ctrl+K or type `/` in the empty input** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
 - In the input card: where Qwen works, the model and the thinking (a click changes each), the paper clip for files, Send or Stop.
-- At the top: the button for the chats, the name of the chat, where Qwen works, the menu, light or dark (sun or moon).
+- At the top: the button for the chats, the name of the chat, where Qwen works, the menu, light or dark (sun or moon). Dark is the default; the menu (Colours) can also follow the system.
 - The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, the button at the top left opens them as a page instead. In a wide window it folds the column away and brings it back.
 - VM modes: chats are not saved. **Save** under the last answer keeps that answer; the saved ones stand at the left and in the menu under Saved.
 - Laptop mode has a green dot. The VM modes have an amber bar over the whole window, an amber border around the input and an amber mark at the top: `VM · Tor` for the dark web, else `VM · ephemeral`.
