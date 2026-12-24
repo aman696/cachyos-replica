@@ -47,7 +47,7 @@ Inside kestrel:
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
 | `/handoff` | Makes one text of this chat for a cloud AI: context, last file changes and the question (`/handoff QUESTION` sets it). Copies it and saves it in `handoffs/`; kestrel sends it nowhere. Lines that look like passwords or keys are removed, but read it before you paste it (L) |
-| `/see` | Shows Qwen the image on the clipboard: `/see QUESTION`, or `/see FILE QUESTION`. A small vision model describes it on the CPU (minutes, no VRAM); needs `llama-mtmd-cli` and a model, see `KESTREL_VISION_MODEL` below. Also `/paste-img` (L) |
+| `/see` | Shows Qwen the image on the clipboard: `/see QUESTION`, or `/see FILE QUESTION`. A small vision model describes it on the CPU (minutes, no VRAM) or on an AMD graphics chip (`KESTREL_VISION_DEVICE`); needs `llama-mtmd-cli` and a model, see `KESTREL_VISION_MODEL` below. Also `/paste-img` (L) |
 | `/diff`, `/undo` | Shows or takes back file changes of the last turn, up to 10 turns. Changes by shell commands are not covered (L) |
 | `/resume` | Lists the newest saved chats, `/resume WORDS` searches all; `/resume NUMBER` goes on with one (L) |
 | `/memory` | Saved notes; `/memory show NAME`, `/memory forget NAME` (L) |
@@ -120,6 +120,9 @@ You need none of these for daily use. An empty default means "not set".
 | `KESTREL_VISION_MODEL`, `KESTREL_VISION_MMPROJ` | `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `mmproj-Qwen3VL-4B-Instruct-F16.gguf` in `KESTREL_MODELS_DIR` | Model for `/see`, from Hugging Face `Qwen/Qwen3-VL-4B-Instruct-GGUF` (3.3 GB) |
 | `KESTREL_RAPIDOCR_DIR` | `/mnt/shared/AI/tools/rapidocr` | Python environment with RapidOCR, which reads scanned PDFs and pictures of windows (about 400 MB, no GPU): `uv venv --python 3.12 DIR`, then `uv pip install --python DIR/bin/python rapidocr==3.10.1 onnxruntime==1.26.0`. Take no `onnxruntime` from 1.29 on: it reports to Microsoft. Scanned PDFs also need `pdftoppm` |
 | `KESTREL_OCR_MODEL`, `KESTREL_OCR_MMPROJ` | `PaddleOCR-VL-1.6-GGUF.gguf`, `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` in `KESTREL_MODELS_DIR` | Used only without RapidOCR: a large model for the same, from `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` (1.8 GB). Also needs `pdftoppm` |
+| `KESTREL_VISION_CLI` | `llama-mtmd-cli` on `PATH` | Full path of another `llama-mtmd-cli`, for example the one in llama.cpp's `ubuntu-vulkan-x64` release, or built with `-DGGML_VULKAN=ON` |
+| `KESTREL_VISION_DEVICE` | `cpu` | `vulkan` (or `Vulkan0`): the image models run on the graphics chip of an AMD processor. Needs a `llama-mtmd-cli` with Vulkan and Mesa's driver (`vulkan-radeon`), and 1 GiB more free RAM. The NVIDIA card stays invisible to it. If it does not work you get the error; the CPU does not take over |
+| `KESTREL_VISION_VK_ICD` | `radeon_icd.x86_64.json` or `radeon_icd.json` in `/usr/share/vulkan/icd.d` | The file that names Mesa's Vulkan driver for AMD. Files of other drivers are refused |
 | `SEARXNG_HOST_DIR` | `/mnt/shared/AI/searxng-host` | SearXNG on the laptop (`bin/searxng-host` and its installer) |
 | `KESTREL_GUI_INDICATOR` | `1` | `0` turns off the mark on the screen while Qwen uses a window |
 | `KESTREL_DATA` | `~/.local/share/kestrel` | Data folder of `kestrel watch` and `kestrel schedule` only. The kestrel screen does not use it, so with it set the two do not share scheduled tasks |

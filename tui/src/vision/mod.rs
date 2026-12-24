@@ -1,6 +1,10 @@
 //! Reads images on the CPU: `/see` describes one with llama.cpp's `llama-mtmd-cli` (Qwen3-VL), `ocr.rs` reads scanned PDF
 //! pages and pictures of windows with RapidOCR (`light.py`) or, without it, PaddleOCR-VL. Each call starts the program and
 //! ends it, so nothing stays in RAM and the GPU is not touched.
+//!
+//! `KESTREL_VISION_DEVICE=vulkan` lets `llama-mtmd-cli` use the graphics chip of an AMD processor instead (it needs a build
+//! with Vulkan, `KESTREL_VISION_CLI`). The NVIDIA card stays invisible, because the engine needs all of its memory: the
+//! helper gets Mesa's AMD driver as the only Vulkan driver (`KESTREL_VISION_VK_ICD`), and no CUDA device.
 //! What stands in an image is untrusted, like a web page.
 
 mod ocr;
@@ -9,7 +13,7 @@ mod service;
 pub use ocr::{read, web_pdf, Area, ScreenOcr};
 
 use crate::sanitize;
-use service::{run, Job};
+use service::{run_with, Job};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -38,10 +42,45 @@ pub struct Model {
     page: &'static str,
 }
 
+/// Names that the driver file has on different systems.
+const RADV: [&str; 2] = ["/usr/share/vulkan/icd.d/radeon_icd.x86_64.json", "/usr/share/vulkan/icd.d/radeon_icd.json"];
+
+/// The graphics chip of the processor: its name for llama.cpp, and the file that names Mesa's AMD driver.
+#[derive(Clone, Debug, PartialEq)]
+struct Vulkan {
+    device: String,
+    icd: PathBuf,
+}
+
+impl Vulkan {
+    /// None: the CPU. An error is told when an image is read; never does another device take its place.
+    fn wanted(device: &str, icd: Option<PathBuf>) -> Result<Option<Vulkan>, String> {
+        let name = device.trim().to_lowercase();
+        let number = match name.as_str() {
+            "" | "cpu" | "none" => return Ok(None),
+            "vulkan" => "0",
+            n => n.strip_prefix("vulkan").filter(|n| n.chars().all(|c| c.is_ascii_digit())).ok_or_else(|| format!("KESTREL_VISION_DEVICE is {:?}; it can be cpu, vulkan or Vulkan0", device))?,
+        };
+        let icd = match icd {
+            Some(p) => p,
+            None => RADV.iter().map(PathBuf::from).find(|p| p.is_file()).ok_or_else(|| format!("KESTREL_VISION_DEVICE needs Mesa's Vulkan driver for AMD (vulkan-radeon), but there is no {}. If it is elsewhere, set KESTREL_VISION_VK_ICD", RADV.join(" or ")))?,
+        };
+        // the loader takes a list of files, and a file for another driver would show the NVIDIA card
+        let text = fs::read_to_string(&icd).map_err(|e| format!("cannot read the Vulkan driver file {}: {}", icd.display(), e))?;
+        let driver = crate::json::parse(&text).ok().and_then(|v| v.get("ICD")?.get_str("library_path").map(str::to_string)).unwrap_or_default();
+        let radv = Path::new(&driver).file_name().is_some_and(|n| n.to_string_lossy().starts_with("libvulkan_radeon."));
+        if !radv || !icd.is_absolute() || icd.to_string_lossy().contains(':') {
+            return Err(format!("{} is not the file of Mesa's Vulkan driver for AMD, so it is not used: another driver could take the memory of the NVIDIA card", icd.display()));
+        }
+        Ok(Some(Vulkan { device: format!("Vulkan{}", number), icd }))
+    }
+}
+
 /// The programs and models, looked up again for each use: they can be installed while kestrel runs.
 #[derive(Clone, Debug)]
 pub struct Tools {
     cli: Option<PathBuf>,
+    vulkan: Result<Option<Vulkan>, String>,
     pdftoppm: Option<PathBuf>,
     vision: Model,
     ocr: Model,
@@ -61,7 +100,8 @@ impl Tools {
             page,
         };
         Tools {
-            cli: crate::web::on_path(CLI),
+            cli: var("KESTREL_VISION_CLI").map_or_else(|| crate::web::on_path(CLI), |p| Some(p).filter(|p| p.is_absolute() && p.is_file())),
+            vulkan: Vulkan::wanted(&std::env::var("KESTREL_VISION_DEVICE").unwrap_or_default(), var("KESTREL_VISION_VK_ICD")),
             pdftoppm: crate::web::on_path("pdftoppm"),
             vision: model(
                 ["KESTREL_VISION_MODEL", "KESTREL_VISION_MMPROJ"],
@@ -79,7 +119,7 @@ impl Tools {
     /// The program, if it and the model are there; else what to install.
     fn ready(&self, m: &Model) -> Result<&Path, String> {
         let Some(cli) = &self.cli else {
-            return Err(format!("{} (from llama.cpp) is not installed or not on PATH", CLI));
+            return Err(format!("{} (from llama.cpp) is not installed or not on PATH, and KESTREL_VISION_CLI is not the full path of one", CLI));
         };
         match [&m.file, &m.mmproj].into_iter().find(|p| !p.is_file()) {
             None => Ok(cli),
@@ -102,8 +142,10 @@ impl Tools {
     /// Let the model `m` answer `prompt` about `image`. `max`: (tokens the image may take, tokens of the answer).
     fn ask(&self, m: &Model, image: &Path, prompt: &str, max: (Option<u32>, u32), limit: Duration, cancel: &AtomicBool) -> Result<String, String> {
         let cli = self.ready(m)?;
+        let vulkan = self.vulkan.clone()?;
         let size = |p: &Path| p.metadata().map_or(0, |x| x.len());
-        let need = size(&m.file) + size(&m.mmproj) + GIB;
+        // the graphics chip has no memory of its own: it takes RAM, for its copy of the model too
+        let need = size(&m.file) + size(&m.mmproj) + if vulkan.is_some() { 2 * GIB } else { GIB };
         self.has_room(need)?;
         // in a file: other programs can read arguments, and a backslash in it stays one
         let tmp = Temp::new()?;
@@ -111,13 +153,18 @@ impl Tools {
         let mut args: Vec<OsString> = vec!["-m".into(), m.file.clone().into(), "--mmproj".into(), m.mmproj.clone().into(), "--image".into(), image.into(), "-f".into(), ask.into()];
         // without -c it would take the RAM for the whole context of the model
         let ctx = max.0.unwrap_or(2048) + max.1 + 1024;
-        let more = format!("--no-escape -ngl 0 --device none --no-mmproj-offload --no-warmup --temp 0 -c {} -n {}", ctx, max.1);
+        let device = match &vulkan {
+            None => "-ngl 0 --device none --no-mmproj-offload".to_string(),
+            Some(v) => format!("-ngl 99 --device {}", v.device),
+        };
+        let more = format!("--no-escape {} --no-warmup --temp 0 -c {} -n {}", device, ctx, max.1);
         args.extend(more.split(' ').map(OsString::from));
         if let Some(n) = max.0 {
             args.extend(["--image-max-tokens".into(), n.to_string().into()]);
         }
         // the answer is on stdout, the log on stderr
-        let out = run(&Job { prog: cli, args, limit, mem: need + GIB }, cancel)?;
+        let job = Job { prog: cli, args, limit, mem: need + GIB };
+        let out = run_with(&job, vulkan.as_ref().map(|v| v.icd.as_path()), cancel)?;
         if !out.ok {
             let log = sanitize::clean(&out.err);
             let why = log.lines().rev().map(str::trim).filter(|l| !l.is_empty());
@@ -262,7 +309,7 @@ printf '\\x89PNG\\r\\n\\x1a\\npage %s' $p > $1.png";
         pub(crate) fn tools(&self) -> Tools {
             let m = |what| Model { file: self.0.join("model"), mmproj: self.0.join("mmproj"), what, page: "some/page" };
             let prog = |n: &str| Some(self.0.join(n)).filter(|p| p.exists());
-            Tools { cli: prog(CLI), pdftoppm: prog("pdftoppm"), vision: m("VISION"), ocr: m("OCR"), light: prog("light"), free: || 8 * GIB }
+            Tools { cli: prog(CLI), vulkan: Ok(None), pdftoppm: prog("pdftoppm"), vision: m("VISION"), ocr: m("OCR"), light: prog("light"), free: || 8 * GIB }
         }
         pub(crate) fn read(&self, name: &str) -> String {
             String::from_utf8_lossy(&fs::read(self.0.join(name)).unwrap_or_default()).into_owned()
@@ -334,5 +381,54 @@ mod tests {
         let (own, seen) = split_image(&p);
         assert!(own == "what is this?" && seen.unwrap().starts_with("remember") && p.ends_with("--- end ---"));
         assert_eq!(split_image("plain"), ("plain", None));
+    }
+
+    #[test]
+    fn on_request_the_graphics_chip_of_the_processor_reads_the_image() {
+        let f = Fakes::installed("vulkan", "x").add(CLI, &format!("env > $D/env; {}", SEES));
+        let (img, icd) = (f.0.join("i.png"), f.0.join("radeon.json"));
+        fs::write(&img, PNG).unwrap();
+        fs::write(&icd, r#"{"ICD":{"library_path":"libvulkan_radeon.so"}}"#).unwrap();
+        let mut t = f.tools();
+        t.vulkan = Vulkan::wanted("vulkan", Some(icd.clone()));
+        for res in [t.describe(&img, "q", &GO), t.ask(&t.ocr, &img, "OCR:", (None, 4096), Duration::from_secs(20), &GO)] {
+            assert_eq!(res.unwrap(), "x");
+            let args = f.read("args").replace('\n', " ");
+            assert!(args.contains("--no-escape -ngl 99 --device Vulkan0 --no-warmup --temp 0 -c ") && !args.contains("--no-mmproj-offload"), "{}", args);
+            assert!(f.read("env").contains(&format!("VK_DRIVER_FILES={}\n", icd.display())) && f.read("env").contains("CUDA_VISIBLE_DEVICES=\n"));
+        }
+        // it takes more RAM
+        t.free = || 7 * GIB / 2 - 1;
+        assert!(t.describe(&img, "q", &GO).unwrap_err().contains("not enough free RAM"));
+        // a program without Vulkan: its own words
+        let f = f.add(CLI, "echo 'E ggml_cuda_init: failed to initialize CUDA' >&2; echo 'error while handling argument \"--device\": invalid device: Vulkan0' >&2; printf '\\nusage:\\nto show complete usage, run with -h\\n' >&2; exit 1");
+        t.free = f.tools().free;
+        assert!(t.describe(&img, "q", &GO).unwrap_err().ends_with("invalid device: Vulkan0"));
+    }
+
+    #[test]
+    fn no_other_device_or_driver_can_be_asked_for() {
+        let f = Fakes::new("icd");
+        let file = |name: &str, driver: &str| {
+            let p = f.0.join(name);
+            fs::write(&p, format!(r#"{{"ICD":{{"library_path":"{}"}}}}"#, driver)).unwrap();
+            Some(p)
+        };
+        let radv = || file("radeon.json", "/usr/lib/libvulkan_radeon.so");
+        for cpu in ["", " ", "cpu", "None"] {
+            assert_eq!(Vulkan::wanted(cpu, None), Ok(None));
+        }
+        assert_eq!(Vulkan::wanted("vulkan1", radv()).unwrap().unwrap().device, "Vulkan1");
+        for other in ["CUDA0", "gpu", "Vulkan0,CUDA0", "vulkan 0", "vulkan-1"] {
+            assert!(Vulkan::wanted(other, radv()).unwrap_err().contains("KESTREL_VISION_DEVICE"), "{}", other);
+        }
+        for bad in [file("nvidia.json", "libGLX_nvidia.so.0"), file("a:b.json", "libvulkan_radeon.so"), file("broken.json", "\""), Some("Cargo.toml".into())] {
+            assert!(Vulkan::wanted("vulkan", bad).unwrap_err().contains("is not the file of Mesa's"));
+        }
+        assert!(Vulkan::wanted("vulkan", Some(f.0.join("none.json"))).unwrap_err().contains("cannot read the Vulkan driver file"));
+        // the CPU does not take its place
+        let mut t = Fakes::installed("icd-error", "x").tools();
+        t.vulkan = Err("no driver".into());
+        assert!(t.describe(&f.0.join("i"), "q", &GO).is_err());
     }
 }

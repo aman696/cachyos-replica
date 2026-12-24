@@ -1,5 +1,6 @@
 //! Runs a helper on an untrusted file (an image, a PDF): as a systemd service of its own without network, with a memory
-//! and a time limit, or as a plain child where systemd gives no such service. It never sees the GPU.
+//! and a time limit, or as a plain child where systemd gives no such service. It never sees the NVIDIA card: no CUDA device,
+//! and no Vulkan device, or with `run_with` those of Mesa's driver for AMD only.
 
 use crate::web::Group;
 use std::ffi::OsString;
@@ -78,17 +79,22 @@ impl Drop for Running {
 }
 
 pub(super) fn run(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
-    run_in(job, cancel, !cfg!(test) && service_works(), &[])
+    run_with(job, None, cancel)
+}
+
+/// `icd`: the file of the only Vulkan driver that the helper may load. The caller has checked that it is Mesa's for AMD.
+pub(super) fn run_with(job: &Job, icd: Option<&Path>, cancel: &AtomicBool) -> Result<Out, String> {
+    run_in(job, cancel, !cfg!(test) && service_works(), &[], icd)
 }
 
 /// A program of the desktop itself (`grim`, `hyprctl`), which gets no untrusted file: a plain child that can reach the
 /// desktop. The memory limit does not count for it.
 pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
-    run_in(job, cancel, false, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"])
+    run_in(job, cancel, false, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"], None)
 }
 
 /// `pass`: variables of our own environment that the helper gets too.
-fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str]) -> Result<Out, String> {
+fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<&Path>) -> Result<Out, String> {
     let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
     static N: AtomicUsize = AtomicUsize::new(0);
     let unit = service.then(|| format!("kestrel-helper-{}-{}-{}.service", std::process::id(), nanos(), N.fetch_add(1, Ordering::SeqCst)));
@@ -99,7 +105,20 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str]) -> Resul
         cmd.arg(format!("RuntimeMaxSec={}", job.limit.as_secs() + 10)).args(["--", "env"]);
     }
     // -ngl 0 alone still lets the engine reserve memory on a GPU that it can see
-    cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "GGML_VK_VISIBLE_DEVICES="]);
+    cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES="]);
+    match icd {
+        None => cmd.arg("GGML_VK_VISIBLE_DEVICES="),
+        Some(file) => {
+            for k in ["VK_DRIVER_FILES=", "VK_ICD_FILENAMES="] {
+                // the second is the name in older loaders
+                let mut var = OsString::from(k);
+                var.push(file);
+                cmd.arg(var);
+            }
+            // there is no home for it
+            cmd.arg("MESA_SHADER_CACHE_DISABLE=1")
+        }
+    };
     for k in pass {
         if let Some(v) = std::env::var_os(k) {
             let mut var = OsString::from(format!("{}=", k));
@@ -155,7 +174,7 @@ mod tests {
     use super::*;
 
     fn go(f: &Fakes, args: &[&str], limit: u64, cancel: &AtomicBool, service: bool) -> Result<Out, String> {
-        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service, &[])
+        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service, &[], None)
     }
 
     /// The process whose pid is in the file `pid` ends within 3 s.
@@ -182,6 +201,27 @@ mod tests {
             if service {
                 assert!(o.out.contains("\nlo\nNoNewPrivs:\t1"), "{}", o.out);
             }
+        }
+    }
+
+    #[test]
+    fn with_vulkan_only_the_given_driver_is_there() {
+        for service in ways() {
+            let f = Fakes::new(&format!("svc-vk-{}", service)).add("helper", "env | sort; ls /sys/class/net; grep NoNewPrivs /proc/self/status; [ -n \"$1\" ] && sleep 60");
+            let vk = |args: &[&str], limit, cancel: &AtomicBool| {
+                let job = Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 };
+                run_in(&job, cancel, service, &[], Some(Path::new("/x/radeon icd.json")))
+            };
+            let o = vk(&[], 20, &AtomicBool::new(false)).unwrap().out;
+            for line in ["CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/x/radeon icd.json", "VK_ICD_FILENAMES=/x/radeon icd.json", "MESA_SHADER_CACHE_DISABLE=1"] {
+                assert!(o.lines().any(|l| l == line), "{} in {}", line, o);
+            }
+            assert!(!o.contains("GGML_VK_VISIBLE_DEVICES") && !o.contains("XDG_RUNTIME_DIR"), "{}", o);
+            if service {
+                assert!(o.contains("\nlo\nNoNewPrivs:\t1"), "{}", o);
+            }
+            assert!(vk(&["wait"], 1, &AtomicBool::new(false)).unwrap_err().contains("after 1 s"));
+            assert_eq!(vk(&["wait"], 20, &AtomicBool::new(true)).unwrap_err(), "stopped");
         }
     }
 
