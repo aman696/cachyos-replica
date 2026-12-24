@@ -12,12 +12,9 @@ trap 'rm -rf "$tmp"' EXIT
 export TMPDIR=$tmp
 export CACHY_TRUST=${CACHY_TRUST:-$root/trust/base-images.example.json}
 fail=0 total=0 skips=0 warns=0
-# Skips that no machine can avoid today, so --strict lets them pass. injection-selftest: its extra checks build kestrel's
-# tools with plain rustc, which does not work any more since they use crates.
-known=" injection-selftest "
 skip() {  # skip NAME REASON
   printf 'SKIP  %-24s %s\n' "$1" "$2"; skips=$((skips + 1))
-  if [ $strict = 1 ] && [[ $known != *" $1 "* ]]; then fail=1; fi
+  [ $strict = 0 ] || fail=1
 }
 run() {  # run NAME DIR CMD...
   local name=$1 dir=$2 log="$tmp/$1.log" n line; shift 2

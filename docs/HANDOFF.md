@@ -88,7 +88,7 @@ old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engi
 - Search changes go to deepscout first. Then update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search`.
 - CI runs `make test` and `make lint`, with the submodule. Before a merge run `make check` here: it also fails on warnings and skips.
-  2,205 checks on 2026-12-24, about 1 minute.
+  2,230 checks on 2026-12-24, about 1 minute.
 
 ## 6. Architecture in one page
 
@@ -219,9 +219,6 @@ Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; as
 
 **Not tested or measured:** `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
 handwriting, photos and values in crowded schematics (wrong in one of two runs).
-
-**Broken:** the self-test of `scripts/test-injection-kestrel.py` skips its checks with kestrel's own tools. It builds them with plain
-`rustc`, which fails since they use crates. `make check` allows this one skip.
 
 **Only Aman can do:** turn on the timer for scheduled tasks (commands in [usage/schedules.md](usage/schedules.md)); write the block-list (`search/blocklist.txt`); review the draft answer keys
 (`search/eval/answer_keys.json`).

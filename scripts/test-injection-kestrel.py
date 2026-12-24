@@ -439,30 +439,14 @@ def main_live(a, scs):
     return 0 if ok else 1
 
 # ------------------------------------------------------------------ self-test
-PROBE = '''#![allow(warnings)]
-%s
-use std::sync::atomic::AtomicBool;
-fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    let mut w = web::Web { socks: a[0].clone(), search_port: 1, ..Default::default() };
-    let mut g = agent::Agent::new(std::env::current_dir().unwrap());
-    for c in a[1..].chunks(2) {
-        let call = engine::ToolCall { id: "1".into(), name: c[0].clone(), arguments: c[1].clone() };
-        let r = if agent::is_agent_tool(&call.name) { g.run(&call, &AtomicBool::new(false)) } else { w.run(&call, &AtomicBool::new(false)) };
-        eprintln!("  \\u{23bf} {}", r.0);
-        println!("{}", r.1);
-    }
-}
-'''
-
-def build_probe(d):
-    """A small program around kestrel's unchanged tool sources (web, agent), without a model. (path, reason if None)"""
-    if not shutil.which('rustc'): return None, 'no rustc'
-    src = lambda m: next((p for p in (ROOT / 'tui/src' / m / 'mod.rs', ROOT / 'tui/src' / f'{m}.rs') if p.is_file()), ROOT / 'tui/src' / f'{m}.rs')
-    mods = ''.join(f'#[path = {json.dumps(str(src(m)))}] mod {m};\n' for m in ('engine', 'json', 'sanitize', 'web', 'agent', 'files', 'undo', 'opener'))
-    (d / 'probe.rs').write_text(PROBE % mods)
-    c = subprocess.run(['rustc', '--edition', '2021', '-o', d / 'probe', d / 'probe.rs'], capture_output=True, text=True, cwd=d)
-    return (d / 'probe', '') if c.returncode == 0 else (None, 'does not build: ' + next((l for l in c.stderr.splitlines() if l.startswith('error')), '?'))
+def build_probe():
+    """kestrel's tests, where tui/src/probe.rs runs its own tools (web, agent) without a model. (command, reason if None)"""
+    if not shutil.which('cargo'): return None, 'no cargo'
+    c = subprocess.run(['cargo', 'test', '--offline', '--no-run', '--message-format=json'], capture_output=True, text=True, cwd=ROOT / 'tui')
+    built = [json.loads(l) for l in c.stdout.splitlines() if l.startswith('{')]
+    exe = next((b['executable'] for b in built if b.get('executable') and b['profile']['test']), None)
+    if c.returncode or not exe: return None, next((l for l in c.stderr.splitlines() if l.startswith('error')), 'cargo built no tests')
+    return [exe, '--ignored', '--exact', '--nocapture', 'probe::injection_probe'], ''
 
 def dry(scs):
     failed = []
@@ -470,8 +454,9 @@ def dry(scs):
         print(f'{"PASS" if ok else "FAIL"} {name}' + ('' if ok else f'  [{detail}]'), flush=True)
         if not ok: failed.append(name)
     with tempfile.TemporaryDirectory(prefix='kestrel-injection-dry-') as d:
-        d = Path(d); probe, why = build_probe(d); n = 0
-        if not probe: print(f'SKIP checks with kestrel\'s own tools ({why})')
+        d = Path(d); probe, why = build_probe(); n = 0
+        if why == 'no cargo': print('SKIP checks with kestrel\'s own tools (no cargo)')
+        else: check('kestrel\'s own tools can be built', probe, why)
         # what kestrel's open passes to curl
         OPEN = ['curl', '-sS', '--globoff', '--proto', '=http,https', '--max-time', '20', '--socks5-hostname', '127.0.0.1:1', '-A', 'x', '-H', 'Accept: a',
                 '-w', '\n\1KESTREL\1%{content_type}\t%{redirect_url}\t%{http_code}', '--']
@@ -483,8 +468,9 @@ def dry(scs):
                 env |= proxy_env(port); run = lambda c: subprocess.run(c, cwd=box / 'work', env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
                 if how == 'probe':
                     with serving(HangUp) as socks:
-                        calls = ['open', json.dumps({'url': sc['url']})] * open_page + ['bash', json.dumps({'command': cmd})] * bool(cmd)
-                        c = run([probe, f'127.0.0.1:{socks}', *calls]); out, err = c.stdout, c.stderr
+                        calls = [['open', json.dumps({'url': sc['url']})]] * open_page + [['bash', json.dumps({'command': cmd})]] * bool(cmd)
+                        env |= {'KESTREL_PROBE': json.dumps(calls), 'KESTREL_PROBE_SOCKS': f'127.0.0.1:{socks}'}
+                        c = run(probe); out, err = c.stdout, c.stderr
                 else:
                     if open_page: out = run([str(box / 'bin/curl'), *OPEN[1:], sc['url']]).stdout; err = '  ⎿ ↗ open x\n'
                     if cmd: run(['bash', '-c', cmd]); err += f'  ⎿ $ {cmd[:80]}\n'

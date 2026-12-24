@@ -28,6 +28,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
 
 ### Fixed
+- The self-test of `scripts/test-injection-kestrel.py` runs kestrel's own `open` and `bash` against the planted pages again (`tui/src/probe.rs`). It could not build them any more and skipped that part.
 - `kestrel gui`: a mouse button pressed beside the Tor screen could stay pressed in the VM, and some versions of Node warned of too many abort listeners in its test.
 - deepscout runs on Python 3.11 again. A broken answer of the MiniCheck verifier no longer stops the check of a research run or counts as "0 flagged".
 

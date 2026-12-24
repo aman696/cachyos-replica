@@ -29,7 +29,7 @@ Semantic Versioning. `main` carries the latest stable release plus merged, teste
 | `make test-kvm` | KVM, QEMU 11, images in `/mnt/shared/AI/vm`, `trust/*.json`, AC power | no (local only) |
 | `make lint` | `ruff` and `shellcheck` on PATH (here: `uv tool install ruff` and `uv tool install shellcheck-py`, no sudo) | yes |
 
-`make test` shows what it skipped (`SKIP`) and warnings of tests that pass (`WARN`), and counts both in its last line. `make check` runs tests and lint and fails on either. One skip is known and allowed: a part of the self-test of `test-injection-kestrel.py` no longer builds.
+`make test` shows what it skipped (`SKIP`) and warnings of tests that pass (`WARN`), and counts both in its last line. `make check` runs tests and lint and fails on either.
 
 Not in `make test`:
 

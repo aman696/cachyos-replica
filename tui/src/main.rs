@@ -39,6 +39,8 @@ mod attach;
 mod web;
 mod ui;
 mod gui;
+#[cfg(test)]
+mod probe;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
