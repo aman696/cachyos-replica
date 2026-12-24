@@ -2,13 +2,17 @@
 
 use super::super::tools::{clip, obj};
 use super::super::Mcp;
+use super::reading::FRESH;
 use super::{raw_text, whole};
 use crate::json::{self, Val};
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// Windows that are no longer there and are still remembered.
 const GONE_MAX: usize = 200;
+/// New windows that are named after an action.
+const NEW_MAX: usize = 3;
 
 #[derive(Clone)]
 pub(super) struct Window {
@@ -22,12 +26,19 @@ pub(super) struct Windows {
     open: BTreeMap<u64, Window>,
     /// Kept so that Qwen can be told the new id of the same program's window. Never used to say what an id is now.
     gone: BTreeMap<u64, Window>,
+    /// When the last whole list came; None: `open` may lack some.
+    listed: Option<Instant>,
 }
 
 impl Windows {
     /// `program "title"`
     pub(super) fn name(&self, id: u64) -> Option<String> {
         self.open.get(&id).map(|w| format!("{} \"{}\"", w.app, w.title))
+    }
+
+    /// The program of a window that is open, and its process if known.
+    pub(super) fn owner(&self, id: u64) -> Option<(&str, Option<u64>)> {
+        self.open.get(&id).map(|w| (w.app.as_str(), w.pid))
     }
 
     pub(super) fn learn(&mut self, id: u64, w: &Val) {
@@ -43,6 +54,7 @@ impl Windows {
         let Ok(v) = json::parse(raw) else { return false };
         let Some(all) = v.get("windows").and_then(Val::as_arr) else { return false };
         self.gone.append(&mut self.open);
+        self.listed = Some(Instant::now());
         for w in all {
             if let Some(id) = w.get("window_id").and_then(whole) {
                 self.learn(id, w);
@@ -56,6 +68,14 @@ impl Windows {
 
     fn forget(&mut self) {
         self.gone.append(&mut self.open);
+        self.listed = None;
+    }
+
+    /// The ids of all open windows. None if the list is old or lacks this window: then a window that is not in it may
+    /// have been there for long.
+    pub(super) fn ids(&self, id: u64) -> Option<BTreeSet<u64>> {
+        let whole = self.listed.is_some_and(|t| t.elapsed() < FRESH) && self.open.contains_key(&id);
+        whole.then(|| self.open.keys().copied().collect())
     }
 
     /// If this window is gone: what to tell Qwen. Acting on the other window by ourselves would be a guess.
@@ -82,16 +102,20 @@ impl Mcp {
 
     /// The program alone.
     pub fn app_of(&self, args: &str) -> Option<&str> {
-        self.desk.windows.open.get(&id_in(args)?).map(|w| w.app.as_str())
+        self.desk.windows.owner(id_in(args)?).map(|o| o.0)
     }
 
-    /// Name and tooltip of the element a call is about, if it is in the last reading of that window.
+    /// Name and tooltip of the element a call is about, if it is in the last reading of that window. One target can mean
+    /// another element for typing than for a click; then this has both.
     pub fn meaning_of(&self, args: &str) -> Option<String> {
         let args = json::parse(args).ok()?;
         let last = self.desk.last.as_ref().filter(|l| args.get("window_id").and_then(whole) == Some(l.window))?;
         let nth = args.get("nth").and_then(whole);
-        let target = args.get("target")?.as_str()?;
-        [false, true].iter().find_map(|edit| super::super::screen::pick(&last.items, target, nth, *edit).ok()).map(|i| i.meaning())
+        // as the action reads it: a number is a name, too
+        let target = args.get("target").map(|t| t.as_str().map_or_else(|| t.to_json(), str::to_string))?;
+        let mut both: Vec<String> = [false, true].iter().filter_map(|edit| super::super::screen::pick(&last.items, &target, nth, *edit).ok()).map(|i| i.meaning()).collect();
+        both.dedup();
+        (!both.is_empty()).then(|| both.join(" "))
     }
 
     /// Ask again which windows there are: the id of a closed window can come back for another program.
@@ -106,7 +130,25 @@ impl Mcp {
 
     /// False if there was no answer.
     fn learn_windows(&mut self, server: usize, cancel: &AtomicBool) -> bool {
+        self.desk.listed = true;
         self.request(server, "list_windows", obj([]), cancel).is_ok_and(|res| self.desk.windows.learn_all(&raw_text(&res)))
+    }
+
+    /// The windows that were not there before the action, or before the first one of a batch. `ask`: get a new list, but
+    /// only one for each result; else only what is known by now counts (every step of a batch begins with a new list).
+    pub(super) fn opened(&mut self, server: usize, id: u64, ask: bool, cancel: &AtomicBool) -> Option<String> {
+        let known = self.desk.known.take()?;
+        if ask && !self.desk.listed && !cancel.load(Ordering::SeqCst) {
+            self.learn_windows(server, cancel);
+        }
+        // a list without the window that was just read is not to be trusted
+        let open = Some(&self.desk.windows.open).filter(|o| o.contains_key(&id))?;
+        let new = open.iter().filter(|(n, _)| !known.contains(n));
+        let mut lines: Vec<String> = new.map(|(n, w)| format!("New window opened: window_id {} {} \"{}\"", n, w.app, w.title)).collect();
+        let more = lines.len().saturating_sub(NEW_MAX);
+        lines.truncate(NEW_MAX);
+        lines.extend((more > 0).then(|| format!("[... {} more new windows: call list_windows ...]", more)));
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// After something failed: is the window still there? Err: nobody knows.

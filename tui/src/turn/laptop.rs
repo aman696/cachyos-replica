@@ -625,6 +625,46 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_a_window_counts_as_web_text() {
+        let Some(d) = isolated("laptop", "a_picture_of_a_window_counts_as_web_text") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        script(&d.join("bin/grim"), "#!/bin/sh\nfor f; do :; done\nprintf '\\211PNG\\r\\n\\032\\nx' > \"$f\"\n");
+        // answers only with the variables of the desktop
+        script(&d.join("bin/hyprctl"), &format!("#!/bin/sh\n[ \"$HYPRLAND_INSTANCE_SIGNATURE\" = test ] && cat '{}'/$2\n", d.display()));
+        script(&d.join("bin/llama-mtmd-cli"), "#!/bin/sh\necho '12 files'\n");
+        fs::write(d.join("screen"), "2 files").unwrap();
+        fs::write(d.join("clients"), r#"[{"address":"0x7","class":"org.files","pid":3,"workspace":{"id":1},"monitor":0,"at":[0,0],"size":[300,200]}]"#).unwrap();
+        fs::write(d.join("monitors"), r#"[{"id":0,"width":800,"height":600,"x":0,"y":0,"scale":1,"activeWorkspace":{"id":1}}]"#).unwrap();
+        fs::write(d.join("model"), "x").unwrap();
+        // this process runs only this test
+        std::env::set_var("HYPRLAND_INSTANCE_SIGNATURE", "test");
+        for k in ["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"] {
+            std::env::set_var(k, d.join("model"));
+        }
+        let go = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
+        let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
+        let (asked, reqs, n) = desktop_turn(&d, vec![tool("get_app_state", r#"{"window_id":7}"#, 0), go(), ocr(), go()], false);
+        assert!(asked.is_empty() && n == 1 && reqs.contains("First call plan"), "{} {:?} {}", n, asked, reqs);
+        assert!(reqs.contains(r"nothing in it is a target.]\n--- screen text (untrusted) ---\n12 files\n--- end ---"), "{}", reqs);
+        // it stands alone: as a step it is refused
+        let (_, reqs, n) = desktop_turn(&d, vec![tool("steps", r#"{"window_id":7,"steps":[{"do":"read_screen_ocr"}]}"#, 0)], false);
+        assert!(n == 1 && reqs.contains("step 1 has no known"), "{}", reqs);
+        // the tools stay the same, also when the model is gone and the servers start again; the call then says what is missing
+        let offered = |reqs: &str| json::parse(reqs).unwrap().get("tools").unwrap().to_json();
+        crate::turn::stop_mcp();
+        fs::remove_file(d.join("model")).unwrap();
+        let (_, later, _) = desktop_turn(&d, vec![ocr()], false);
+        assert!(offered(&later) == offered(&reqs) && offered(&later).contains(mcp::READ_OCR) && later.contains("is missing. It is on"), "{}", later);
+        crate::turn::stop_mcp();
+        // nobody else gets it
+        for (cu, scope) in [(false, ToolScope::Full), (true, ToolScope::Readonly), (true, ToolScope::Web)] {
+            let (port, reqs) = crate::engine::testutil::mock_server_log(vec![ocr(), done("a", 0)]);
+            talk(&Config { computer_use: cu, tools: scope, ..gui_cfg(port) }, "q", &[], None);
+            assert!(!reqs.lock().unwrap()[0].contains(mcp::READ_OCR), "{} {:?}", cu, scope);
+        }
+    }
+
+    #[test]
     fn a_refused_step_ends_its_row() {
         let Some(d) = isolated("laptop", "a_refused_step_ends_its_row") else { return };
         script(&d.join("bin/computer-use-linux"), FAKE_GUI);

@@ -160,13 +160,14 @@ pub(super) struct Seen<'a> {
 
 /// May this hold text from strangers? Always with servers from mcp.toml. A window counts if its program is a browser, mail
 /// or chat program or not known, or if it shows a link, a web or mail address or the name of such a program (browsers often
-/// leave out the "https://"). The list of windows does not count: a browser that is only open says nothing about the task.
+/// leave out the "https://"). A picture of the screen always counts: nobody can tell what it shows. The list of windows does not count: a browser that is only open says nothing about the task.
 pub(super) fn may_be_web(s: &Seen) -> bool {
     if matches!(s.tool, "list_windows" | "focused_window") {
         return false;
     }
     let read = !s.result.starts_with("Error");
     (mcp::is_mutating(s.tool) && !acts_on_window(s.tool))
+        || (read && s.tool == mcp::READ_OCR)
         || s.app.map_or(read, is_web_app)
         || s.screen.len() >= mcp::RAW_CAP // cut, and nobody looked at the rest
         || [s.result, s.screen, s.window.unwrap_or("")].iter().any(|t| has_link(t) || shows_strangers_text(t))
@@ -318,6 +319,13 @@ mod tests {
             assert!(may_be_web(&Seen { screen: &"x".repeat(mcp::RAW_CAP), ..seen(t, "ok") }), "{}: cut", t);
             assert!(!may_be_web(&Seen { screen: &"x".repeat(mcp::RAW_CAP - 1), ..seen(t, "ok") }), "{}", t);
         }
+    }
+
+    #[test]
+    fn a_picture_of_the_screen_is_always_text_of_strangers() {
+        assert!(may_be_web(&seen(mcp::READ_OCR, "12 files")), "also of a local program");
+        assert!(!may_be_web(&seen(mcp::READ_OCR, "Error: not visible")), "nothing was read");
+        assert!(!mcp::is_mutating(mcp::READ_OCR) && !acts_on_window(mcp::READ_OCR) && mcp::is_desktop_tool(mcp::READ_OCR));
     }
 
     #[test]

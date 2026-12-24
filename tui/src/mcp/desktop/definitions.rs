@@ -30,6 +30,11 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
             vec![WINDOW, ("text", "string", "The text to wait for.")],
             vec![("timeout_secs", "integer", "At most this many seconds: 1 to 10, 5 if left out.")],
         ),
+        "read_screen_ocr" => (
+            "Read a window from a picture of it. Slow, can misread, gives no targets: only for a window whose text get_app_state cannot read. The window must be visible.",
+            vec![WINDOW],
+            vec![],
+        ),
         "activate_window" => ("Bring a window to the front.", vec![WINDOW], vec![]),
         "click" => ("Click a button or another element by its name. The result says what was clicked and what changed.", vec![WINDOW, TARGET], vec![NTH]),
         "set_value" => (

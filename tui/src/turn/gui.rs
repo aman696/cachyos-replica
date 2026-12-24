@@ -151,7 +151,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         compact_now(&c, &past(&["one", "two", "three", "four"]), &AtomicBool::new(false), &tx);
         let calls = log();
-        assert!(calls.starts_with("start mcp\nget_app_state\n") && calls.matches("click\n").count() == 1 && calls.ends_with("get_app_state\n"), "checked right after: {}", calls);
+        assert!(calls.starts_with("start mcp\nget_app_state\n") && calls.matches("click\n").count() == 1 && calls.ends_with("get_app_state\nlist_windows\n"), "checked right after, then for a new window: {}", calls);
         // the engine only keeps what it has read if the start of the prompt stays the same
         let defs: Vec<String> = reqs.lock().unwrap().iter().map(|r| json::parse(r).unwrap().get("tools").unwrap().to_json()).collect();
         assert!(defs.len() == 5 && defs.iter().all(|x| *x == defs[0]) && defs[0].contains("get_app_state"));

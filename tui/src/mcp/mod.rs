@@ -18,15 +18,17 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use crate::vision::ScreenOcr;
 use desktop::Fault;
-pub use desktop::{fence, RAW_CAP};
+pub use desktop::{fence, RAW_CAP, READ_OCR};
 use tools::{clip, obj, result_text, text};
 
 const PRESET: &str = "computer-use-linux";
 /// From the README of github.com/agent-sh/computer-use-linux; not tried here with the real program.
 const PRESET_ARGS: [&str; 1] = ["mcp"];
-pub const PRESET_READS: [&str; 4] = ["list_windows", "focused_window", "get_app_state", "wait_for"];
+pub const PRESET_READS: [&str; 5] = ["list_windows", "focused_window", "get_app_state", "wait_for", READ_OCR];
 pub const PRESET_ACTS: [&str; 7] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"];
 const INDICATOR: &str = "KESTREL_GUI_INDICATOR";
 /// Screenshots are not offered to the model, and always off.
@@ -88,13 +90,22 @@ impl Mcp {
                 Err(e) => problems.push(format!("{}: {}", p.display(), e)),
             }
         }
-        let (mcp, more) = Mcp::with_specs(specs, LIMITS, cancel);
+        // looked up once: the tools must stay the same as long as kestrel runs, or the engine reads the whole chat again
+        static SCREEN: OnceLock<Option<ScreenOcr>> = OnceLock::new();
+        let screen = SCREEN.get_or_init(ScreenOcr::find).clone();
+        let (mcp, more) = Mcp::with_screen(specs, LIMITS, screen, cancel);
         problems.extend(more);
         (mcp, problems)
     }
 
+    #[cfg(test)]
     fn with_specs(specs: Vec<Spec>, limits: Limits, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
-        let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits, desk: Default::default() };
+        Mcp::with_screen(specs, limits, None, cancel)
+    }
+
+    /// `screen`: what `read_screen_ocr` needs; without it that tool is not offered.
+    fn with_screen(specs: Vec<Spec>, limits: Limits, screen: Option<ScreenOcr>, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
+        let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits, desk: desktop::Desk::new(screen) };
         let mut problems = Vec::new();
         // all at once: a slow server does not hold up the others
         let started: Vec<_> = std::thread::scope(|sc| {
@@ -244,9 +255,9 @@ mod tests {
     fn preset_offers_only_its_tools() {
         let s = Spec { command: "python3".into(), args: spec("preset").args, ..preset(String::new()) };
         let (mut m, p) = start(vec![s], Duration::from_secs(20));
-        // wait_for is made here from get_app_state, and the server is not blamed for not having it
+        // wait_for is made here from get_app_state, and the server is not blamed for not having it, nor read_screen_ocr
         assert_eq!(names(&m), ["list_windows", "click", "type_text", "get_app_state", "wait_for"]);
-        assert!(p.len() == 1 && p[0].contains("no tool focused_window") && !p[0].contains("wait_for"), "{:?}", p);
+        assert!(p.len() == 1 && p[0].contains("no tool focused_window") && !p[0].contains("wait_for") && !p[0].contains(READ_OCR), "{:?}", p);
         assert!(!m.tool_defs()[3].to_json().contains("screenshot"));
         for t in ["screenshot", "run_shell", "bash"] {
             assert!(!m.is_tool(t) && call(&mut m, t, "{}").1.contains("unknown tool"));

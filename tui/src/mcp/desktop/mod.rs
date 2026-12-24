@@ -4,11 +4,15 @@
 //!
 //! - `definitions`: what Qwen is offered
 //! - `actions`: the changing tools
+//! - `paste`: long text by the clipboard
 //! - `reading`: what is in a window
+//! - `ocr`: what a picture of a window says, for one that offers no text
 //! - `windows`: which windows there are
 
 mod actions;
 mod definitions;
+mod ocr;
+mod paste;
 mod reading;
 #[cfg(test)]
 mod tests;
@@ -17,17 +21,23 @@ mod windows;
 use super::screen::{listing, Item, View};
 use super::tools::{clip, obj, result_text};
 use super::Mcp;
+use crate::clipboard::Clipboard;
 use crate::json::Val;
+use crate::vision::ScreenOcr;
 pub(super) use definitions::definition;
 use definitions::takes;
 use reading::{keep_raw, Reading, SETTLE};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 /// Most bytes of screen text kept for the check for web text. A longer text is cut to exactly this and counts as web text.
 pub const RAW_CAP: usize = 512 * 1024;
 /// Made here from get_app_state; the program has no such tool.
 pub(super) const WAIT_FOR: &str = "wait_for";
+/// Made here from a picture of the screen.
+pub const READ_OCR: &str = "read_screen_ocr";
+/// Tools that the program does not have, or that are never its own.
+pub(super) const MADE_HERE: [&str; 2] = [WAIT_FOR, READ_OCR];
 const WAIT_SECS: u64 = 5;
 const WAIT_MAX: u64 = 10;
 
@@ -39,22 +49,39 @@ pub(super) struct Desk {
     last: Option<Reading>,
     /// Actions whose effect Qwen was not told yet.
     batch: Option<Batch>,
+    /// The windows there were before the action, or before the first one of a batch; None: not known.
+    known: Option<BTreeSet<u64>>,
+    /// The program was asked for its windows during this call.
+    listed: bool,
     /// The window that text was last typed into, and the text.
     typed: Option<(u64, String)>,
     /// All text the last call read from the screen, as it came; the window's program and title first.
     raw: String,
+    /// For long texts.
+    clipboard: Clipboard,
+    /// For `read_screen_ocr`; None: not offered.
+    screen: Option<ScreenOcr>,
 }
 
 impl Desk {
+    pub(super) fn new(screen: Option<ScreenOcr>) -> Desk {
+        Desk { screen, ..Default::default() }
+    }
+
+    pub(super) fn reads_screen(&self) -> bool {
+        self.screen.is_some()
+    }
+
     pub(super) fn new_call(&mut self) {
         self.raw.clear();
+        self.listed = false;
     }
 }
 
 /// Text of a window between two lines that say whose text it is; no line in it can look like one of them. An action's
-/// first line (what was done) is kestrel's own and stays in front, as does the line with an error.
+/// first line (what was done) is kestrel's own and stays in front, as do the one of `read_screen_ocr` and the line with an error.
 pub fn fence(tool: &str, result: &str) -> String {
-    let own = result.starts_with("Error") || super::PRESET_ACTS.contains(&tool);
+    let own = result.starts_with("Error") || super::PRESET_ACTS.contains(&tool) || tool == READ_OCR;
     let (head, text) = if own { result.split_once('\n').unwrap_or((result, "")) } else { ("", result) };
     if text.trim().is_empty() {
         return result.to_string();
@@ -70,6 +97,8 @@ struct Batch {
     window: u64,
     /// What was in the window before the first of them, if it had been read.
     before: Option<Vec<Item>>,
+    /// The last of them only put text into a field, and that worked.
+    filled: bool,
 }
 
 /// Why a call failed.
@@ -198,8 +227,14 @@ impl Mcp {
                 let find = args.word("find").unwrap_or_default();
                 let offset = args.number("offset", 0)?.unwrap_or(0).min(u32::MAX as u64) as usize;
                 let view = View { find: &find, interactive_only: args.yes("interactive_only")?, offset };
-                let now = self.read_window(server, id, cancel)?;
-                let out = listing(&now.items, &view);
+                let now = match self.read_window(server, id, cancel) {
+                    Err(e) => return Err(self.hint_ocr(server, id, e, cancel)),
+                    Ok(now) => now,
+                };
+                let mut out = listing(&now.items, &view);
+                if now.items.is_empty() && self.desk.reads_screen() {
+                    out += ocr::HINT;
+                }
                 self.desk.last = Some(now);
                 Ok(out)
             }
@@ -208,6 +243,7 @@ impl Mcp {
                 let secs = args.number("timeout_secs", 1)?.unwrap_or(WAIT_SECS).min(WAIT_MAX);
                 self.wait_for(server, id, &want, secs, cancel)
             }
+            READ_OCR => self.read_screen(server, id, cancel),
             _ => self.act(server, tool, id, args, more, cancel),
         }
     }

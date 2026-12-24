@@ -1,6 +1,7 @@
 //! PDFs without usable text (scans, garbled tables): `pdftoppm` makes an image of each page, the OCR model reads it.
+//! The same for a part of the screen, with a picture from `grim`.
 
-use super::service::{run, Job};
+use super::service::{run, run_on_desktop, Job};
 use super::{Temp, Tools, GIB};
 use crate::pdf;
 use std::ffi::OsString;
@@ -16,7 +17,7 @@ const PAGES: u64 = 3;
 const ENOUGH: Duration = Duration::from_secs(240);
 const PAGE_LIMIT: Duration = Duration::from_secs(240);
 /// Pixels of the long side: A4 at 150 dpi. Not a resolution, because a hostile PDF can have pages of any size.
-const LONG_SIDE: &str = "1754";
+const LONG_SIDE: u32 = 1754;
 
 /// Text of some pages, and how to go on.
 struct Pages {
@@ -81,14 +82,75 @@ impl Tools {
         }
         self.ready(&self.ocr).map(|_| ())
     }
+
+    /// The text in one image.
+    fn read_image(&self, image: &Path, cancel: &AtomicBool) -> Result<String, String> {
+        // no --image-max-tokens: the model's own limit is higher than 1024, and small print needs it
+        self.ask(&self.ocr, image, "OCR:", (None, 4096), PAGE_LIMIT, cancel)
+    }
+}
+
+/// A rectangle of the screen, in the coordinates of the desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+/// Reads a part of the screen on Hyprland.
+#[derive(Clone)]
+pub struct ScreenOcr {
+    tools: Tools,
+    grim: PathBuf,
+    hyprctl: PathBuf,
+}
+
+impl ScreenOcr {
+    /// None unless this is Hyprland and the programs and the OCR model are all there.
+    pub fn find() -> Option<ScreenOcr> {
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|v| !v.is_empty())?;
+        // a test must never look at the real screen: only the programs in its own folder count
+        let path = if cfg!(test) { PathBuf::from(std::env::var_os("KESTREL_TEST_DIR")?).join("bin").into() } else { std::env::var_os("PATH")? };
+        let prog = |name| crate::mcp::on_path_in(&path, name);
+        let found = ScreenOcr { tools: Tools::find(), grim: prog("grim")?, hyprctl: prog("hyprctl")? };
+        found.tools.ready(&found.tools.ocr).ok()?;
+        Some(found)
+    }
+
+    /// What Hyprland says about its `clients` or `monitors`, as JSON.
+    pub fn list(&self, what: &str, cancel: &AtomicBool) -> Result<String, String> {
+        let job = Job { prog: &self.hyprctl, args: vec!["-j".into(), what.into()], limit: Duration::from_secs(5), mem: GIB };
+        run_on_desktop(&job, cancel).map(|out| out.out)
+    }
+
+    /// The text in this part of the screen; `scale`: pixels per unit of the desktop there. `check` runs when the picture is
+    /// taken: if it fails, nobody reads the picture. The picture is gone when this returns.
+    pub fn read(&self, area: Area, scale: f64, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<String, String> {
+        let tmp = Temp::new()?;
+        // made here first, so that only the user can read it
+        let png = tmp.write("screen.png", b"")?;
+        let scale = scale.min(f64::from(LONG_SIDE) / area.w.max(area.h).max(1) as f64);
+        let place = format!("{},{} {}x{}", area.x, area.y, area.w, area.h);
+        let mut args: Vec<OsString> = ["-s", &format!("{:.4}", scale), "-g", &place, "-t", "png"].map(OsString::from).to_vec();
+        args.push(png.clone().into());
+        let out = run_on_desktop(&Job { prog: &self.grim, args, limit: Duration::from_secs(20), mem: GIB }, cancel)?;
+        if !out.ok || !png.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= super::IMAGE_CAP) {
+            let why = crate::sanitize::clean(&out.err);
+            return Err(format!("cannot take a picture of the window: {}", why.lines().next().unwrap_or("grim failed").chars().take(160).collect::<String>()));
+        }
+        check()?;
+        self.tools.read_image(&png, cancel)
+    }
 }
 
 /// Page `n` as an image in `tmp`. Ok(None): the PDF ends before it.
 fn image(t: &Tools, path: &Path, n: u64, tmp: &Temp, cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
     let prog = t.pdftoppm.as_deref().ok_or("pdftoppm is not installed")?;
     let root = tmp.0.join(format!("page{}", n));
-    let page = n.to_string();
-    let mut args: Vec<OsString> = ["-png", "-scale-to", LONG_SIDE, "-singlefile", "-f", &page, "-l", &page].map(OsString::from).to_vec();
+    let (page, side) = (n.to_string(), LONG_SIDE.to_string());
+    let mut args: Vec<OsString> = ["-png", "-scale-to", &side, "-singlefile", "-f", &page, "-l", &page].map(OsString::from).to_vec();
     args.extend([path.into(), root.clone().into()]);
     let out = run(&Job { prog, args, limit: Duration::from_secs(20), mem: GIB }, cancel)?;
     let png = root.with_extension("png");
@@ -121,8 +183,7 @@ fn pages(t: &Tools, path: &Path, first: u64, count: u64, cancel: &AtomicBool) ->
         let tmp = Temp::new()?;
         let page = image(t, &path, n, &tmp, cancel).and_then(|img| match img {
             None => Ok(None),
-            // no --image-max-tokens: the model's own limit is higher than 1024, and small print needs it
-            Some(img) => t.ask(&t.ocr, &img, "OCR:", (None, 4096), PAGE_LIMIT, cancel).map(Some),
+            Some(img) => t.read_image(&img, cancel).map(Some),
         });
         match page {
             Ok(None) if n == first => return Err(format!("the PDF has no page {}", n)),
@@ -143,6 +204,14 @@ fn pages(t: &Tools, path: &Path, first: u64, count: u64, cancel: &AtomicBool) ->
         }
     }
     Ok(r)
+}
+
+#[cfg(test)]
+impl super::testutil::Fakes {
+    /// With the fake `grim` and `hyprctl` in this folder.
+    pub(crate) fn screen(&self) -> ScreenOcr {
+        ScreenOcr { tools: self.tools(), grim: self.0.join("grim"), hyprctl: self.0.join("hyprctl") }
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +267,52 @@ mod tests {
         let r = web_pdf(Some(&f.tools()), b"%PDF-", NONE(), &GO).unwrap();
         assert!(r.contains("page 1 to 1") && r.contains("download"), "{}", r);
         assert_eq!(read(Some(&f.tools()), &scan(&f), true, None, None, &AtomicBool::new(true), NONE).unwrap_err(), "stopped");
+    }
+
+    const SHOOTS: &str = "printf '%s ' \"$@\" > $D/shot; for f; do :; done; printf '\\x89PNG\\r\\n\\x1a\\nscreen' > \"$f\"";
+
+    #[test]
+    fn a_part_of_the_screen_is_read_and_its_picture_is_gone() {
+        let f = Fakes::installed("screen", "Volt\x1b[2Jage 5 V").add("grim", SHOOTS);
+        let read = |w, scale, cancel: &AtomicBool| f.screen().read(Area { x: -10, y: 20, w, h: 300 }, scale, || Ok(()), cancel);
+        assert_eq!(read(400, 1.5, &GO).unwrap(), "Voltage 5 V");
+        assert!(f.read("shot").starts_with("-s 1.5000 -g -10,20 400x300 -t png /"), "{}", f.read("shot"));
+        assert!(f.read("prompt") == "OCR:" && f.read("image").ends_with("screen") && f.read("rights") == "600\n700\n");
+        assert!(f.read("args").contains("--device\nnone"), "on the CPU");
+        assert!(!Path::new(f.read("dir").trim()).exists());
+        // a large window is made smaller, like a page of a PDF
+        read(3508, 2.0, &GO).unwrap();
+        assert!(f.read("shot").starts_with("-s 0.5000 "), "{}", f.read("shot"));
+        assert_eq!(read(400, 1.0, &AtomicBool::new(true)).unwrap_err(), "stopped");
+    }
+
+    #[test]
+    fn a_picture_that_must_not_be_read_is_thrown_away_unread() {
+        let shoots = format!("{}; dirname \"$f\" > $D/dir", SHOOTS);
+        let f = Fakes::installed("unread", "x").add("grim", &shoots);
+        let area = Area { x: 0, y: 0, w: 10, h: 10 };
+        let gone = |f: &Fakes| !f.read("dir").is_empty() && !Path::new(f.read("dir").trim()).exists();
+        assert_eq!(f.screen().read(area, 1.0, || Err("it moved".into()), &GO).unwrap_err(), "it moved");
+        assert!(f.read("runs").is_empty() && gone(&f));
+        // no memory: the same refusal as for a PDF
+        let mut s = f.screen();
+        s.tools.free = || GIB;
+        assert!(s.read(area, 1.0, || Ok(()), &GO).unwrap_err().contains("not enough free RAM") && f.read("runs").is_empty() && gone(&f));
+        // stopped while the model reads
+        let f = f.add("llama-mtmd-cli", "echo x > $D/runs; sleep 60");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while f.read("runs").is_empty() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            assert_eq!(f.screen().read(area, 1.0, || Ok(()), &stop).unwrap_err(), "stopped");
+        });
+        assert!(gone(&f));
+        let f = f.add("grim", "echo 'compositor says no' >&2; exit 1");
+        assert!(f.screen().read(area, 1.0, || panic!("no picture"), &GO).unwrap_err().ends_with("compositor says no"));
     }
 
     /// With the real pdftoppm, where it is installed.

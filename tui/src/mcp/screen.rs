@@ -1,9 +1,11 @@
 //! What is in a window, by name: turns the accessibility tree of `computer-use-linux` into a short list for the model and
 //! finds an element by the name it has there. The element numbers change whenever the window does, so the model never
-//! sees them.
+//! sees them. Elements with the same title are told apart by a count at the end of their lines, which is a name, too.
 
 use super::tools::clip;
 use crate::json::Val;
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 const NAME_CAP: usize = 80;
@@ -12,6 +14,9 @@ const TEXT_CAP: usize = 2000;
 const LIST_MAX: usize = 250;
 const NEW_MAX: usize = 20;
 const GONE_MAX: usize = 8;
+/// Elements named when there is none with the wanted name, and the words of that name that are compared.
+const CLOSE_MAX: usize = 5;
+const WORDS_MAX: usize = 8;
 
 /// Actions that do what a click does, the best first. Anything else ("clipboard.copy", "selection.delete", "close") is
 /// never run in place of a click.
@@ -70,6 +75,49 @@ impl Item {
     fn line(&self) -> String {
         format!("{}{}", self.title(), self.detail)
     }
+
+    /// Is this its name or title? `low`: in small letters, as `want` is then.
+    fn is_named(&self, want: &str, low: bool) -> bool {
+        fn small(s: &str, low: bool) -> Cow<'_, str> {
+            if low { s.to_lowercase().into() } else { s.into() }
+        }
+        let bare = want.strip_prefix('"').and_then(|w| w.strip_suffix('"')).unwrap_or(want);
+        let name = small(&self.name, low);
+        let titled = || want.strip_prefix(&*small(&self.role, low)).and_then(|w| w.strip_prefix(' ')).is_some_and(|w| w == small(&self.label, low));
+        (!name.is_empty() && (name == bare || name == want)) || titled()
+    }
+}
+
+/// Only those the action can be meant for, if there are any: a caption with the same name as a button is not meant.
+fn keep_usable(found: &mut Vec<&Item>, edit: bool) {
+    let fits = |i: &&Item| if edit { i.editable } else { i.acts };
+    if found.iter().any(fits) {
+        found.retain(fits);
+    }
+}
+
+/// What `pick` finds with the title of this element: for writing if one can write in it, else for clicking.
+fn same_title<'a>(items: &'a [Item], item: &Item) -> Vec<&'a Item> {
+    let title = item.title();
+    let mut same: Vec<&Item> = items.iter().filter(|i| i.is_named(&title, false)).collect();
+    keep_usable(&mut same, item.editable);
+    same
+}
+
+/// Which one of how many with its title it is, if it can be used and there are several.
+fn count(items: &[Item], item: &Item) -> Option<(usize, usize)> {
+    if !item.acts && !item.editable {
+        return None;
+    }
+    let same = same_title(items, item);
+    let at = same.iter().position(|i| std::ptr::eq(*i, item))?;
+    (same.len() > 1).then_some((at + 1, same.len()))
+}
+
+/// What the list shows after a line to tell elements with one title apart: ` in "Left" [1/2]`.
+fn mark(items: &[Item], item: &Item) -> String {
+    let around = if item.inside.is_empty() { String::new() } else { format!(" in \"{}\"", item.inside) };
+    count(items, item).map_or(String::new(), |(k, n)| format!("{} [{}/{}]", around, k, n))
 }
 
 /// The name of the action that stands for a click, and whether the element does anything itself.
@@ -211,13 +259,14 @@ pub(super) struct View<'a> {
     pub(super) offset: usize,
 }
 
-/// The list for the model.
+/// The list for the model. The counts are those of the whole window, and `find` does not search in them.
 pub(super) fn listing(items: &[Item], view: &View) -> String {
     let find = view.find.trim().to_lowercase();
     let usable = |i: &&Item| !view.interactive_only || i.acts || i.editable || i.field;
-    let lines: Vec<String> = items.iter().filter(usable).map(Item::line).filter(|l| l.to_lowercase().contains(&find)).collect();
+    let lines: Vec<(&Item, String)> = items.iter().filter(usable).map(|i| (i, i.line())).filter(|l| l.1.to_lowercase().contains(&find)).collect();
     let page = lines.get(view.offset..).unwrap_or(&[]);
     let left = page.len().saturating_sub(LIST_MAX);
+    let shown = || page.iter().take(LIST_MAX).map(|(i, l)| format!("{}{}", l, mark(items, i))).collect::<Vec<_>>().join("\n");
     match (lines.len(), page.len()) {
         (0, _) if view.interactive_only && find.is_empty() => "(nothing in this window can be clicked or written in; call again without interactive_only to see its text)".into(),
         (0, _) if view.interactive_only => "(nothing that can be clicked or written in contains that text; call again without interactive_only to search all text)".into(),
@@ -226,9 +275,9 @@ pub(super) fn listing(items: &[Item], view: &View) -> String {
         (n, 0) => format!("(offset {} is past the end: there are only {} lines)", view.offset, n),
         _ if left > 0 => {
             let next = view.offset + LIST_MAX;
-            format!("{}\n[... {} more not shown: call again with offset = {}, or with find = a word from the element you need ...]", page[..LIST_MAX].join("\n"), left, next)
+            format!("{}\n[... {} more not shown: call again with offset = {}, or with find = a word from the element you need ...]", shown(), left, next)
         }
-        _ => page.join("\n"),
+        _ => shown(),
     }
 }
 
@@ -339,41 +388,172 @@ fn from_line<'a>(items: &'a [Item], target: &str) -> Vec<&'a Item> {
     fits.into_iter().filter(|f| Some(f.0) == least).map(|f| f.1).collect()
 }
 
+/// A target that ends in the count of a line, `button "Close" in "Left" [1/2]`: what is before it, and the count.
+fn counted(want: &str) -> Option<(&str, (usize, usize))> {
+    let (line, count) = want.strip_suffix(']')?.rsplit_once(" [")?;
+    let (k, n) = count.split_once('/')?;
+    let number = |s: &str| s.parse::<usize>().ok().filter(|x| x.to_string() == s);
+    let (k, n) = (number(k)?, number(n)?);
+    (1 <= k && k <= n).then_some((line, (k, n)))
+}
+
+/// The elements a line (in small letters, its count taken off) can stand for, the longest name first as in `from_line`.
+fn from_counted<'a>(items: &'a [Item], line: &str) -> Vec<&'a Item> {
+    let left = |i: &Item| {
+        let own = if i.inside.is_empty() { None } else { line.strip_suffix(&format!(" in \"{}\"", i.inside.to_lowercase())) };
+        let short = own.unwrap_or(line);
+        if i.is_named(short, true) || i.is_named(line, true) {
+            return Some(0);
+        }
+        // the element around it could pass for content, and another one than its own means another element
+        let elsewhere = own.is_none() && !i.inside.is_empty() && line.ends_with('"') && line.contains(" in \"");
+        copied(i, short).filter(|_| !elsewhere)
+    };
+    let fits: Vec<(usize, &Item)> = items.iter().filter_map(|i| Some((left(i)?, i))).collect();
+    let least = fits.iter().map(|f| f.0).min();
+    fits.into_iter().filter(|f| Some(f.0) == least).map(|f| f.1).collect()
+}
+
+/// The equal elements, with what tells them apart.
+fn several(found: &[&Item]) -> String {
+    let which: Vec<String> = found.iter().take(20).enumerate().map(|(k, i)| format!("{}: {} in \"{}\"{}", k + 1, i.title(), i.inside, clip(&i.detail, 100))).collect();
+    which.join("\n")
+}
+
+/// The element of a target with a count. It must be shown with exactly this count now: if one came or went, nobody knows
+/// which one is meant. None: no element has the name before the count.
+fn pick_counted<'a>(items: &'a [Item], line: &str, (k, n): (usize, usize), nth: Option<u64>, edit: bool) -> Option<Result<&'a Item, String>> {
+    let all = from_counted(items, line);
+    if all.is_empty() {
+        return None;
+    }
+    if let Some(other) = nth.filter(|x| *x != k as u64) {
+        return Some(Err(format!("target says [{}/{}] but nth is {}, so nothing was done. Give only one of them", k, n, other)));
+    }
+    // those with one title have the same list, so it is made once
+    let mut seen = BTreeSet::new();
+    let mut found: Vec<&Item> = Vec::new();
+    for i in all.iter().filter(|i| (i.acts || i.editable) && seen.insert((i.title(), i.editable))) {
+        let same = same_title(items, i);
+        let kth = same.get(k - 1).copied().filter(|x| same.len() == n && n > 1 && x.title() == i.title() && x.editable == i.editable);
+        // it must also be where the line says
+        found.extend(kth.filter(|x| all.iter().any(|a| std::ptr::eq(*a, *x))));
+    }
+    keep_usable(&mut found, edit);
+    Some(match found.len() {
+        1 => Ok(found[0]),
+        0 => {
+            let now: Vec<String> = all.iter().take(20).map(|i| format!("{}{}", i.title(), mark(items, i))).collect();
+            Err(format!("no element with this name is [{}/{}] now, so nothing was done. There is:\n{}", k, n, now.join("\n")))
+        }
+        m => Err(format!("{} elements are shown like this, so nothing was done. Call again with nth and without [{}/{}]:\n{}", m, k, n, several(&found))),
+    })
+}
+
+/// How much two words (in small letters) are alike, 0 for not at all: one has the letters of the other in its order.
+fn alike(m: &mut Matcher, a: &str, b: &str) -> u32 {
+    let (la, lb) = (a.chars().count() as u32, b.chars().count() as u32);
+    // a part of a longer word is close, if it is not a single letter; a much shorter word inside of the wanted one is not
+    if a != b && (la < 2 || lb < 2 || 3 * lb < 2 * la) {
+        return 0;
+    }
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    let (long, short) = if la > lb { (a, b) } else { (b, a) };
+    let score = m.fuzzy_match(Utf32Str::new(long, &mut x), Utf32Str::new(short, &mut y)).unwrap_or(0);
+    100 * u32::from(score) / la.max(lb)
+}
+
+/// The usable elements whose names are most like the wanted one, the best first.
+fn closest<'a>(usable: &[&'a Item], want: &str) -> Vec<&'a Item> {
+    fn words(s: &str) -> impl Iterator<Item = &str> {
+        s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+    }
+    let want = want.to_lowercase();
+    // the kind of element in front of the name is no word of the name
+    let role = |i: &Item| want.strip_prefix(&i.role.to_lowercase()).and_then(|w| w.strip_prefix(' ')).filter(|w| w.starts_with(['"', '#']));
+    let name = usable.iter().find_map(|i| role(i)).unwrap_or(&want);
+    let mut config = Config::DEFAULT;
+    config.normalize = false; // it would change only one of the two words
+    let mut m = Matcher::new(config);
+    let mut scored: Vec<(u32, &Item)> = Vec::new();
+    for i in usable {
+        let has = if i.name.is_empty() { &i.about } else { &i.name }.to_lowercase();
+        let near: u32 = words(name).take(WORDS_MAX).map(|w| words(&has).map(|h| alike(&mut m, w, h)).max().unwrap_or(0)).sum();
+        scored.push((near + u32::from(role(i).is_some()), i));
+    }
+    scored.retain(|s| s.0 > 0);
+    scored.sort_by_key(|s| std::cmp::Reverse(s.0)); // equal ones stay in the order of the window
+    scored.into_iter().take(CLOSE_MAX).map(|s| s.1).collect()
+}
+
+/// The error for a name that is not there: the closest elements that can be used, or else the first ones.
+fn missing(items: &[Item], want: &str, edit: bool) -> String {
+    let usable: Vec<&Item> = items.iter().filter(|i| if edit { i.editable } else { i.acts }).collect();
+    let none = format!("nothing in the window is named {}, so nothing was done.", want);
+    if usable.is_empty() {
+        return format!("{} There is: nothing usable", none);
+    }
+    let near = closest(&usable, want);
+    let (word, named) = if near.is_empty() { ("There is", usable.iter().take(CLOSE_MAX).copied().collect()) } else { ("Closest", near) };
+    let show = |i: &Item| {
+        let about = if i.name.is_empty() && !i.about.is_empty() { format!(" ({})", i.about) } else { String::new() };
+        format!("{}{}{}", i.title(), about, mark(items, i))
+    };
+    let named: Vec<String> = named.into_iter().map(show).collect();
+    let can = if edit { "written in" } else { "clicked" };
+    format!("{} {}: {}. In total {} can be {}: to see others, call get_app_state with find = a word from the element you need", none, word, named.join(", "), usable.len(), can)
+}
+
 /// The element with this name. Never a guess: no match, or more than one without `nth`, is an error that says what there is.
+/// The count at the end of a line stands for `nth`. A button that has only a tooltip is found by that, if no name fits.
 pub(super) fn pick<'a>(items: &'a [Item], target: &str, nth: Option<u64>, edit: bool) -> Result<&'a Item, String> {
     let want = plain(target, NAME_CAP + 50);
     let bare = want.strip_prefix('"').and_then(|w| w.strip_suffix('"')).unwrap_or(&want);
     if bare.is_empty() {
         return Err("target is empty: give the name of the element as get_app_state shows it".into());
     }
-    let is = |i: &Item, low: bool| {
-        let same = |a: &str, b: &str| if low { a.to_lowercase() == b.to_lowercase() } else { a == b };
-        (!i.name.is_empty() && (same(&i.name, bare) || same(&i.name, &want))) || same(&i.title(), &want) || same(&plain(&i.line(), NAME_CAP + 50), &want)
+    let low = want.to_lowercase();
+    let either = |is: &dyn Fn(&Item, bool) -> bool| -> Vec<&'a Item> {
+        let exact: Vec<&Item> = items.iter().filter(|i| is(i, false)).collect();
+        if exact.is_empty() { items.iter().filter(|i| is(i, true)).collect() } else { exact }
     };
-    let mut found: Vec<&Item> = items.iter().filter(|i| is(i, false)).collect();
-    if found.is_empty() {
-        found = items.iter().filter(|i| is(i, true)).collect();
-    }
-    if found.is_empty() {
-        found = from_line(items, target);
-    }
-    // a caption with the same name as a button is not meant
-    let fits = |i: &&Item| if edit { i.editable } else { i.acts };
-    if found.iter().any(fits) {
-        found.retain(fits);
-    }
-    let list = |v: &[&Item]| v.iter().take(40).map(|i| i.title()).collect::<Vec<_>>().join(", ");
-    match (found.len(), nth) {
-        (0, _) => {
-            let all: Vec<&Item> = items.iter().filter(fits).collect();
-            Err(format!("nothing in the window is named {}, so nothing was done. There is: {}", want, if all.is_empty() { "nothing usable".into() } else { list(&all) }))
+    let whole = plain(target, 2 * TEXT_CAP).to_lowercase();
+    let mut found;
+    if let Some((line, count)) = counted(&whole) {
+        // the whole name of an element can end like this, too, and then it is meant
+        found = either(&|i, small| i.is_named(if small { &low } else { &want }, small));
+        let by_count = pick_counted(items, line, count, nth, edit);
+        if found.is_empty() {
+            if let Some(picked) = by_count {
+                return picked;
+            }
+        } else if let Some(Ok(i)) = by_count.filter(|p| p.as_ref().is_ok_and(|i| whole.starts_with(&i.title().to_lowercase()))) {
+            // but a page must not name something like the line of another element
+            if !found.iter().any(|f| std::ptr::eq(*f, i)) {
+                found.push(i);
+                let titles: Vec<String> = found.iter().take(20).map(|f| format!("{}{}", f.title(), mark(items, f))).collect();
+                return Err(format!("{} is the name of one element and the line of another, so nothing was done. Use only the title, with nth if needed:\n{}", want, titles.join("\n")));
+            }
         }
+    } else {
+        found = either(&|i, small| {
+            let line = plain(&i.line(), NAME_CAP + 50);
+            if small { i.is_named(&low, true) || line.to_lowercase() == low } else { i.is_named(&want, false) || line == want }
+        });
+        if found.is_empty() {
+            found = from_line(items, target);
+        }
+    }
+    if found.is_empty() {
+        let about = |i: &Item, small: bool| if small { i.about.to_lowercase() == bare.to_lowercase() } else { i.about == bare };
+        found = either(&|i, small| i.name.is_empty() && !i.about.is_empty() && about(i, small));
+    }
+    keep_usable(&mut found, edit);
+    match (found.len(), nth) {
+        (0, _) => Err(missing(items, &want, edit)),
         (1, None | Some(1)) => Ok(found[0]),
         (n, Some(k)) => found.get((k as usize).wrapping_sub(1)).copied().ok_or(format!("there are only {} elements with this name; nothing was done", n)),
-        (n, None) => {
-            let which: Vec<String> = found.iter().take(20).enumerate().map(|(k, i)| format!("{}: {} in \"{}\"{}", k + 1, i.title(), i.inside, clip(&i.detail, 100))).collect();
-            Err(format!("{} elements have this name, so nothing was done. Call again with nth:\n{}", n, which.join("\n")))
-        }
+        (n, None) => Err(format!("{} elements have this name, so nothing was done. Call again with nth:\n{}", n, several(&found))),
     }
 }
 

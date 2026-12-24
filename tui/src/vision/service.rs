@@ -78,10 +78,17 @@ impl Drop for Running {
 }
 
 pub(super) fn run(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
-    run_in(job, cancel, !cfg!(test) && service_works())
+    run_in(job, cancel, !cfg!(test) && service_works(), &[])
 }
 
-fn run_in(job: &Job, cancel: &AtomicBool, service: bool) -> Result<Out, String> {
+/// A program of the desktop itself (`grim`, `hyprctl`), which gets no untrusted file: a plain child that can reach the
+/// desktop. The memory limit does not count for it.
+pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
+    run_in(job, cancel, false, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"])
+}
+
+/// `pass`: variables of our own environment that the helper gets too.
+fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str]) -> Result<Out, String> {
     let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
     static N: AtomicUsize = AtomicUsize::new(0);
     let unit = service.then(|| format!("kestrel-helper-{}-{}-{}.service", std::process::id(), nanos(), N.fetch_add(1, Ordering::SeqCst)));
@@ -93,6 +100,13 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool) -> Result<Out, String> 
     }
     // -ngl 0 alone still lets the engine reserve memory on a GPU that it can see
     cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "GGML_VK_VISIBLE_DEVICES="]);
+    for k in pass {
+        if let Some(v) = std::env::var_os(k) {
+            let mut var = OsString::from(format!("{}=", k));
+            var.push(v);
+            cmd.arg(var);
+        }
+    }
     cmd.args(["nice", "-n", "10"]).arg(job.prog).args(&job.args);
     cmd.current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let t0 = Instant::now();
@@ -141,7 +155,7 @@ mod tests {
     use super::*;
 
     fn go(f: &Fakes, args: &[&str], limit: u64, cancel: &AtomicBool, service: bool) -> Result<Out, String> {
-        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service)
+        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service, &[])
     }
 
     /// The process whose pid is in the file `pid` ends within 3 s.

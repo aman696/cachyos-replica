@@ -143,6 +143,7 @@ for line in sys.stdin:
     elif k == "tools/list": r = {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in (["list_windows", "get_app_state", "click", "type_text"] if GUI else ["add"])]}
     else:
         n = p["name"].replace("perform_action", "click"); log(n)
+        if n == "click" and os.path.exists(D + "/opens"): os.rename(D + "/opens", D + "/windows")
         w = [w for w in windows() if w["window_id"] == p["arguments"].get("window_id")]
         tree = [{"index": 1, "role": "label", "name": open(D + "/screen").read()}, {"index": 2, "role": "button", "name": "Go", "actions": ["click"]}] if GUI else []
         state = json.dumps({"snapshot_id": "s", "window_context": w[0] if w else None, "accessibility_tree": tree})

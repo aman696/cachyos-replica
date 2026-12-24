@@ -59,10 +59,12 @@ if MODE == "stubborn": time.sleep(300)
 "#;
 
 /// Behaves like computer-use-linux with a calculator, window 7. `set` changes how, and `log` returns the calls that act or
-/// read, each as "tool key=value ...". Element numbers move with every reading and are only good with its snapshot_id.
+/// read, each as "tool key=value ...". `fields` adds that many named fields, `opens` lets the next action open windows,
+/// and `inert` lets actions change nothing. `notext`: fields take no text directly; `takes_focus`: they can get the focus;
+/// `clip`: the folder of the clipboard that ctrl+v pastes from, after `slow` seconds. Element numbers move with every reading and are only good with its snapshot_id.
 const DESK: &str = r#"
-import sys, json, time
-F = {}; log = []; typed = shown = prev = ""; acted = 0; pending = 0; snap = 0; nodes = {}; noticed = False
+import sys, json, time, threading
+F = {}; log = []; typed = shown = prev = ""; acted = 0; pending = 0; snap = 0; nodes = {}; noticed = False; vals = {}; wins = []
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 TOOLS = ["list_windows", "focused_window", "get_app_state", "activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"]
 def tree():
@@ -73,29 +75,34 @@ def tree():
     else: shown = prev if time.time() - acted < F.get("behind", 0) else typed
     snap += 1; base = 10 * snap; web = F.get("web")
     t = [{"index": 0, "role": "window", "name": "Calc"},
-         {"index": 1, "role": "text box", "states": ["editable"] + ["focused"] * F.get("focused", 0), "text": {"content": shown}, "actions": ["activate"] if web else ["clipboard.copy"]}]
+         {"index": 1, "role": F.get("role", "text box"), "states": ["editable"] + ["focused"] * F.get("focused", 0), "text": {"content": shown}, "actions": ["activate"] if web else ["clipboard.copy"]}]
     t += [{"index": base + j, "role": "button", "name": b, "actions": ["click"], "states": ["sensitive"]} for j, b in enumerate(["1", "2", "3", "4", "dead"] + F.get("extra", []))]
     t.append({"index": base + 9, "role": "canvas", "name": "plot", "actions": ["clickAncestor"] if web else []})
     if F.get("appear", 0) > 0:
         F["appear"] -= 1
         if F["appear"] == 0: F["ready"] = 1
     if F.get("ready"): t.append({"index": base + 8, "role": "label", "name": "Page ready"})
+    t += [{"index": base + 20 + j, "role": "text box", "name": "Field %d" % j, "states": ["editable", "sensitive"] + ["focused"] * (F.get("at") == "Field %d" % j), "text": {"content": vals.get("Field %d" % j, "")}, "actions": ["activate"]} for j in range(F.get("fields", 0))]
     if F.get("huge"): t.append({"index": base + 7, "role": "label", "name": "big", "description": "\u00e9" * 100000})
     nodes = {e["index"]: e["name"] if "name" in e else "field" for e in t}
     return t
 def act(new):
     global typed, pending, prev, acted
+    wins.extend({"window_id": i, "app_id": a, "pid": i, "title": t} for i, a, t in F.pop("opens", []))
+    if F.get("inert"): return
     prev = typed; typed = new; acted = time.time(); pending = F.get("late", 0)
 def run(n, a):
     global noticed
     here = 9 if F.get("gone") else 7
-    if n == "list_windows": return {"windows": [{"window_id": here, "app_id": "org.calc", "pid": 5, "title": "Calc"}, {"window_id": 8, "app_id": "zen", "pid": 6, "title": "News"}]}
+    if n == "list_windows" and F.get("nolist"): return {"ok": False, "message": "no list"}
+    if n == "list_windows": return {"windows": wins + [{"window_id": here, "app_id": F.get("app", "org.calc"), "pid": 5, "title": "Calc"}, {"window_id": 8, "app_id": "zen", "pid": 6, "title": "News"}]}
     if n == "focused_window": return {"window_id": here}
     no = lambda m, **k: dict({"ok": False, "message": m}, **k)
     if a.get("window_id") != here and n == "get_app_state" and F.get("real"):
         return {"accessibility_error": None, "accessibility_tree": [], "accessibility_tree_partial": False, "accessibility_tree_raw_count": 0, "accessibility_tree_truncated": False, "snapshot_id": "sx", "tree_scoped": True, "window_context": None, "window_error": "No window matched window_id 7. Re-run list_windows and pass a current window_id."}
     if a.get("window_id") != here: return no("No window matched window_id %s. Re-run list_windows and pass a current window_id." % a.get("window_id"))
-    if n == "get_app_state": return {"accessibility_tree": tree(), "snapshot_id": "s%d" % snap, "window_context": {"app_id": "org.calc", "pid": 5, "title": "Calc"}}
+    if n == "get_app_state" and F.get("blind"): return {"accessibility_tree": [], "accessibility_error": "no tree" if F["blind"] == "error" else None, "snapshot_id": "b", "window_context": {"app_id": "org.calc", "pid": 5, "title": "Calc"}}
+    if n == "get_app_state": return {"accessibility_tree": tree(), "snapshot_id": "s%d" % snap, "window_context": {"app_id": F.get("app", "org.calc"), "pid": 5, "title": "Calc"}}
     el = None
     if "element_index" in a:
         if a.get("snapshot_id") != "s%d" % snap: return no(n + ' was not sent: snapshot_id "x" is not the cached snapshot: a later get_app_state replaced it')
@@ -106,13 +113,25 @@ def run(n, a):
     if F.get("nokey") and n == "press_key" and "delivery" in a: return no("Nothing was sent: no background route reaches the element")
     r = {"ok": True, "message": "done"}
     if F.get("closes"): F["gone"] = 1
-    if n == "perform_action":
+    if F.get("notext") and n == "type_text" and "delivery" in a: return no("type_text was not sent: the element does not expose AT-SPI EditableText")
+    if F.get("takes_focus") and n == "perform_action" and a["action"] == "activate": F["focused"] = int(el == "field"); F["at"] = el
+    if str(el).startswith("Field") and n in ("set_value", "type_text"):
+        vals[el] = a.get("value", vals.get(el, "") + a.get("text", "")); r["message"] = F.get("says", "done"); r["verified"] = "unverified" not in F
+    elif n == "perform_action":
         if el == "dead": return no("AT-SPI action 0 (click) returned false.")
         if a["action"] == "click": act(typed + el)
     elif n == "click":
         if el == "dead" or el == "field": return no("Input was not sent because the remote desktop portal could not start")
         act(typed + el)
     elif n == "type_text": act(typed + a["text"])
+    elif n == "press_key" and a["key"] == "ctrl+v" and "clip" in F:
+        # like a real program: it asks for the clipboard when it gets to the key
+        def paste():
+            try: got = open(F["clip"] + "/data").read()
+            except OSError: return
+            if str(F.get("at")).startswith("Field"): vals[F["at"]] = got
+            else: act(typed + got)
+        threading.Timer(F.get("slow", 0), paste).start()
     elif n == "press_key": act(typed + "<" + a["key"] + ">")
     elif n == "scroll": act(typed + "<wheel %s %d>" % (a["direction"], a["pages"]))
     elif n == "set_value":
@@ -144,8 +163,12 @@ for line in sys.stdin:
 
 /// The desktop server; `limit`: for one call.
 pub(super) fn desk(limit: Duration) -> Mcp {
+    desk_with(limit, None)
+}
+/// The same; `screen`: with read_screen_ocr.
+pub(super) fn desk_with(limit: Duration, screen: Option<crate::vision::ScreenOcr>) -> Mcp {
     let s = Spec { command: "python3".into(), args: ["-c", DESK].map(String::from).to_vec(), ..preset(String::new()) };
-    let (m, p) = start(vec![s], limit);
+    let (m, p) = Mcp::with_screen(vec![s], Limits { start: Duration::from_secs(20), call: limit }, screen, &NO);
     assert!(p.is_empty(), "{:?}", p);
     m
 }

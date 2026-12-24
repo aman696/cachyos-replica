@@ -60,7 +60,8 @@ fn same_app(named: &str, id: &str) -> bool {
     a.chars().count() >= 3 && !last.is_empty() && (all.ends_with(&a) || a.ends_with(&last) || a.starts_with(&last))
 }
 
-fn is_terminal(id: &str) -> bool {
+/// Is this the id of a terminal program? There text can run commands.
+pub(crate) fn is_terminal(id: &str) -> bool {
     const TERMINALS: [&str; 25] = [
         "foot", "footclient", "kitty", "alacritty", "konsole", "terminal", "ghostty", "wezterm", "xterm", "ptyxis", "console", "tilix", "rio", "yakuake", "guake", "terminator",
         "cosmicterm", "urxvt", "rxvt", "st", "warp", "sakura", "tilda", "coolretroterm", "contour",
@@ -286,6 +287,20 @@ mod tests {
         // no: nothing is done, and no further question
         let (asked, _) = run(vec![look(), plan(), click(), plan(), click(), done("a", 0)], Some(false));
         assert_eq!((asked.len(), clicks()), (1, 3));
+        stop_mcp();
+    }
+
+    #[test]
+    fn a_yes_does_not_cover_the_window_of_another_app_that_a_click_opened() {
+        let Some(d) = isolated("plan", "a_yes_does_not_cover_the_window_of_another_app_that_a_click_opened") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "see https://a.org").unwrap();
+        fs::write(d.join("opens"), r#"{"8":"org.editor"}"#).unwrap();
+        let click = |id: u32| tool("click", &format!(r#"{{"window_id":{},"target":"Go"}}"#, id), 0);
+        let plan = tool(NAME, r#"{"steps":["Press Go"],"apps":["files"]}"#, 0);
+        let (asked, reqs, clicks) = desktop_turn(&d, vec![tool("get_app_state", r#"{"window_id":7}"#, 0), plan, click(7), click(8)], true);
+        assert!(reqs.contains("New window opened: window_id 8 org.editor"), "{}", reqs);
+        assert!(asked.len() == 1 && clicks == 1 && reqs.contains("The approved plan is for files, but this window belongs to org.editor"), "{:?} {} {}", asked, clicks, reqs);
         stop_mcp();
     }
 

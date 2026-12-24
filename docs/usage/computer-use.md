@@ -20,7 +20,7 @@ You install it by hand; the steps are in the README of [agent-sh/computer-use-li
 On Hyprland (version 0.7.73) it needs:
 
 - `computer-use-linux setup` once. It turns on the desktop's accessibility setting, through which windows are read. Apps that were open before may need a restart. Undo: `gsettings set org.gnome.desktop.interface toolkit-accessibility false`.
-- the package `wtype` for `type_text` and `press_key`. Setting a text field directly (`set_value`) works without it.
+- the package `wtype` for `type_text` and `press_key`; `wl-clipboard` to paste long texts. Setting a text field directly (`set_value`) works without it.
 - access to `/dev/uinput` for clicks by position. That lets every program of the user send input, so it is not recommended; named buttons and fields do not need it.
 
 `computer-use-linux doctor` shows what is missing. Its files have checksums but no signature. While Qwen acts, a small indicator program shows it on the screen; it ends by itself after ten idle minutes.
@@ -36,6 +36,7 @@ Looking never asks:
 | `list_windows`, `focused_window` | | Open windows with their ids; the one with the keyboard |
 | `get_app_state` | `window_id`, `find`, `interactive_only`, `offset` | Reads a window. For large ones: only lines with a text, only what can be used, or go on after so many lines |
 | `wait_for` | `window_id`, `text`, `timeout_secs` (at most 10) | Waits until a line with this text is there |
+| `read_screen_ocr` | `window_id` | Reads a picture of a window that offers no text (see "Windows without text"). Only there if everything it needs is installed |
 
 Changing something. Qwen does not get these one by one, but as the steps of one tool, `steps` (see "Several steps at once"):
 
@@ -51,17 +52,25 @@ Changing something. Qwen does not get these one by one, but as the steps of one 
 
 `press_after` is a key pressed right after the text, for example `Return`, so that typing and submitting is one step.
 
+**Long text is pasted.** `type_text` with more than 80 characters or a line break goes in by the clipboard and Ctrl+V: typed key by key, a line break would send a chat message half-way. It needs `wl-copy` and `wl-paste` (package `wl-clipboard`); without them it is typed as before.
+
+- Only if the text goes to the field with the focus, or into a `target` that does not take text directly. A field of a web page gets the focus first; in other programs the target must already have it.
+- Never in a terminal, a password field or a window whose field with the focus is not known. There it is typed, or refused, as before.
+- What you had on the clipboard is put back right after, at the latest after about 2 seconds, unless you copied something else meanwhile. This works for plain text and for a picture (PNG, up to 32 MiB). If it holds anything else, such as files or formatted text from a browser, kestrel does not touch it and types.
+- The text is marked as sensitive, so that clipboard histories can leave it out. Not every one does.
+- If the window does not show the text within 2 seconds, Qwen is told so and `press_after` is not pressed. It is never typed on top of a paste that may have worked. Long documents often end this way, because only the first 2000 characters of a field are read.
+
 `scroll` needs a mouse device. On Hyprland without access to `/dev/uinput`, kestrel presses PageUp or PageDown instead; that only works up and down (arrow keys could move a slider), and only where the window reacts to these keys.
 
 ### Buttons by name
 
 The program numbers all elements of a window, and the numbers change whenever the window does. Qwen never sees them:
 
-1. `get_app_state` gives Qwen a short list with one element per line: `button "3"`, `text box #2 (focused): "12"`. With `find` it shows only matching lines, for large windows.
-2. Qwen names what it wants: `click` with `target: "3"`.
-3. kestrel finds that name in its last reading of the window, if that is less than 8 seconds old, and else reads the window again. Web pages are always read again, and so is a window before the mouse is used: a page could have renamed or moved a button in the meantime. If the reading is out of date, the program refuses the click, and kestrel reads again and tries once more.
-4. If no element has the name, or several have it, nothing is clicked. Qwen gets the names there are, or picks one of the equal ones with `nth`.
-5. The result says what was clicked and what changed in the window, so that Qwen can notice a mistake.
+1. `get_app_state` gives Qwen a short list with one element per line: `button "3"`, `text box #2 (focused): "12"`. With `find` it shows only matching lines, for large windows. Elements with the same title get their place and a count: `button "Close" in "Left" [1/2]`.
+2. Qwen names what it wants: `click` with `target: "3"`. A button with only a picture is also found by its tooltip.
+3. kestrel finds that name in its last reading of the window, if that is less than 8 seconds old, and else reads the window again. Web pages are always read again (except from one text field straight to the next in the same list of steps), and so is a window before the mouse is used: a page could have renamed or moved a button in the meantime. If the reading is out of date, the program refuses the click, and kestrel reads again and tries once more.
+4. If no element has the name, or several have it, nothing is clicked. Qwen gets the five closest names, or picks one of the equal ones with `nth` or by its line with the count. A count that is no longer true is an error.
+5. The result says what was clicked and what changed in the window, so that Qwen can notice a mistake. If nothing changed there but a new window opened, such as a dialog, its id, program and title are named.
 
 Elements that offer an action of their own are pressed through it, without the mouse; the mouse is only the second choice.
 
@@ -81,7 +90,20 @@ The program shows a small indicator while Qwen acts. `KESTREL_GUI_INDICATOR=0 ke
 
 Your question shows the same name and the window's title. Clicks by position, right clicks and double clicks are not offered. Qwen can still choose the wrong name, so check important results yourself.
 
-Other tools of the program are not offered. Qwen gets text only: screenshots are always switched off and pictures in results are left out. An app that offers no text to screen readers (AT-SPI) cannot be used well.
+Other tools of the program are not offered. Qwen gets text only: the program's screenshots are always switched off and pictures in results are left out. An app that offers no text to screen readers (AT-SPI) cannot be used well.
+
+### Windows without text
+
+Some programs show nothing to screen readers, for example games, remote desktops and some older toolkits. For them Qwen has `read_screen_ocr`: kestrel takes a picture of the window with `grim`, and the OCR model that also reads scanned PDFs turns it into text. It runs on the CPU, without the network. `get_app_state` names the tool when a window has no text.
+
+It needs Hyprland (`hyprctl`), `grim`, `llama-mtmd-cli` and the OCR model (`KESTREL_OCR_MODEL`, see the [README](../../README.md)). kestrel looks for them once, when computer use starts for the first time; if something is missing, the tool is not offered. After installing it, start kestrel again.
+
+- **It is slow**: the model is loaded for each picture and reads it on the CPU. After 240 seconds it is given up; Esc stops it earlier. If there is not enough free memory, it is refused.
+- **Only the window's place is in the picture**, never the whole screen. The window must be on a visible workspace. If another window lies at the same place, this one must have the focus. A window that floats above it, a notification or a menu is still in the picture; Qwen is told about other windows. If the window moved or changed while the picture was taken, the picture is not read.
+- **Nothing is kept**: the picture is in a private temporary folder and is deleted right after, also when you stop it. The text is part of the chat, like the text of other windows.
+- **The text always counts as web text**, whatever program it is, so afterwards Qwen needs your yes before it acts.
+- **It is only for reading.** The text can be wrong, a large window is made smaller first, and nothing in it can be clicked by its name.
+- **It sees what you see.** `get_app_state` leaves out what is in password fields; in a picture a password that is shown in plain text can be read.
 
 ## When kestrel asks you
 
@@ -102,6 +124,7 @@ If Qwen acts without a plan, kestrel refuses twice and reminds it; after that it
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
 - Qwen read a window of a browser, mail or chat program, or wants to act in one. This is decided before the action, so already the first click there needs your yes;
+- Qwen read a picture of a window (`read_screen_ocr`);
 - a window that Qwen read (also after an action) shows a link, a web or mail address or the name of such a program in its text or title, belongs to an unknown program, or has more than 512 KiB of text;
 - a server from `mcp.toml` returned anything;
 - `recall` returned an older chat with a link;

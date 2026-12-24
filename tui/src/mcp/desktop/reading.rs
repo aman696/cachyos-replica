@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 /// Time for a window to show the effect of an action, and once more if nothing can be seen yet.
 pub(super) const SETTLE: Duration = Duration::from_millis(80);
 pub(super) const LATE: Duration = Duration::from_millis(180);
-/// So long a reading may be used to find an element.
-const FRESH: Duration = Duration::from_secs(8);
+/// So long a reading may be used to find an element, and a list of windows to tell which ones are new.
+pub(super) const FRESH: Duration = Duration::from_secs(8);
 /// Most readings until a window has come to rest after several actions.
 const REST_MAX: usize = 5;
 const WAIT_STEP: Duration = Duration::from_millis(300);
@@ -175,12 +175,21 @@ impl Mcp {
         }
         match now {
             Ok(now) => {
-                let seen = match &before {
-                    Some(b) => changes(b, &now.items).unwrap_or_else(|| "Nothing visible changed in the window.".into()),
+                let changed = before.as_ref().map(|b| changes(b, &now.items));
+                self.desk.last = Some(now);
+                // the effect may be a window of its own, for example a dialog
+                let opened = self.opened(server, id, matches!(changed, Some(None)), cancel);
+                let seen = match changed {
+                    Some(c) => c.unwrap_or_else(|| "Nothing visible changed in the window.".into()),
                     None => "Read the window with get_app_state to see the effect.".into(),
                 };
-                self.desk.last = Some(now);
-                seen
+                match opened {
+                    Some(new) => {
+                        keep_raw(&mut self.desk.raw, &format!("\n{}", new));
+                        format!("{}\n{}", seen, new)
+                    }
+                    None => seen,
+                }
             }
             // for example a click that closed the window
             Err(e) => {

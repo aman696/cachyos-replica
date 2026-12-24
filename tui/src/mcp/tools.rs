@@ -20,10 +20,13 @@ impl Mcp {
         let mut problems = Vec::new();
         let own = own_tools();
         let mut full = 0;
-        // kestrel's own wait_for reads the window again and again, so it needs only that
-        let wait = list.iter().any(|t| t.get_str("name") == Some("get_app_state")).then(|| obj([("name", text(desktop::WAIT_FOR))]));
-        let theirs = list.iter().filter(|t| !spec.preset || t.get_str("name") != Some(desktop::WAIT_FOR));
-        for t in theirs.chain(wait.as_ref().filter(|_| spec.preset)) {
+        // kestrel's own tools for windows need only this one; the server's of the same name are never used
+        let reads = spec.preset && list.iter().any(|t| t.get_str("name") == Some("get_app_state"));
+        let made = desktop::MADE_HERE.iter().filter(|n| reads && (**n != desktop::READ_OCR || self.desk.reads_screen()));
+        let made: Vec<Val> = made.map(|n| obj([("name", text(n))])).collect();
+        let is_made = |n: &str| spec.preset && desktop::MADE_HERE.contains(&n);
+        let theirs = list.iter().filter(|t| !t.get_str("name").is_some_and(is_made));
+        for t in theirs.chain(&made) {
             let Some(remote) = t.get_str("name").filter(|n| !n.is_empty()) else { continue };
             if spec.tools.as_ref().is_some_and(|l| !l.iter().any(|n| n == remote)) {
                 continue;
@@ -62,7 +65,7 @@ impl Mcp {
             problems.push(format!("{} tools left out: too many tools in total. Choose some with tools = [...]", full));
         }
         let has = |n: &&String| list.iter().any(|t| t.get_str("name") == Some(n.as_str()));
-        let missing: Vec<&str> = spec.tools.iter().flatten().filter(|n| !has(n) && !(spec.preset && *n == desktop::WAIT_FOR)).map(String::as_str).collect();
+        let missing: Vec<&str> = spec.tools.iter().flatten().filter(|n| !has(n) && !is_made(n)).map(String::as_str).collect();
         if !missing.is_empty() {
             problems.push(format!("it has no tool {}", missing.join(", ")));
         }
@@ -179,6 +182,8 @@ mod tests {
         let (m, p) = add("list", vec![tool("windows"), tool("a.b"), tool("a/b"), tool(&"n".repeat(80))]);
         assert_eq!(names(&m), ["list_a_b"]);
         assert_eq!(p.len(), 3, "{:?}", p);
+        let (m, p) = add("read", vec![tool("screen_ocr")]);
+        assert!(names(&m).is_empty() && p[0].contains("read_screen_ocr is already used"), "{:?}", p);
         let (m, p) = add("open", vec![tool("result")]);
         assert!(names(&m).is_empty() && p[0].contains("open_result is already used"), "{:?}", p);
         assert!(["bash", "read", "search", "open", "find", "remember", "forget"].iter().all(|n| own_tools().iter().any(|o| o == n)));

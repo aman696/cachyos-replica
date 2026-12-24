@@ -1,6 +1,7 @@
 //! Notices when Qwen repeats itself: the same call with the same result, again and again.
 
 use super::consent::{acts_on_window, hash};
+use crate::mcp::READ_OCR;
 use crate::{engine, json};
 use std::collections::{HashMap, HashSet};
 
@@ -74,7 +75,7 @@ impl LoopGuard {
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall") || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall" | READ_OCR) || (c.name == "wait_for" && !self.seen.contains_key(&key));
         if !looks && (c.name == "bash" || !result.starts_with("Error")) {
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
@@ -114,6 +115,20 @@ fn steady(result: &str, times: bool) -> String {
 mod tests {
     use super::super::testutil::call;
     use super::*;
+
+    #[test]
+    fn a_picture_of_a_window_is_only_a_look() {
+        let mut g = LoopGuard::default();
+        let (ocr, bash) = (call(READ_OCR, r#"{"window_id":7}"#), call("bash", r#"{"command":"ls"}"#));
+        for i in 0..3 {
+            g.note(&bash, "a b");
+            g.note(&ocr, &format!("text {}", i));
+        }
+        assert!(g.blocks(&bash) && !g.blocks(&ocr), "a new text in the picture is no reason to run the command again");
+        g.note(&ocr, "text 2");
+        g.note(&ocr, "text 2");
+        assert!(g.blocks(&ocr));
+    }
 
     #[test]
     fn keys_waiting_and_timing_may_be_repeated_more_often() {

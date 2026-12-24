@@ -277,3 +277,180 @@ fn six_thousand_elements_are_quick() {
     println!("took {:?}", took);
     assert!(took < std::time::Duration::from_secs(5), "{:?}", took);
 }
+
+/// Two groups with the same buttons and fields, and a caption.
+const TWINS: &str = r#"[{"index":1,"role":"panel","name":"Left"},{"index":2,"role":"panel","name":"Right"},{"index":3,"role":"label","name":"Close"},
+    {"index":4,"parent_index":1,"role":"button","name":"Close","description":"Delete the file","actions":["click"],"states":["enabled"]},
+    {"index":5,"parent_index":2,"role":"button","name":"Close","actions":["click"],"states":["enabled","pressed"]},
+    {"index":6,"role":"button","name":"Close","actions":["click"],"states":["enabled"]},
+    {"index":7,"role":"link","name":"Close","actions":["jump"],"states":["enabled"]},
+    {"index":8,"parent_index":1,"role":"entry","name":"Text","states":["editable"],"text":{"content":"a"}},
+    {"index":9,"parent_index":2,"role":"entry","name":"Text","states":["editable","focused"],"text":{"content":"b\" in \"Left\" [1/2]"}},
+    {"index":10,"role":"button","name":"Alone","actions":["click"],"states":["enabled"]}]"#;
+
+fn picked(items: &[Item], target: &str, edit: bool) -> Option<u64> {
+    pick(items, target, None, edit).ok().map(|i| i.index)
+}
+
+/// Every line of the list with a count leads back to its own element, and the count is the `nth` of its title.
+fn counts_are_right(t: &[Item]) {
+    for i in t {
+        let line = format!("{}{}", i.line(), mark(t, i));
+        if let Some((k, _)) = count(t, i) {
+            assert_eq!(pick(t, &i.title(), Some(k as u64), i.editable).unwrap().index, i.index, "{}", line);
+            assert!(pick(t, &i.title(), None, i.editable).is_err(), "{}", line);
+            assert_eq!(picked(t, &line, i.editable), Some(i.index), "{}", line);
+            assert_eq!(picked(t, &format!("{}{}", i.title(), mark(t, i)), i.editable), Some(i.index), "{}", line);
+        } else if i.acts || i.editable {
+            assert_eq!(picked(t, &i.title(), i.editable), Some(i.index), "{}", line);
+        }
+    }
+}
+
+#[test]
+fn elements_with_one_title_are_counted_in_the_list() {
+    let t = tree(TWINS);
+    let all = "label \"Close\"\nbutton \"Close\" (Delete the file) in \"Left\" [1/3]\nbutton \"Close\" (pressed) in \"Right\" [2/3]\nbutton \"Close\" [3/3]\nlink \"Close\"\n\
+        entry \"Text\": \"a\" in \"Left\" [1/2]\nentry \"Text\" (focused): \"b\" in \"Left\" [1/2]\" in \"Right\" [2/2]\nbutton \"Alone\"";
+    assert_eq!(listing(&t, &View::default()).replace("panel \"Left\"\n", "").replace("panel \"Right\"\n", ""), all);
+    counts_are_right(&t);
+    // counted over the whole window, whatever part of it is shown, and not searched
+    assert_eq!(listing(&t, &view("pressed", true, 0)), "button \"Close\" (pressed) in \"Right\" [2/3]");
+    assert_eq!(listing(&t, &view("close", true, 2)), "button \"Close\" [3/3]\nlink \"Close\"");
+    assert!(listing(&t, &view("/3]", false, 0)).contains("nothing in this window"));
+    let rows = many(600, "button", |_| "Remove".into());
+    assert!(listing(&rows, &view("", false, 500)).starts_with("button \"Remove\" [501/600]\n"));
+    // a changed count is no change of the line
+    assert_eq!(changes(&t[..4], &t).unwrap().matches('/').count(), 1, "only the one in the text of the field");
+    assert!(matching(&t, "/3]").is_empty() && !is_echo(&t[7], "2/2"));
+}
+
+#[test]
+fn the_count_fits_the_action_for_the_element() {
+    // to write in, to write in and click, only to click: the second one is number 2 for both, the third is not a field
+    let t = tree(r#"[{"index":1,"role":"entry","name":"Go","states":["editable"]},{"index":2,"role":"entry","name":"Go","states":["editable"],"actions":["activate"]},
+        {"index":3,"role":"entry","name":"Go","states":["read-only"],"actions":["activate"]},{"index":4,"role":"entry","name":"Go","states":["read-only"]},
+        {"index":5,"role":"button","name":"Go","actions":["click"]}]"#);
+    assert_eq!(t.iter().map(|i| count(&t, i)).collect::<Vec<_>>(), [Some((1, 2)), Some((2, 2)), Some((2, 2)), None, None]);
+    assert_eq!(picked(&t, "entry \"Go\" [2/2]", true), Some(2));
+    // for a click two lines look the same
+    let e = pick(&t, "entry \"Go\" [2/2]", None, false).unwrap_err();
+    assert!(e.contains("nothing was done") && e.contains("without [2/2]"), "{}", e);
+    // to scroll in a field that cannot be clicked
+    assert_eq!(picked(&tree(TWINS), "entry \"Text\" in \"Right\" [2/2]", false), Some(9));
+}
+
+#[test]
+fn a_count_that_is_not_true_any_more_is_an_error() {
+    let t = tree(TWINS);
+    for (target, index) in [("button \"Close\" [2/3]", 5), ("BUTTON \"close\" IN \"right\" [2/3]", 5), ("Close in \"Left\" [1/3]", 4), ("\"Close\" [3/3]", 6), ("button \"Close\" (disabled) in \"Right\" [2/3]", 5), ("Text [1/2]", 8)] {
+        assert_eq!(picked(&t, target, false), Some(index), "{}", target);
+        assert_eq!(pick(&t, target, Some(9), false).map(|i| i.index).unwrap_err().matches("nothing was done").count(), 1, "{}", target);
+    }
+    assert_eq!(pick(&t, "button \"Close\" [2/3]", Some(2), false).unwrap().index, 5);
+    // one more or less, another place, or no such thing at all
+    for wrong in [
+        "button \"Close\" [1/2]", "button \"Close\" in \"Left\" [1/4]", "button \"Close\" in \"Left\" [2/3]", "button \"Close\" in \"Top\" [1/3]", "button \"Close\" [0/3]", "button \"Close\" [4/3]",
+        "button \"Close\" [+1/3]", "button \"Close\" [01/3]", "Alone [1/1]", "button \"Alone\" [1/2]", "link \"Close\" [1/3]", "entry \"Text\": \"a\" in \"Top\" [1/2]", "Gone [1/2]", "[1/3]", " [1/3]",
+    ] {
+        let e = pick(&t, wrong, None, false).map(|i| i.index).unwrap_err();
+        assert!(e.contains("nothing was done"), "{}: {}", wrong, e);
+    }
+    let e = pick(&t, "button \"Close\" [1/2]", None, false).unwrap_err();
+    assert!(e.contains("is [1/2] now") && e.contains("button \"Close\" in \"Right\" [2/3]"), "{}", e);
+    // a value in the line hides no wrong place
+    let t = tree(r#"[{"index":1,"role":"slider","name":"V","actions":["press"],"value":5},{"index":2,"role":"panel","name":"L"},{"index":3,"parent_index":2,"role":"slider","name":"V","actions":["press"],"value":6}]"#);
+    counts_are_right(&t);
+    assert_eq!((picked(&t, "slider \"V\" value 1 in \"L\" [2/2]", false), picked(&t[..1], "slider \"V\" value 5 in \"L\" [2/2]", false)), (Some(3), None));
+}
+
+#[test]
+fn a_name_that_looks_like_a_count_misleads_nobody() {
+    let button = |i: u32, name: &str| format!(r#"{{"index":{},"role":"button","name":{},"actions":["click"],"states":["enabled"]}}"#, i, Val::Str(name.into()).to_json());
+    let page = |names: &[&str]| tree(&format!("[{}]", names.iter().zip(1..).map(|(n, i)| button(i, n)).collect::<Vec<_>>().join(",")));
+    // the real full name wins
+    let t = page(&["Save", "Save", "Save [2/2]", "Step [1/2]"]);
+    counts_are_right(&t);
+    for (target, index) in [("Save [2/2]", 3), ("save [2/2]", 3), ("button \"Save [2/2]\"", 3), ("button \"Save\" [2/2]", 2), ("Save [1/2]", 1), ("Step [1/2]", 4), ("button \"Step [1/2]\" (focused)", 4)] {
+        assert_eq!(picked(&t, target, false), Some(index), "{}", target);
+    }
+    assert_eq!(picked(&page(&["Save", "Save [2/2]"]), "button \"Save\" [2/2]", false), None);
+    // several with such a name are counted themselves
+    let t = page(&["Step [1/2]", "Step [1/2]", "Step"]);
+    counts_are_right(&t);
+    assert_eq!(picked(&t, "Step [1/2] [2/2]", false), Some(2));
+    assert_eq!(pick(&t, "Step [1/2]", Some(2), false).unwrap().index, 2);
+    // named like the line of another element: either could be meant, so neither is taken, and both have a title
+    for bad in ["button \"Pay\" [2/2]", "BUTTON \"pay\" [2/2]"] {
+        let t = page(&["Pay", "Pay", bad]);
+        let e = pick(&t, "button \"Pay\" [2/2]", None, false).unwrap_err();
+        assert!(e.contains("nothing was done") && e.contains("the line of another"), "{}", e);
+        assert_eq!((picked(&t, &t[2].title(), false), pick(&t, "button \"Pay\"", Some(2), false).unwrap().index), (Some(3), 2));
+    }
+    // named like the title of another one: counted, as pick finds both
+    let t = page(&["Pay", "button \"Pay\"", "button \"Pay\" [1/2]\" in \"x"]);
+    counts_are_right(&t);
+    assert_eq!(count(&t, &t[0]), Some((1, 2)));
+}
+
+/// Icons with only a tooltip.
+const ICONS: &str = r#"[{"index":1,"role":"button","description":"Bold","actions":["click"],"states":["enabled"]},
+    {"index":2,"role":"button","description":"Delete forever","actions":["click"],"states":["enabled"]},
+    {"index":3,"role":"button","description":"Align","actions":["click"],"states":["enabled"]},{"index":4,"role":"button","description":"align","actions":["click"],"states":["enabled"]},
+    {"index":5,"role":"button","description":"Link","actions":["click"],"states":["enabled"]},{"index":6,"role":"button","description":"Link","actions":["click"],"states":["enabled"]},
+    {"index":7,"role":"button","name":"Italic","description":"Slanted","actions":["click"],"states":["enabled"]},
+    {"index":8,"role":"button","description":"Italic","actions":["click"],"states":["enabled"]},
+    {"index":9,"role":"entry","description":"Bold","states":["editable"]},{"index":10,"role":"button","actions":["click"],"states":["enabled"]}]"#;
+
+#[test]
+fn an_icon_is_found_by_its_tooltip() {
+    let t = tree(ICONS);
+    for (target, index) in [("Bold", 1), ("bold", 1), ("\"Bold\"", 1), ("delete Forever", 2), ("Align", 3), ("align", 4), ("Italic", 7), ("button #2 (Delete forever)", 2), ("button #1 (focused, Bold)", 1), ("button #8", 10)] {
+        assert_eq!(picked(&t, target, false), Some(index), "{}", target);
+    }
+    assert_eq!(picked(&t, "Bold", true), Some(9));
+    // two are never guessed, and a part of a tooltip or that of an element with a name is none
+    let e = pick(&t, "Link", None, false).unwrap_err();
+    assert!(e.contains("Call again with nth") && e.contains("1: button #5") && e.contains("2: button #6"), "{}", e);
+    assert_eq!(pick(&t, "Link", Some(2), false).unwrap().index, 6);
+    assert!(picked(&t, "ALIGN", false).is_none() && picked(&t, "Delete", false).is_none() && picked(&t, "Slanted", false).is_none());
+}
+
+#[test]
+fn a_miss_names_the_closest_elements() {
+    let t = tree(ICONS);
+    let e = pick(&t, "Delete", None, false).unwrap_err();
+    assert!(e.starts_with("nothing in the window is named Delete, so nothing was done. Closest: button #2 (Delete forever). In total 9 can be clicked") && e.contains("get_app_state with find"), "{}", e);
+    // fields for writing, also if a button is closer
+    let e = pick(&t, "Delete", None, true).unwrap_err();
+    assert!(e.contains("There is: entry #1 (Bold). In total 1 can be written in"), "{}", e);
+    let names = ["Open file", "Settings", "Save as", "Save", "Savings", "Exit", "Save", "Help", "Saved games"];
+    let t = many(names.len(), "button", |i| names[i].into());
+    let closest = |target: &str| {
+        let e = pick(&t, target, None, false).unwrap_err();
+        assert!(e.contains("nothing was done"), "{}", e);
+        e.split_once("Closest: ").map(|c| c.1.split(". In total").next().unwrap().to_string())
+    };
+    // the equal ones can be used as they are named here
+    let near = closest("button \"Save file\"").unwrap();
+    assert!(near.contains("button \"Save\" [1/2], button \"Save\" [2/2]") && near.contains("\"Open file\"") && near.matches("button ").count() == 5, "{}", near);
+    assert_eq!(closest("Setings").as_deref(), Some("button \"Settings\""));
+    assert_eq!(closest("Exitt").as_deref(), Some("button \"Exit\""));
+    // nothing is close: the first ones, and never more than five
+    let e = pick(&t, "Zoom", None, false).unwrap_err();
+    assert!(e.contains("There is: button \"Open file\", button \"Settings\"") && e.matches("button ").count() == 5 && e.contains("In total 9"), "{}", e);
+    assert!(pick(&[], "Zoom", None, false).unwrap_err().contains("There is: nothing usable"));
+    let long = many(3, "button", |_| "word ".repeat(100));
+    assert!(pick(&long, "word", None, false).unwrap_err().len() < 800);
+}
+
+#[test]
+fn equal_elements_are_quick_too() {
+    let t = many(6000, "button", |_| "Remove".into());
+    let start = std::time::Instant::now();
+    assert!(listing(&t, &View::default()).contains("[250/6000]"));
+    assert_eq!(picked(&t, "button \"Remove\" [5999/6000]", false), Some(5998));
+    assert!(pick(&t, "Remov", None, false).unwrap_err().contains("[5/6000]"));
+    println!("took {:?}", start.elapsed());
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}

@@ -7,6 +7,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel, computer use: `read_screen_ocr` reads a window that shows programs no text, from a picture of that window only, on the CPU. It needs Hyprland, `grim` and the OCR model for scanned PDFs, else it is not offered. What it reads counts as text from the web.
+- kestrel, computer use: elements with the same name are listed with their place and a count (`button "Close" in "Left" [1/2]`), buttons without a name are found by their tooltip, and a miss names the 5 closest elements.
+- kestrel, computer use: text over 80 characters or with line breaks goes in by the clipboard where that is safe (never in terminals or password fields), and what you had on the clipboard is put back.
+- kestrel, computer use: fields of a web form are filled in a row without reading the page again before each one; a click still gets a fresh reading. A window that an action opened is named.
 - kestrel reads project instructions also from `KESTREL.md` and `.kestrel.md`. Per folder the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md`, `CLAUDE.md` counts.
 - `kestrel gui`: Edit on a question asks it again in other words, and Regenerate makes the last answer again. The turns after it leave the chat, also the saved one in laptop mode; files that Qwen changed stay as they are. Text from the web stays known for the chat, also when its first question is changed.
 - kestrel: a message sent while Qwen works waits in a queue (at most 5) and starts by itself when the answer is done. After a stop or an error nothing starts: the messages go back into the input. In the terminal, Up on an empty line takes the newest one back; in `kestrel gui` each has a button to change or remove it. `/stop` works like Esc.

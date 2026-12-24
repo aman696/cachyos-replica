@@ -1,11 +1,11 @@
 //! Reads images on the CPU with llama.cpp's `llama-mtmd-cli`: `/see` describes one (Qwen3-VL), `ocr.rs` reads scanned PDF
-//! pages (PaddleOCR-VL). Each call starts the program and ends it, so nothing stays in RAM and the GPU is not touched.
+//! pages and pictures of windows (PaddleOCR-VL). Each call starts the program and ends it, so nothing stays in RAM and the GPU is not touched.
 //! What stands in an image is untrusted, like a web page.
 
 mod ocr;
 mod service;
 
-pub use ocr::{read, web_pdf};
+pub use ocr::{read, web_pdf, Area, ScreenOcr};
 
 use crate::sanitize;
 use service::{run, Job};
