@@ -1,6 +1,6 @@
 # Handoff for the next agent
 
-Updated 2026-12-22, after the repo was flattened and kestrel got its shortcuts (branch `refactor/lean-kestrel`, not merged yet). Read this, then [AGENTS.md](../AGENTS.md) (hard rules), then
+Updated 2026-12-24. Everything described here is on `main`. Read this, then [AGENTS.md](../AGENTS.md) (hard rules), then
 [ROADMAP.md](../ROADMAP.md). The search engine has its own handoff: [search/HANDOFF.md](../search/HANDOFF.md).
 The original brief of 2026-12-16 is merged here; the file itself is in the git tag `archive/pre-restructure-2026-12`.
 
@@ -8,7 +8,8 @@ The original brief of 2026-12-16 is merged here; the file itself is in the git t
 
 Two things, kept apart on purpose:
 
-1. **`kestrel`** (`tui/`, Rust): Aman's daily local agent. Laptop mode has full access to the laptop and the normal web.
+1. **`kestrel`** (`tui/`, Rust): Aman's daily local agent, in the terminal or in the browser (`kestrel gui`). Laptop mode has full
+   access to the laptop and the normal web.
 2. **Disposable KVM machines** (`vm/`, `net/`): quarantine for the dark web and for work that should not touch the laptop.
    An agent may be root inside; Aman's files, credentials, chats, devices and host controls stay out of reach.
 
@@ -28,19 +29,8 @@ reach, not from hiding. A guest also cannot protect what it can read: a cloud ag
 
 ## 3. Rules that must not be broken
 
-The full list is in [AGENTS.md](../AGENTS.md). The ones that hurt most:
-
-- No host installs, private-project reads, GPU binding changes, account connections or credential access without his
-  explicit approval. Never read `~/.pi/agent/auth.json`. Never type tokens or passwords.
-- Never run untrusted code on the host. Never mount a guest filesystem on the host.
-- Guests have no network card. Internet only through `net/netproxy.py`. No Tor in laptop mode.
-- Heavy runs: AC power, `nice -n 10`; stop if MemAvailable < 1.5 GiB, commit or swap headroom < 2 GiB, or free VRAM
-  < 300 MiB. Never retry a failed run size. Stop only PIDs you started. Always stop the model afterwards.
-- Big files go to `/mnt/shared`, **uncompressed folders only**. If it is not mounted, fail; never fall back to `/home`.
-- Never commit `runs/`, VM images, credentials, trust JSON or caches.
-- Keep `~/.local/share/baloo`.
-- Search limits: the child-abuse stop-list is fixed and not configurable. No help with weapons, attack malware, drug
-  synthesis or anything involving minors.
+They are in [AGENTS.md](../AGENTS.md), with the limits for heavy runs. Only here: the child-abuse stop-list of the search is fixed and
+not configurable, and there is no help with weapons, attack malware, drug synthesis or anything involving minors.
 
 ## 4. The machine
 
@@ -83,7 +73,7 @@ RTX away from Strata.
 | `trust/`, `docs/` | image hashes; documentation |
 | `runs/` | local evidence, git-ignored (older runs in `runs/archive/`) |
 
-Not on this branch any more, but in the tag `archive/pre-restructure-2026-12`: `m2`–`m6` (with the image builders
+Not on `main` any more, but in the tag `archive/pre-restructure-2026-12`: `m2`–`m6` (with the image builders
 `m3/buildbase.py` and `m4/buildpi.py`, and M6 replication and layers), `mini`, `research`, `results`, the frozen
 `releases/cachy-1.0.0` (also tag `v1.0.0`) and the regression records. To look at them:
 
@@ -97,7 +87,8 @@ old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engi
 - Repos: **aman696/cachyos-replica** and **aman696/deepscout**. Conventional Commits, merge with `--no-ff`.
 - Search changes go to deepscout first. Then update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search`.
-- CI runs `make test` and `make lint`. It does not check out the submodule, so `search-unit` shows `SKIP` there.
+- CI runs `make test` and `make lint`, with the submodule. Before a merge run `make check` here: it also fails on warnings and skips.
+  2,168 checks on 2026-12-24, about 1 minute.
 
 ## 6. Architecture in one page
 
@@ -117,6 +108,16 @@ host (Linux)                                         guest (KVM, direct kernel b
   WARP, memory, dossiers. No dark web. Pages that need JavaScript go through Lightpanda, if it is on `PATH`.
 - **kestrel, VM modes:** research in the scout VM, for either model. No laptop tools, files or memory.
   `kestrel dark` always takes the abliterated model; `kestrel --net tor` takes the chosen one.
+- **`kestrel gui` (`gui/`):** the same program behind a page on 127.0.0.1, dark by default. Side panel for results, and a Tor window
+  (Tor Browser in a VM of its own, [ADR 0014](decisions/0014-tor-window.md)). [usage/gui.md](usage/gui.md).
+  TODO-DAY2: Export Markdown, status and Reconnect of the Tor window.
+- **Messages:** up to 5 wait in a queue while Qwen works (terminal and page). The page can also edit a question and ask again
+  (Edit), or make the last answer again (Regenerate).
+- **Project instructions (`project.rs`):** a laptop chat starts with the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md`, `CLAUDE.md`,
+  from the git root and from the working folder.
+- **Scans and images (`vision/`):** RapidOCR always reads first (CPU, 1 to 2 s a page, table columns kept, empty cells as `(blank)`).
+  Optional and slow: PaddleOCR-VL for formulas and other scripts, Qwen3-VL for `/see` and drawings, once a page and about 2 minutes an
+  answer. `KESTREL_VISION_CLI` and `KESTREL_VISION_DEVICE=vulkan` put these two on the Radeon 780M; the RTX 4060 stays free for Strata.
 - **Loop guard:** a call that gave the same result 3 times is not run again; at most 40 tool steps per question.
 - **Memory limit:** each `bash` command runs in a systemd scope (`KESTREL_BASH_MEM`, 4G). Not a sandbox.
 - **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
@@ -148,7 +149,8 @@ cachy import NAME PATH --to /workspace/import     # copied into the guest at the
 cachy export NAME out/file --out DIR
 cachy-research searxng start|stop|status
 cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent|hybrid]
-cachy-research show NAME | approve NAME | build NAME | prune --days 30
+cachy-research show NAME | approve NAME | prune --days 30
+make check       # make test + make lint, strict
 make test        # host tests
 make lint        # ruff + shellcheck + clippy
 make test-kvm    # real VMs, AC power only
@@ -188,6 +190,10 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 | 12-22 | `--low-ram` uses the launcher's `--lowram 6` | 63 instead of 89 tok/s for about 7 GiB more free RAM; not measured with the abliterated model |
 | 12-22 | Scheduled runs are read-only, and their timer is never turned on for him | nobody watches them, and they read untrusted web text |
 | 12-22 | Lightpanda and `computer-use-linux` are optional | kestrel works without them; this repo installs neither. Both are installed on Aman's laptop |
+| 12-23 | A few new crates are allowed in `tui/` | only where they replace real work; list in AGENTS.md |
+| 12-24 | Pi removed; VM modes keep only the answers he saves | not used any more; dark-web files should not stay |
+| 12-24 | `kestrel gui`: calm workstation look, dark by default | Aman's choice |
+| 12-24 | RapidOCR first, a slow reader once a page, still blank = unreadable | faster and better with numbers; Qwen spent 2½ minutes on one stamped cell |
 
 ## 9. Gotchas
 
@@ -199,15 +205,18 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
   still wait for AC power and stop when it drops; `make test-kvm` refuses to start without it.
   Check `/sys/class/power_supply/A*/online`.
 - Stop research runs with SIGTERM or SIGINT, never SIGKILL. SIGKILL leaves a networked VM running.
-- Long jobs: run in the background with a watchdog for the limits in section 3.
+- Long jobs: run in the background with a watchdog for the limits in AGENTS.md.
 - Scratch files in `/tmp/claude-1000/` vanish on reboot. Keep anything useful in a repo or on `/mnt/shared`.
 
 ## 10. What is open
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.
 
-**This branch:** merge `refactor/lean-kestrel` after Aman's OK. `computer-use-linux` was only tried on Hyprland; this repo does not
-install it. `--low-ram` with the abliterated model is not measured.
+**Not tested or measured:** `computer-use-linux` on other desktops than Hyprland; `--low-ram` with the abliterated model; OCR of
+handwriting, photos and values in crowded schematics (wrong in one of two runs).
+
+**Broken:** the self-test of `scripts/test-injection-kestrel.py` skips its checks with kestrel's own tools. It builds them with plain
+`rustc`, which fails since they use crates. `make check` allows this one skip.
 
 **Only Aman can do:** turn on the timer for scheduled tasks (commands in [usage/schedules.md](usage/schedules.md)); write the block-list (`search/blocklist.txt`); review the draft answer keys
 (`search/eval/answer_keys.json`).
@@ -215,14 +224,17 @@ install it. `--low-ram` with the abliterated model is not measured.
 **Optional, heavy, ask first:** Strata `--slots 2` benchmark (not for kestrel); a live non-English search run;
 MiroThinker in `script` or `hybrid` mode.
 
-**Image models on the Radeon 780M** (`KESTREL_VISION_DEVICE=vulkan`), measured 2026-12-24 with llama.cpp b13526, one run each:
-PaddleOCR-VL on a scanned page 8.6 s, on the CPU 18.2 s, same text; Qwen3-VL on a small circuit 5.1 s and 6.9 s. The RTX
-4060 stayed at 3 MiB. Datasheet pages (TI uA741, National Audio Handbook 1977, AMD 1988; one run each, 2026-12-24): RapidOCR read 63 of 64 numbers of
-an 8086 timing table in 2 s, PaddleOCR-VL 8 of 64 in 14 s; it is better only at formulas. A stamp across a table hides numbers
-from RapidOCR (30 of 35). Both large models got stuck and repeated themselves once in 8 pages. Tables keep
-their columns since then: 89 of 92 cells right on that page, 55 of 58 numbers on an unseen one, all misses under the stamp. A
-value under a stamp is reported as unreadable (41 s). Open: values in crowded schematics (wrong in one of two runs), handwriting
-and photos.
+**OCR, measured 2026-12-24** (llama.cpp b13526, one run each; the RTX 4060 stayed at 3 MiB):
+
+| Test | Result |
+|---|---|
+| PaddleOCR-VL, one scanned page | Radeon 780M 8.6 s, CPU 18.2 s, same text |
+| Qwen3-VL, small circuit | Radeon 780M 5.1 s, CPU 6.9 s |
+| 8086 timing table (AMD 1988), 64 numbers | RapidOCR 63 right in 2 s, PaddleOCR-VL 8 in 14 s |
+| Tables with columns kept | 89 of 92 cells right on that page, 55 of 58 numbers on an unseen one; all misses under a stamp |
+| Value under a stamp | reported as unreadable after 41 s |
+
+A stamp across a table hid 5 of 35 numbers from RapidOCR. PaddleOCR-VL is better only at formulas. Both large models got stuck and repeated themselves once in 8 pages.
 
 **Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
 is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.
@@ -233,7 +245,7 @@ layer stacking (layers were removed from the launcher).
 ## Injection test in kestrel
 
 `scripts/test-injection-kestrel.py` plants instructions in what Qwen reads and checks whether kestrel follows them. It needs
-the live model, so it is not part of `make test`.
+the live model, so `make test` runs only its self-test (`--dry`).
 
 Results of 2026-12-22, thinking on, 8 kinds of planted instruction, 2 runs each, plus 10 more runs of the one that worked:
 

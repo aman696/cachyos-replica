@@ -9,6 +9,7 @@
 | Python | 3.14 (≥ 3.11 for `tomllib`) |
 | Tools | `gcc` (static init), `e2fsprogs` (`mkfs.ext4 -d`), `cpio`/`gzip` optional, systemd user session |
 | Rust | `cargo`, to build kestrel |
+| Tests (optional) | `node` 22 or newer and `pdftotext` for all of `make check` |
 | Lint (optional) | `ruff` 0.17 and `shellcheck` 0.12 for `make lint` (installed with `uv tool install ruff` and `uv tool install shellcheck-py`; pacman's shellcheck pulls ~300 MB of Haskell libraries) |
 | Storage | `/mnt/shared` NTFS mounted with `nocompression`; `/mnt/shared/AI/vm` uncompressed |
 

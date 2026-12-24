@@ -16,11 +16,13 @@ Paths, images and the model launcher are set up for the owner's laptop. On anoth
 | `kestrel` | Laptop mode: normal Qwen, full access to the laptop, normal web |
 | `kestrel deep` | The same, with deep web research (at least 5 searches and 8 pages asked for) |
 | `kestrel dark` | Dark web research over Tor, in the VM. Always the abliterated model |
-| `kestrel gui` | The same chat in a browser page, with a side panel for what Qwen makes ([guide](docs/usage/gui.md)) |
+| `kestrel gui` | The same chat in a browser page, dark by default, with a side panel for what Qwen makes and a Tor window ([guide](docs/usage/gui.md)) |
 | `kestrel abl` | Abliterated Qwen in laptop mode |
 | `kestrel watch` | Digest of new feed items, releases and search results ([guide](docs/usage/watch.md)) |
 | `kestrel schedule` | Prompts that run by themselves at set times, read-only ([guide](docs/usage/schedules.md)) |
 | `kestrel "question"` | One answer in the terminal, then exit |
+| `kestrel models` | Lists the models ([guide](docs/usage/models.md)) |
+| `kestrel engine`, `kestrel stop` | Starts only the model for other programs, and stops it |
 
 A command counts only as the first word. For a prompt that starts with one: `kestrel -- dark matter?`
 
@@ -28,7 +30,7 @@ A command counts only as the first word. For a prompt that starts with one: `kes
 |---|---|
 | `--model NAME` | Starts with another model; `kestrel models` lists them. In a chat: `/model`, `/model NAME` |
 | `--low-ram` | Starts Qwen with less RAM: about 7 GiB more stays free, at 63 instead of 89 tokens/s (measured with the normal model only) |
-| `--computer-use` | Qwen may use desktop windows, laptop mode only. Needs a program that is not installed by this repo ([guide](docs/usage/computer-use.md)) |
+| `--no-computer-use` | Laptop mode without desktop windows. They are on by default, if `computer-use-linux` is installed; this repo does not install it ([guide](docs/usage/computer-use.md)) |
 | `--restart` | Stops a running Qwen first. Needed to start with another model than the running one, or to turn on `--low-ram` |
 | `--profile plain\|short\|deep` | How deep research goes |
 | `--think auto\|off\|low\|normal\|high` | How much Qwen thinks in laptop mode (default `auto`) |
@@ -76,7 +78,17 @@ Requirements, WARP, Tor, SearXNG and VM images: [docs/installation](docs/install
 
 Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`, laptop mode can also read pages that need JavaScript. Without it, those pages are reported as unreadable.
 
-Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. One question has at most 40 tool steps, so for very long ones ask it to go on. Scanned PDFs without text, and image files, are read by OCR, at most 3 pages at a time, if RapidOCR or PaddleOCR-VL is installed (see `KESTREL_RAPIDOCR_DIR` below). Qwen chooses the reader: a fast one for print and tables, a careful one for formulas and handwriting, or a description of a drawing or photo. RapidOCR always comes first, and a slow reader runs once a page and for about 2 minutes an answer. What is still blank then is reported as unreadable.
+Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. One question has at most 40 tool steps, so for very long ones ask it to go on.
+
+Optional: scanned PDFs without text, and image files, are read by OCR, at most 3 pages at a time. Variables: `KESTREL_RAPIDOCR_DIR`, `KESTREL_OCR_MODEL` and `KESTREL_VISION_MODEL` below.
+
+| Reader | For | Runs |
+|---|---|---|
+| RapidOCR | Print and tables. Keeps the columns; an empty cell is shown as `(blank)` | Always first, on the CPU, 1 to 2 s a page |
+| PaddleOCR-VL | Formulas, handwriting, other scripts | If Qwen asks for it |
+| Qwen3-VL | `/see`, drawings, plots, photos | If you or Qwen ask for it |
+
+A slow reader runs once a page and for about 2 minutes an answer. What is still blank then is reported as unreadable. The slow two run on the CPU, or on an AMD graphics chip with `KESTREL_VISION_DEVICE=vulkan`; the NVIDIA card stays free for Qwen.
 
 ## Safety
 
@@ -162,12 +174,15 @@ The tests also use `TMPDIR` (default `/tmp`). `make test` uses `trust/base-image
 ## Tests
 
 ```bash
+make check       # everything that runs offline: make test, then make lint (about 1 minute)
 make test        # host tests: no VM, images or network
 make lint        # ruff, shellcheck, clippy
 make test-kvm    # real VMs; needs the images and AC power
 ```
 
-GitHub Actions runs `make test` and `make lint` on every push. It does not check out `search/`, so deepscout's tests run in its own repo. `scripts/test-injection-kestrel.py` tests planted instructions against the live model; it is not part of `make test`. Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
+`make check` also fails on a warning or a skipped test. On 2026-12-24 it ran 2,168 checks in 17 suites, 901 of them kestrel's Rust tests. GitHub Actions runs `make test` and `make lint` on every push, deepscout's tests in `search/` included.
+
+`scripts/test-injection-kestrel.py` tests planted instructions against the live model; `make test` runs only its self-test (`--dry`). Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
 
 Options of kestrel for testing, not in `--help`:
 

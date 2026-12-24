@@ -7,6 +7,8 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- `make check`: all offline tests and the lint in one command. It fails on a warning or a skipped test too. `make test` now also runs the tests of the Tor window's page (Node), the live `pdftotext` test and the self-test of the injection test, and its last line counts checks, skips and warnings.
+- TODO-DAY2: Export Markdown; status and Reconnect of the Tor window.
 - kestrel reads scanned PDFs, image files and pictures of windows with RapidOCR if it is installed (`KESTREL_RAPIDOCR_DIR`): small models on the CPU, about a second a page. Without it, PaddleOCR-VL (1.8 GB) reads them.
 - kestrel: Qwen chooses how a scan or an image file is read (`ocr` of the `read` tool): `text` (RapidOCR), `careful` (PaddleOCR-VL: formulas, handwriting, other scripts) or `picture` (Qwen3-VL describes a drawing, plot or photo). RapidOCR always comes first; a slow reader runs once a page and for about 2 minutes an answer, and what is still blank is reported as unreadable. The slow two bring the text of RapidOCR along, because they lose or invent numbers. If one of them gets stuck and repeats itself, that part is cut or marked. RapidOCR says when it was unsure, and keeps the columns of tables: an empty cell stays visible. If it is installed but the chosen model is not, it reads the page and Qwen is told.
 - kestrel: the image models can run on an AMD graphics chip (`KESTREL_VISION_DEVICE=vulkan`, `KESTREL_VISION_VK_ICD`, `KESTREL_VISION_CLI`). The CPU stays the default, and the NVIDIA card stays invisible to them.
@@ -39,7 +41,6 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel memory: `recall` and `/resume WORDS` search with SQLite FTS5 in `memory.db`, an index of the notes and chats that kestrel makes again when it is missing or broken; the plain files stay the only source. It compares whole words in all their forms, rare words count most, and newer chats come first if they fit about as well. It shows the turns around a match, takes at most 2 matches per chat, and asks Qwen to try other words after a weak result. The summary of a compacted chat is saved and searched by `/resume WORDS`.
 - kestrel: opened web pages reach Qwen as Markdown (crate `html2markdown`), so headings, lists, tables and code keep their form. Addresses and pictures are left out of the text; `links` lists the links.
 - kestrel: when a new day begins during a chat, Qwen is told so in the next prompt. The start of the chat stays the same, so the engine does not read it all again.
-- kestrel memory: `recall` compares whole words by their stem and ranks with BM25, so rare words such as part names count most. It shows the turns around a match too, takes at most 3 matches per chat, and asks Qwen to try other words after a weak result.
 - kestrel memory: Qwen sees the titles of the newest 8 chats (your questions only, never its answers) at the start of a chat. `/resume WORDS` searches all saved chats.
 - kestrel memory: a turn that you stop or that fails after its first step stays in the chat and is saved, with the steps that were done.
 - kestrel memory: notes carry their date, `remember` can replace an outdated note of another name, and similar notes are pointed out.
