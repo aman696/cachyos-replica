@@ -93,6 +93,12 @@ fn answer(app: &App, i: usize) -> (bool, bool) {
     (app.live_answer() != Some(i), app.laptop_block(i))
 }
 
+/// Does it stand below the line of a kept result? It is no answer of this chat: it can be copied, not asked again or saved.
+fn aside(app: &App, i: usize) -> &'static str {
+    let above = i.checked_sub(1).and_then(|j| app.blocks.get(j));
+    if matches!(above, Some(Block::Meta(t)) if t.starts_with(crate::footprint::RESULT)) { r#","aside":true"# } else { "" }
+}
+
 fn step_artifact(v: &View, i: usize, line: &str) -> Option<String> {
     v.app.laptop_block(i).then(|| v.artifacts.of_step(line)).flatten()
 }
@@ -161,7 +167,7 @@ fn block(v: &View, i: usize, html: &str) -> String {
             format!(r#"{{"k":"step","text":{},"ok":{}{}}}"#, escape_str(failed.unwrap_or(&line)), failed.is_none(), artifact)
         }
         Block::Thinking { text: t, secs, .. } => format!(r#"{{"k":"thinking","text":{},"secs":{}}}"#, text(t.trim()), secs.map_or("null".into(), num)),
-        Block::Answer(t) if answer(v.app, i).0 => format!(r#"{{"k":"answer","html":{},"md":{}}}"#, escape_str(html), text(t)),
+        Block::Answer(t) if answer(v.app, i).0 => format!(r#"{{"k":"answer","html":{},"md":{}{}}}"#, escape_str(html), text(t), aside(v.app, i)),
         Block::Answer(_) => format!(r#"{{"k":"answer","html":{}}}"#, escape_str(html)),
     }
 }

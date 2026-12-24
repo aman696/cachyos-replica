@@ -4,6 +4,7 @@
 //! it opens ends with it, and its headings stay inside.
 
 use super::html::limit_nesting;
+use crate::footprint;
 use crate::memory::secrets::redact;
 use crate::sanitize::clean;
 use crate::turn::UNFINISHED;
@@ -47,7 +48,7 @@ pub fn export(app: &App) -> Option<Export> {
         for (i, b) in turn.iter().enumerate() {
             match b {
                 // not of this chat, and not from Qwen in it
-                Block::Answer(_) if i > 0 && matches!(&turn[i - 1], Block::Meta(t) if t.starts_with(RESULT)) => {}
+                Block::Answer(_) if i > 0 && matches!(&turn[i - 1], Block::Meta(t) if t.starts_with(RESULT) || t.starts_with(footprint::RESULT)) => {}
                 Block::User(t) => e.question(t),
                 Block::Answer(t) => answered |= e.answer(t),
                 Block::Activity(t) => e.step(t),

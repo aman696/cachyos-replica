@@ -456,6 +456,22 @@ class Kestrel:
         self.set(confirm=None)
         return self.reply
 
+    def footprint(self, job, arg):
+        """No turn: the page shows it, and the chat does not get it."""
+        try:
+            if not arg.startswith(("list", "show")):
+                if not self.ask(job, f"Search the public web for this person?\n\n  {arg}\n\nThese words go to search engines, and the pages found are opened.\n\nIs this you, or an adult who agreed, or your own child?\nYes starts. No ends, and nothing is sent."):
+                    self.put({"k": "note", "text": "Not searched. Nothing was sent."})
+                    return self.set(busy=False, busy_secs=0.0)
+                self.put({"k": "stage", "label": "Reading pages (3 of at most 17)", "state": "running"})
+                self.wait(job, 0.6)
+                self.put({"k": "stage", "label": "Read 5 pages, 1 failed", "state": "done"}, at=-1)
+            md = "# Public footprint\n\n## 3. Publicly exposed contact and location details\n\n**3.1 email address: janex**  \n<https://example.org/janex>\n\n> `Mail j•••@example.com, Pune`\n\nWhy: the username janex on the page.\n"
+            self.put({"k": "note", "text": "Footprint result. Qwen does not see it, and it is not part of this chat."}, {"k": "answer", "html": md_html(md, self.s["mode"] == "chat"), "md": md, "aside": True})
+            self.set(busy=False, busy_secs=0.0)
+        except InterruptedError:
+            pass
+
     def play(self, job, t):
         if self.s["mode"] != "chat":
             for label in ["Choosing where to look", "Searching", "Reading 10 pages"]:
@@ -737,6 +753,12 @@ class Kestrel:
                 self.put({"k": "note", "text": f"Undone: src/filter.py. {s['undo']} more turns can be undone."})
             elif cmd == "clear":
                 self.new()
+            elif cmd in ("footprint", "osint") and '"' not in arg and " " in arg.split(" about:")[0].replace(" --dark", "") and "@" not in arg:
+                return 403, {"error": "Put the full name in quotes: /footprint \"Jane Example\""}
+            elif cmd in ("footprint", "osint"):
+                self.job += 1
+                self.set(busy=True, busy_secs=0.0)
+                threading.Thread(target=self.footprint, args=(self.job, arg), daemon=True).start()
             elif cmd == "help":
                 self.put({"k": "note", "text": "Commands:\n  /mode chat|auto|direct|web|dark   switch mode\n  /model    list the models\n  /quit     exit"})
             else:

@@ -925,6 +925,32 @@ fn the_tor_window_belongs_to_the_vm_modes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With "no" as the answer: a yes would search for real.
+#[test]
+fn a_footprint_asks_the_page_and_leaves_no_trace() {
+    let cfg = laptop("footprint");
+    let data = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    crate::footprint::store::save(&data, false, "20260102-030405", "# Public footprint\n\n<http://a.example.org/x>", r#"{"searched":"janex"}"#).unwrap();
+    let (desk, _, _) = session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let bad = c.send("/footprint Jane Example");
+        assert!(bad.0 == 403 && error(&bad).contains("in quotes"), "{:?}", bad);
+        assert!(error(&c.send("/footprint janex --dark")).contains("/mode dark"));
+        assert_eq!(ok(c.send("/footprint janex about: Pune")), OK);
+        c.until("the question", |p| p.state.get("confirm").is_some_and(|q| q.get_str("text").is_some_and(|t| t.contains("adult who agreed"))));
+        let id = c.page.state["confirm"].get("id").and_then(Val::as_u64).unwrap();
+        assert_eq!(ok(c.act(&format!(r#"{{"do":"confirm","id":{},"yes":false}}"#, id))), OK);
+        c.until_idle();
+        assert_eq!(c.page.texts("user"), [""; 0]);
+        assert_eq!(ok(c.send("/footprint show 1")), OK);
+        c.until("the result", |p| p.blocks.last().is_some_and(|b| b.get("aside") == Some(&Val::Bool(true))));
+        assert_eq!(ok(c.send("/footprint delete 1")), OK);
+        c.until("the question", |p| p.state.get("confirm").is_some_and(|q| q.get_str("text").is_some_and(|t| t.contains("for good"))));
+    });
+    assert!(desk.app.history.is_empty() && desk.app.input_hist.is_empty());
+    assert_eq!(crate::footprint::store::list(&data, false).len(), 1, "without a yes it stays");
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 /// The real page and server with a painted screen, to look at in a browser: prints the address, ends when `stop` is in the
 /// folder. With FILM=1 the whole screen changes all the time. cargo test --offline look_at_the_page -- --ignored --nocapture
 #[test]

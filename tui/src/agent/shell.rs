@@ -49,7 +49,7 @@ impl Capped {
 /// arguments of bash. Terminals start the same way.
 pub(super) fn start_bash(mem: Option<&str>, start: &[&str]) -> (Command, Option<(String, String)>) {
     let fuse = mem.filter(|_| fuse_works()).map(|m| (m.to_string(), new_unit()));
-    let c = match &fuse {
+    let mut c = match &fuse {
         Some((mem, unit)) => fused_bash(mem, unit, start),
         None => {
             let mut c = Command::new(start[0]);
@@ -57,6 +57,7 @@ pub(super) fn start_bash(mem: Option<&str>, start: &[&str]) -> (Command, Option<
             c
         }
     };
+    c.env(super::inside::MARK, "1");
     (c, fuse)
 }
 

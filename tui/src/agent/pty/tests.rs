@@ -244,6 +244,13 @@ fn unused_ones_close() {
 }
 
 #[test]
+fn a_kestrel_in_a_terminal_can_tell_where_it_is() {
+    let mut a = agent();
+    let out = run(&mut a, "pty_open", r#"{"command":"echo inside=$KESTREL_INSIDE."}"#);
+    assert!(out.contains("inside=1."), "{}", out);
+}
+
+#[test]
 fn waiting_has_an_end() {
     let mut a = agent();
     let t0 = Instant::now();

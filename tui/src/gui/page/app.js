@@ -418,7 +418,7 @@ function update(s, old) {
     if (el.open) el.set(true);
   } else if (b.k === 'answer') {
     if (b.html !== old?.html || !!b.md !== !!old?.md) morph(el.firstChild, fromServer(b.html, b.md != null));
-    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy'), h('button.act.again', { onclick: regenerate, title: 'Answer this question again', hidden: true }, 'Regenerate'), h('button.act.save', { onclick: saveDossier, title: 'Keep this answer with its question and sources' }, 'Save')));
+    if (b.md != null && !el.querySelector('.after')) el.append(h('div.after', {}, h('button.act', { onclick: e => copy(s.b.md, 'the answer', e.currentTarget) }, 'Copy'), ...(b.aside ? [] : [h('button.act.again', { onclick: regenerate, title: 'Answer this question again', hidden: true }, 'Regenerate'), h('button.act.save', { onclick: saveDossier, title: 'Keep this answer with its question and sources' }, 'Save')])));
   } else if (b.k === 'diff') {
     const { names, plus, minus } = diffSum(b.text);
     el.fold.firstChild.replaceChildren(names.join(', ') || 'Changes', h('span.add', { 'aria-label': plural(plus, 'line') + ' added' }, '+' + plus), h('span.del', { 'aria-label': plural(minus, 'line') + ' removed' }, '−' + minus));
@@ -931,6 +931,8 @@ const MORE = {
     { name: 'Speak instead of typing', value: 'Alt+V', keys: 'voice microphone dictate', gap: !allTools(), run: speak },
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
     !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
+    canCheck() && { name: 'Check my public footprint…', note: 'What anybody can find about you on the web', keys: 'footprint osint privacy search me', gap: true, off: S.busy, run: footprint },
+    canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: S.busy, run: () => run('/footprint list') },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
     allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: S.busy, run: () => deleteChat() },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
@@ -953,7 +955,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
+const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -1041,6 +1043,30 @@ async function handoff() {
   const q = await question('Hand over to a cloud AI', 'kestrel copies this chat as one text and saves it. Passwords and keys that it recognises are left out. Read it before you paste it somewhere.', 'Copy the text', { ask: 'What should the other AI answer? (optional)' });
   if (q !== null) run(('/handoff ' + q).trim());
 }
+/** The direct mode searches nothing. */
+const canCheck = () => vm() ? S.mode !== 'direct' : allTools();
+/** Makes the command from the fields. kestrel asks before anything is sent. */
+function footprint() {
+  const field = (id, label, hint) => [h('label', { for: id }, label), h('input', { type: 'text', id, placeholder: hint, autocomplete: 'off' })];
+  const value = id => $(id).value.trim().replace(/\s+/g, ' ');
+  const err = h('p.bad', { role: 'alert' });
+  const dark = canDark() && h('input', { type: 'checkbox', id: 'fp-dark' });
+  const go = async () => {
+    const name = value('fp-name').replace(/["“”„]/g, ''), about = value('fp-about');
+    const words = [name && `"${name}"`, value('fp-users'), value('fp-mails'), value('fp-phone')].filter(Boolean);
+    if (!words.length) { err.textContent = 'Fill in at least one of the first four.'; return $('fp-name').focus(); }
+    const text = ['/footprint', ...words.map(w => w.replace(/,/g, ' ')), dark && dark.checked && '--dark', about && 'about: ' + about].filter(Boolean).join(' ');
+    try { await post({ do: 'send', text }); d.close(); } catch (e) { err.textContent = e.message; }
+  };
+  const d = dialog('Check my public footprint', [
+    h('p', {}, 'Looks for what anybody can find about you, or about somebody in your family who agreed. Phone numbers, emails and addresses that it finds are shown masked. kestrel asks once more before it starts.'),
+    h('div.fields', {}, ...field('fp-name', 'Full name', 'Jane Example'), ...field('fp-users', 'Usernames, at most 3', 'janex jane_e'), ...field('fp-mails', 'Emails, at most 2', 'jane@example.com'), ...field('fp-phone', 'Phone number', '+91 98765 43210'), ...field('fp-about', 'Words about you: town, school, employer', 'Pune, Example School')),
+    dark && h('label.check', {}, dark, ' Also look on the dark web, for the emails, usernames and phone number only'),
+    err].filter(Boolean), [h('button.btn.main', { onclick: go }, 'Go on')]);
+  d.querySelectorAll('.fields input').forEach(i => { i.spellcheck = false; i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }; });
+  $('fp-name').focus();
+}
+const canDark = () => vm() && ['auto', 'dark'].includes(S.mode);
 /** The server makes the text, because it knows what looks like a password. */
 async function exportChat() {
   try {
@@ -1159,9 +1185,11 @@ const input = $('input');
 let files = [];                   // {name, image, upload, token, url, state}
 let sent = JSON.parse(sessionStorage.getItem('sent') || '[]');
 let sentHere = [...sent];         // those of laptop mode
+/** `/footprint` names a person: the line is kept nowhere. */
+const isPrivate = t => /^\s*\/(footprint|osint)\b/i.test(t);
 /** A browser can write its session to the disk, so nothing that is typed in a VM mode goes there. */
 function keepDraft(t) {
-  if (S.mode === 'chat') sessionStorage.setItem('draft', t);
+  if (S.mode === 'chat' && !isPrivate(t)) sessionStorage.setItem('draft', t);
   else if (S.mode) sessionStorage.removeItem('draft');
 }
 let back = -1;                    // place in the earlier questions
@@ -1214,9 +1242,10 @@ async function submit() {
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
     const add = list => [...list.filter(t => t !== text), text].slice(-50);
-    if (text) sent = add(sent);
+    const keep = text && !isPrivate(text);
+    if (keep) sent = add(sent);
     if (vm()) fillShelf();          // "save this as NAME"
-    if (text && laptop) { sentHere = add(sentHere); sessionStorage.setItem('sent', JSON.stringify(sentHere)); }
+    if (keep && laptop) { sentHere = add(sentHere); sessionStorage.setItem('sent', JSON.stringify(sentHere)); }
     if (input.value.trim() === text) setInput('');
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];

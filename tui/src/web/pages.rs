@@ -15,6 +15,8 @@ pub struct Page {
     pub text: String,
     /// (text, address), already checked and cleaned by `extract_links`.
     pub links: Vec<(String, String)>,
+    /// Text and address of its pictures, with `Web::pictures` only.
+    pub pictures: Vec<String>,
 }
 
 /// Pages opened during one turn.
@@ -36,7 +38,7 @@ impl Pages {
         let id = format!("P{}", self.next);
         let mut t: String = text.chars().take(TEXT_KEEP).collect();
         t.shrink_to_fit();
-        self.pages.push(Page { id: id.clone(), url: url.to_string(), aliases: Vec::new(), title: title.to_string(), text: t, links });
+        self.pages.push(Page { id: id.clone(), url: url.to_string(), aliases: Vec::new(), title: title.to_string(), text: t, links, pictures: Vec::new() });
         let extra = self.pages.len().saturating_sub(max_pages);
         self.pages.drain(..extra);
         id

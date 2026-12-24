@@ -4,6 +4,7 @@ use super::address::url_allowed;
 use super::html::html_to_text;
 use super::javascript::js_fetch;
 use super::links::extract_links;
+use super::raw::pictures;
 use super::{short_url, Web};
 use crate::{pdf, sanitize};
 use std::io::Read;
@@ -155,6 +156,7 @@ impl Web {
                 (String::new(), sanitize::clean(&raw))
             };
             let mut links = if is_html { extract_links(&raw, &cur) } else { Vec::new() };
+            let mut images = if is_html && self.pictures { pictures(&raw) } else { Vec::new() };
             // Tier 2: the page is there, but its text is made by scripts.
             let scripted = code == 200 && is_html && text.trim().chars().count() < NEAR_EMPTY && raw.to_ascii_lowercase().contains("<script");
             let mut why = String::new();
@@ -171,6 +173,7 @@ impl Web {
                 match got.map(|(html, last)| (html_to_text(&html), html, last)) {
                     Ok(((t, x), html, last)) if !x.trim().is_empty() => {
                         links = extract_links(&html, &last);
+                        images = if self.pictures { pictures(&html) } else { Vec::new() };
                         (title, text) = (t, x);
                         aliases.push(std::mem::replace(&mut cur, last));
                     }
@@ -192,6 +195,7 @@ impl Web {
             if let Some(p) = self.pages.pages.last_mut() {
                 aliases.retain(|a| *a != cur);
                 p.aliases = aliases;
+                p.pictures = images;
             }
             if let (Some(o), Some(p)) = (offset, self.pages.pages.last()) {
                 return part(p, o);

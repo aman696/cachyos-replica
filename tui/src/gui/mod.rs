@@ -10,7 +10,7 @@ mod api;
 mod artifacts;
 mod code;
 mod data;
-mod export;
+pub(crate) mod export;
 mod html;
 mod http;
 mod tor;

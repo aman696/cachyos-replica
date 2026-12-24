@@ -90,7 +90,7 @@ impl Session {
         let mut b = CommandBuilder::from_argv(std::iter::once(c.get_program()).chain(c.get_args()).map(Into::into).collect());
         b.cwd(cwd);
         // It is no real terminal, and programs must not wait for its answers. Nor do they get the user's old command lines.
-        for (k, v) in [("TERM", "dumb"), ("HISTFILE", ""), ("PYTHON_HISTORY", "/dev/null")] {
+        for (k, v) in [("TERM", "dumb"), ("HISTFILE", ""), ("PYTHON_HISTORY", "/dev/null"), (crate::agent::inside::MARK, "1")] {
             b.env(k, v);
         }
         let failed = |e: &dyn std::fmt::Display| format!("cannot open a terminal: {}", e);

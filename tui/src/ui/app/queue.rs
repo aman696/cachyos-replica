@@ -50,6 +50,10 @@ impl App {
     /// As if the user typed this message now. What is really being typed stays as it is. If it is refused
     /// now, why is in the chat, and nothing else starts.
     pub fn send_queued(&mut self, text: String) -> Action {
+        if crate::footprint::command(&text).is_some() {
+            self.push(super::Block::Error("Not started: /footprint works only as a line that you send yourself.".into()));
+            return Action::None;
+        }
         let typed = (std::mem::replace(&mut self.input, text.clone()), self.cursor, self.hidx);
         self.cursor = 0;
         let known = self.input_hist.contains(&text); // Enter has put it there already

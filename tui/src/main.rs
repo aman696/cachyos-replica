@@ -30,6 +30,7 @@ mod sanitize;
 mod cite;
 mod files;
 mod goal;
+mod footprint;
 mod pdf;
 mod plain;
 mod project;
@@ -116,6 +117,11 @@ fn load_session_data(cfg: &mut Config) {
     cfg.load_project();
 }
 
+/// Does this start show the full screen?
+fn is_screen(cfg: &Config) -> bool {
+    !cfg.gui && cfg.prompt.is_empty() && !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 /// The browser page, one prompt, the full screen, or plain mode. Returns the exit code.
 fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     if cfg.gui {
@@ -130,7 +136,7 @@ fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     }
     if !cfg.prompt.is_empty() {
         plain::run_prompt(&cfg, &STOP_REQUESTED)
-    } else if !cfg.plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
+    } else if is_screen(&cfg) {
         match ui::run(cfg, qwen, &STOP_REQUESTED) {
             Ok(()) => 0,
             Err(e) => {
@@ -186,6 +192,10 @@ fn main() {
         let default = engine::default_model().map_or_else(|e| format!("Problem with {}", e), |m| format!("Default: {}", m.name));
         println!("{}\n{}\nUse one: kestrel --model NAME, or /model NAME in a chat.", model::list(&engine::models(), &engine::skipped_models(), None), sanitize::clean(&default));
         std::process::exit(0);
+    }
+    if (cfg.gui || is_screen(&cfg)) && agent::inside::is_inside() {
+        note(agent::inside::WHY);
+        std::process::exit(1);
     }
     let qwen = Mutex::new(attach_engine(&cfg)); // /model switches it on another thread
     load_session_data(&mut cfg);

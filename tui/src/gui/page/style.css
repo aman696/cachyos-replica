@@ -377,6 +377,9 @@ dialog .body > * + * { margin-top: 12px; }
 .keep { display: grid; gap: 6px; justify-items: start; }
 dialog h3 { font-size: 16px; font-weight: 500; }
 #box-body input[type=text] { width: 100%; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--sheet); }
+.fields { display: grid; gap: 4px; }
+.fields label { font-size: 14px; } .fields input + label { margin-top: 8px; }
+.check { display: block; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 22px 18px; }
 dl { display: grid; grid-template-columns: minmax(8rem, auto) 1fr; gap: 6px 20px; }
 dt { color: var(--soft); overflow-wrap: anywhere; } dd { overflow-wrap: anywhere; }

@@ -21,10 +21,12 @@ mod terminal;
 mod testutil;
 mod verify;
 
+pub(crate) use consent::confirmed;
 pub use context::{compact_limit, compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;
+pub(crate) use research::footprint;
 pub use see::{see_now, See};
 pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]

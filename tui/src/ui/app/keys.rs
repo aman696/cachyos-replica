@@ -181,6 +181,10 @@ impl App {
         if self.busy {
             return self.submit_later(text);
         }
+        // before anything keeps the line: it says who is looked for
+        if let Some(arg) = crate::footprint::command(&text) {
+            return self.footprint(arg);
+        }
         self.line_taken(text.clone());
         if App::wants_to_stop(&text) {
             return Action::Cancel;

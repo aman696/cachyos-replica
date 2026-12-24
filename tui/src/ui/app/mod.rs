@@ -3,11 +3,12 @@
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
-//! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
+//! what a command needs of the mode, `footprint.rs` the check of what the public can find about the user, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
 //! again, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`.
 
 mod commands;
 mod edit;
+mod footprint;
 mod goal;
 mod keys;
 pub use keys::is_command;
@@ -68,6 +69,7 @@ pub enum Action {
     /// `/see`: an image first goes to the vision model.
     See(Box<crate::turn::See>),
     Switch(Box<Model>),
+    Footprint(Box<crate::footprint::Ask>),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
     /// The next round of the goal.
@@ -118,6 +120,8 @@ pub struct App {
     undo: Vec<Snapshot>,
     /// The names behind the numbers of the last `/resume` list.
     listed: Vec<String>,
+    /// The same for `/footprint list`.
+    footprints: Vec<String>,
     /// Sent while Qwen was working, the oldest first: `queue.rs`.
     queue: Vec<queue::Queued>,
     queue_id: u64,
@@ -187,6 +191,7 @@ impl App {
             current_prompt: String::new(),
             undo: Vec::new(),
             listed: Vec::new(),
+            footprints: Vec::new(),
             queue: Vec::new(),
             queue_id: 0,
             notice: None,
@@ -439,7 +444,8 @@ impl App {
                 if self.blocks[start..].iter().any(|b| matches!(b, Block::Stage { state: StageState::Failed, .. })) {
                     self.give_back(); // such as a summary that Qwen could not write
                 }
-                self.end_running_stages(StageState::Done);
+                let stopped = self.blocks[start..].iter().any(|b| matches!(b, Block::Stage { state: StageState::Stopped, .. }));
+                self.end_running_stages(if stopped { StageState::Stopped } else { StageState::Done });
                 self.busy = false;
             }
             TurnEvent::Error(e) => {

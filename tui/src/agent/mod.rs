@@ -5,6 +5,7 @@ mod command_rules;
 mod download_rules;
 mod file_tools;
 mod hashline;
+pub mod inside;
 mod memory_limit;
 mod network_rules;
 mod private;

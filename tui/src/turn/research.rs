@@ -165,7 +165,7 @@ fn dry_route(dec: &RouteDecision) -> String {
 
 /// Run the research; also returns the last error line.
 fn scout(cfg: &Config, dec: &RouteDecision, net: &str, name: String, net_label: &'static str, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(Job, Option<String>), String> {
-    let (dir, gate, last_err) = harness::run_cachy_research(
+    let res = harness::run_cachy_research(
         &cfg.repo_root,
         &name,
         &dec.query,
@@ -180,11 +180,60 @@ fn scout(cfg: &Config, dec: &RouteDecision, net: &str, name: String, net_label: 
             }
         },
     );
+    ended(res, name, net_label, cancel, tx)
+}
+
+fn ended((dir, gate, last_err): (PathBuf, json::Val, Option<String>), name: String, net_label: &'static str, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<(Job, Option<String>), String> {
     if cancel.load(Ordering::SeqCst) {
         stage(tx, "scout", "Research stopped (scout VM stopped and removed)", StageState::Stopped);
         return Err("stopped".into());
     }
     Ok((Job { name, dir, gate, net_label }, last_err))
+}
+
+/// What a run for one word of `/footprint` found, after the gate.
+pub(crate) struct Mentions {
+    pub notes: Vec<harness::Note>,
+    pub pages: Vec<harness::PageText>,
+    /// Addresses where an engine showed the word, but which the scout did not read.
+    pub unread: Vec<String>,
+}
+
+/// One word of `/footprint`, alone in a VM of its own and over Tor.
+pub(crate) fn footprint(cfg: &Config, token: &str, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<Mentions, String> {
+    if cfg.chat {
+        return Err("The dark web is searched in the VM modes only (/mode dark).".into());
+    }
+    let name = harness::slug("dark");
+    stage(tx, "scout", "Starting a dark web search (Tor)", StageState::Running);
+    let res = mentions(cfg, token, &name, cancel, tx);
+    // The folder holds the word, also after a run that was refused or stopped.
+    if let Err(e) = harness::delete_job(&name) {
+        let _ = tx.send(TurnEvent::Note(format!("The files of the dark web search {} could not be deleted: {}", name, e)));
+    }
+    res
+}
+
+fn mentions(cfg: &Config, token: &str, name: &str, cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Result<Mentions, String> {
+    let res = harness::run_footprint(&cfg.repo_root, name, token, cancel, &mut |line: &str| {
+        if let Some((id, label)) = parse_research_line(line) {
+            stage(tx, id, format!("{} (Tor)", label), StageState::Running);
+        }
+    })?;
+    let (job, last_err) = ended(res, name.to_string(), "Tor", cancel, tx)?;
+    if !job.gate.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return Err(gate_problem(&job, last_err, tx)?);
+    }
+    report_gate(&job, tx);
+    let summary = harness::format_gate_summary(&job.name, &job.dir, &job.gate);
+    if cfg.strict_confirm {
+        ask_approval(cfg, &job, summary, tx)?;
+    }
+    Ok(Mentions {
+        notes: harness::load_dossier_notes(&job.dir.join("clean"), &job.gate),
+        pages: harness::load_page_texts(&job.dir),
+        unread: harness::load_unread(&job.gate).into_iter().map(|u| u.0.url).collect(),
+    })
 }
 
 /// The gate did not pass: report it and say what the user can do.
@@ -228,16 +277,17 @@ fn report_gate(job: &Job, tx: &Sender<TurnEvent>) -> u64 {
 fn approve(cfg: &Config, dec: &RouteDecision, job: &Job, tx: &Sender<TurnEvent>) -> Result<(), String> {
     let summary = harness::format_gate_summary(&job.name, &job.dir, &job.gate);
     let seamless_ok = !cfg.strict_confirm && (dec.route == "web" || dec.route == "dark");
-    if !seamless_ok {
-        let (ctx, crx) = mpsc::channel();
-        let _ = tx.send(TurnEvent::Confirm(summary, ctx));
-        if !crx.recv().unwrap_or(false) {
-            return Err("Stopped before approval. The results are deleted.".into());
-        }
-        if !harness::run_research_subcmd(&cfg.repo_root, "approve", &job.name) {
-            let msg = format!("Approval failed for {}.", job.name);
-            return Err(msg);
-        }
+    if seamless_ok { Ok(()) } else { ask_approval(cfg, job, summary, tx) }
+}
+
+fn ask_approval(cfg: &Config, job: &Job, summary: String, tx: &Sender<TurnEvent>) -> Result<(), String> {
+    let (ctx, crx) = mpsc::channel();
+    let _ = tx.send(TurnEvent::Confirm(summary, ctx));
+    if !crx.recv().unwrap_or(false) {
+        return Err("Stopped before approval. The results are deleted.".into());
+    }
+    if !harness::run_research_subcmd(&cfg.repo_root, "approve", &job.name) {
+        return Err(format!("Approval failed for {}.", job.name));
     }
     Ok(())
 }
@@ -520,5 +570,87 @@ mod tests {
                 assert!(at < evs.iter().position(|e| matches!(e, TurnEvent::Token(_))));
             }
         }
+    }
+
+    /// The whole of `/footprint --dark` with a fake cachy-research: one word in each VM, and nothing of it stays.
+    #[test]
+    fn a_footprint_sends_one_word_at_a_time_to_the_dark_web() {
+        let Some(d) = isolated("research", "a_footprint_sends_one_word_at_a_time_to_the_dark_web") else { return };
+        script(
+            &d.join("bin/cachy-research"),
+            r#"#!/usr/bin/bash
+cd "$KESTREL_TEST_DIR"; printf '%s|' "$@" >> log; echo >> log
+[ "$1" = run ] || exit 0
+mkdir -p "jobs/$2/clean"; echo "$4" > "jobs/$2/token"
+case "$4" in
+janex) echo 'cachy-research: --footprint janex is refused here' >&2; exit 1;;
++91*) echo '{"ok":true,"notes":0,"unread":[{"url":"http://c.onion/list","title":"t","why":"w"}]}' > "jobs/$2/gate.json"; exit 0;;
+esac
+echo '{"ok":true,"notes":2}' > "jobs/$2/gate.json"
+echo '{"url":"http://b.onion/d","text":"Seen: jane@example.com:hunter2 and bob@example.org","title":"Dump"}' > "jobs/$2/page_texts.jsonl"
+echo '{"id":1,"claim":"jane@example.com is mentioned on this page","quote":"Seen: jane@example.com:hunter2 and bob@example.org","url":"http://b.onion/d"}' > "jobs/$2/clean/dossier.jsonl"
+echo '{"id":2,"claim":"x","quote":"jane@example.com lives in Pune","url":"http://b.onion/d"}' >> "jobs/$2/clean/dossier.jsonl"
+"#,
+        );
+        let (port, _) = crate::web::testutil::fake_searx(|_| "[]".into());
+        let mut web = crate::web::Web { search_port: port, socks: "127.0.0.1:1".into(), ..Default::default() };
+        let cfg = Config { repo_root: d.clone(), no_model: true, force_net: Some("tor".into()), ..mem_cfg("footdark", 1) };
+        let cfg = Config { chat: false, ..cfg };
+        let data = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+        let ask = || crate::footprint::Ask::Check(crate::footprint::Query::parse("\"Jane Example\" janex jane@example.com +919876543210 about: Pune --dark").unwrap());
+        let mut run = |yes: bool| {
+            let ((tx, rx), mut asked) = (mpsc::channel(), String::new());
+            let cancel = AtomicBool::new(false);
+            let evs = std::thread::scope(|sc| {
+                let (cfg, web, cancel, ask) = (&cfg, &mut web, &cancel, ask());
+                sc.spawn(move || crate::footprint::run_with(cfg, web, ask, cancel, &tx));
+                rx.into_iter().filter_map(|e| match e {
+                    TurnEvent::Confirm(q, reply) => {
+                        asked.push_str(&q);
+                        reply.send(yes).unwrap();
+                        None
+                    }
+                    e => Some(e),
+                }).collect::<Vec<_>>()
+            });
+            (evs, asked)
+        };
+        run(false);
+        assert!(!d.join("log").exists(), "no is no");
+        let (evs, asked) = run(true);
+        assert!(asked.contains("onion search engines, each alone") && asked.contains("jane@example.com, janex, +919876543210"), "{}", asked);
+        let log = fs::read_to_string(d.join("log")).unwrap();
+        let calls: Vec<Vec<&str>> = log.lines().map(|l| l.split('|').collect()).collect();
+        assert_eq!(calls.len(), 3, "{}", log);
+        for (c, t) in calls.iter().zip(["jane@example.com", "janex", "+919876543210"]) {
+            assert!(c[0] == "run" && c[1].starts_with("dark-") && c[2..] == ["--footprint", t, "--net", "tor", ""], "{:?}", c);
+        }
+        assert!(!log.contains("Jane") && !log.contains("Pune"));
+        assert_eq!(fs::read_dir(d.join("jobs")).unwrap().count(), 0, "the word is in the job folder, also after an error");
+        let md: String = evs.iter().filter_map(|e| if let TurnEvent::Token(t) = e { Some(t.as_str()) } else { None }).collect();
+        let dark = md.split("## 4.").nth(1).unwrap().split("## 5.").next().unwrap();
+        assert!(dark.contains("`Seen: jane@example.com:[removed] and b•••@example.org`") && !md.contains("hunter2") && !dark.contains("lives in Pune"), "{}", md);
+        assert!(dark.contains("1 mentions, 1 refused") && dark.contains("janex: not searched. The research failed: cachy-research: --footprint janex is refused here"), "{}", dark);
+        assert!(dark.contains("Not checked") && dark.contains("`http://c.onion/list`") && dark.contains("does not find the number without one"), "{}", dark);
+        assert!(data.join("footprints/vm").is_dir() && crate::footprint::store::list(&data, false).is_empty(), "not in the list of laptop mode");
+        // a wrong word never gets as far as the program, and laptop mode has no way to it
+        fs::remove_file(d.join("log")).unwrap();
+        for bad in ["Jane Example", "janex,jane2", "janex jane@example.com", "jane+x@example.com", "-janex", "janex\njane"] {
+            assert!(harness::run_footprint(&d, "dark-000000", bad, &AtomicBool::new(false), &mut |_| {}).is_err(), "{}", bad);
+        }
+        let (tx, _rx) = mpsc::channel();
+        assert!(footprint(&Config { chat: true, ..cfg.clone() }, "janex", &AtomicBool::new(false), &tx).is_err());
+        assert!(!d.join("log").exists());
+        // stopped: the run ends, and its folder goes
+        script(&d.join("bin/cachy-research"), "#!/usr/bin/bash\ncd \"$KESTREL_TEST_DIR\"; mkdir -p jobs/$2; trap 'exit 130' TERM\necho 'cachy-research [0.1s]: start x' >&2\nsleep 30 2>/dev/null &\nwait\n");
+        let ((tx, rx), cancel) = (mpsc::channel(), AtomicBool::new(false));
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| footprint(&cfg, "janex", &cancel, &tx).err());
+            while !matches!(rx.recv().unwrap(), TurnEvent::Stage { label, .. } if label.starts_with("Scout VM searching")) {}
+            cancel.store(true, Ordering::SeqCst);
+            assert_eq!(h.join().unwrap().as_deref(), Some("stopped"));
+        });
+        assert_eq!(fs::read_dir(d.join("jobs")).unwrap().count(), 0);
+        fs::remove_dir_all(data).unwrap();
     }
 }

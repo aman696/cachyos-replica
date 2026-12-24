@@ -9,9 +9,10 @@ mod markdown;
 mod javascript;
 mod links;
 mod pages;
+mod raw;
 mod search;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 pub use search::{searxng_host, SEARX_STARTED};
 
@@ -84,6 +85,8 @@ pub struct Web {
     pub pdf_bin: Option<String>,
     /// For scanned PDFs; None (runs without the user): never.
     pub ocr: Option<crate::vision::Tools>,
+    /// Note the pictures of the pages, for `/footprint`.
+    pub pictures: bool,
 }
 
 impl Default for Web {
@@ -101,6 +104,7 @@ impl Default for Web {
             js_limit: JS_LIMIT,
             pdf_bin: crate::pdf::find_bin(),
             ocr: None,
+            pictures: false,
         }
     }
 }
