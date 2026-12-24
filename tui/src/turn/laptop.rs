@@ -6,7 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
+use super::{deep, lock, sure, terminal, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -37,13 +37,28 @@ fn command_of(c: &engine::ToolCall) -> Option<String> {
     args.get_str("command").map(str::to_string)
 }
 
+/// What the user is asked before this command runs, if anything. `web`: text from the web is in the chat.
+pub(super) fn question_before(cmd: &str, c: &engine::ToolCall, web: bool) -> Option<String> {
+    let (downloads, strange, may_leak) = {
+        let seen = lock(&WEB_SEEN);
+        (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
+    };
+    if (web || strange) && crate::agent::runs_download(cmd, &downloads) {
+        Some(describe_action(RUNS_DOWNLOAD, c, None))
+    } else if may_leak && crate::agent::sends_out(cmd) {
+        Some(describe_whole(SENDS, c))
+    } else {
+        None
+    }
+}
+
 /// The results of scheduled tasks are text from the web.
 pub(super) fn shows_task_results(input: &str, result: &str) -> bool {
     [input, result].iter().any(|s| s.contains("schedules/runs")) || result.contains(" · planned: ")
 }
 
 /// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
-fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
+pub(super) fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| agent.path(p)));
     let mut start = [0; 5];
     path.filter(|p| p.is_file()).and_then(|p| std::fs::File::open(p).ok()).is_some_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok() && start.starts_with(crate::pdf::MAGIC))
@@ -107,7 +122,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
-    let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
+    let mut tools = |c: &engine::ToolCall, more: bool, cancel: &AtomicBool| {
         let out = match (cfg.mem(), lent.mcp.as_mut()) {
             _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
@@ -126,17 +141,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
             _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(&mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
-                let (downloads, strange, may_leak) = {
-                    let seen = lock(&WEB_SEEN);
-                    (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
-                };
-                let why = if (from_web || chat_web || strange) && crate::agent::runs_download(&cmd, &downloads) {
-                    Some(describe_action(RUNS_DOWNLOAD, c, None))
-                } else if may_leak && crate::agent::sends_out(&cmd) {
-                    Some(describe_whole(SENDS, c))
-                } else {
-                    None
-                };
+                let why = question_before(&cmd, c, from_web || chat_web);
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
                 if why.is_some_and(|q| !confirmed(tx, q, cancel)) {
                     (format!("$ {}: declined ✗", sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
@@ -223,7 +228,11 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         }
         did.push(out.0.clone());
         out
-    }, &unread, &mcp_defs);
+    };
+    let res = match &cfg.sure {
+        Some(clock) => sure::run(cfg, clock, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs),
+        None => run_chat(cfg, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs),
+    };
     lock(&WEB_SEEN).keep_addresses(&web.borrow());
     // without a step there is nothing to know: often the user only stops to ask in other words
     let note = res.as_ref().err().filter(|_| !did.is_empty()).map(|e| unfinished(if cancel.load(Ordering::SeqCst) { "stopped" } else { e }, &did));

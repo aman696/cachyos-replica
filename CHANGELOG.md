@@ -14,6 +14,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel, computer use: a list of steps that fails says how many were done and what the window shows now.
 - kestrel: files dropped on the terminal are attached (`@path`). Pictures and scanned PDFs can be named with `@` too: Qwen looks at them itself. In `kestrel gui` several pictures, or pictures with other files, go with one question; before, a second picture replaced the first without a word.
 - kestrel: `/goal OBJECTIVE` lets Qwen write a checklist and work in rounds until the end is checked, at most 25 (`KESTREL_GOAL_MAX_STEPS`). Every risky action still needs your yes. The terminal shows a bar, `kestrel gui` a card.
+- kestrel: `/sure QUESTION` gives a checked answer in up to 4 minutes, in the terminal and in `kestrel gui`. For code your tests decide, in copies of the project, and only your yes brings the change in; calculations are done in two ways and compared; quotes are looked up in the text. Three lines at the end say what was checked, what agreed and what is unsure.
 - kestrel: `symbols` gives Qwen an outline of source code, or the lines of one function or type (Rust, Python, C, C++, JavaScript, TypeScript).
 - kestrel: `crop_image` lets Qwen zoom into a part of a picture or PDF page and read it.
 - kestrel: Qwen can keep up to 2 terminals open for programs that ask something. `/terminals` lists and ends them; `kestrel gui` shows them above the input.

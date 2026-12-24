@@ -27,7 +27,7 @@ const REPLY_SECS: u64 = 600;
 
 /// Runs a tool call and returns the line for the UI and the result for Qwen. The flag: the next call acts on the same
 /// window, so this one need not look yet at what changed.
-type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
+pub(super) type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
 
 const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
 

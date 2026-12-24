@@ -219,6 +219,9 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'stati
     if prompt.split_whitespace().next() == Some("/goal") {
         return Err("/goal works on the full screen and in kestrel gui only, where you see its rounds and can stop them.".into());
     }
+    if prompt.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("/sure")) {
+        rules::sure(&Config { plain: true, ..cfg.clone() })?;
+    }
     let (tx, rx) = mpsc::channel();
     let before = history.clone();
     let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -292,6 +295,14 @@ fn cli_confirm(summary: &str, stop: &'static AtomicBool) -> bool {
 mod tests {
     use super::*;
     use crate::model::testutil::{find, Fake};
+
+    #[test]
+    fn plain_mode_has_no_sure() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        for p in ["/sure what is 2+2?", "/Sure x"] {
+            assert!(plain_turn(&Config { chat: true, port: 1, ..Default::default() }, p, &mut Vec::new(), &STOP).unwrap_err().contains("/sure works"));
+        }
+    }
 
     #[test]
     fn plain_mode_has_no_goals() {

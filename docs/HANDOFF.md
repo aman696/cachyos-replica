@@ -125,6 +125,10 @@ host (Linux)                                         guest (KVM, direct kernel b
   answer. `KESTREL_VISION_CLI` and `KESTREL_VISION_DEVICE=vulkan` put these two on the Radeon 780M; the RTX 4060 stays free for Strata.
 - **Goals (`goal/`, `ui/app/goal.rs`):** `/goal` lets Qwen write a checklist and work in rounds, each one a normal turn. Ends after `KESTREL_GOAL_MAX_STEPS`
   rounds (25), when nothing moves, on Esc and at any question for the user. The tool `checklist` stays last in the tool list.
+- **Checked answers (`turn/sure/`, `ui/app/sure.rs`):** `/sure` is one laptop turn with several rounds. kestrel picks the method by rules (`method.rs`) and does the
+  checks itself: tests in copies (`code.rs`, `copies.rs`, `project_tests.rs`), numbers (`maths.rs`), quotes (`documents.rs`). `clock.rs` holds the 4 minutes and stands
+  still while a question is open. Rounds share prompt start, tools and thinking, so the engine reads only what is new. The three last lines come from
+  `report.rs`, never from Qwen. Copies lie beside the long output in `~/.cache/kestrel/output/PID/sure-N`. [usage/sure.md](usage/sure.md).
 - **Code (`syntax.rs`, `agent/symbols/`, `highlight/`):** tree-sitter for the tool `symbols` and for the colours of code blocks and diffs. Every parse
   runs in its own thread with a limit for time and memory (`syntax::limited`). A stopped one leaves a sleeping thread; after 64 MB of them code stays
   plain until kestrel starts again.

@@ -20,7 +20,7 @@ pub(crate) use network_rules::sends_out;
 pub use private::{is_private_call, is_private_path};
 #[cfg(test)]
 pub(crate) use spill::crops;
-pub use spill::{clean_up, forget_crops};
+pub use spill::{clean_up, folder as output_folder, forget_crops};
 pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -145,6 +145,11 @@ impl Agent {
     #[cfg(test)]
     pub(crate) fn set_panel(&mut self, p: Arc<dyn Panel>) {
         self.panel = Some(p);
+    }
+
+    /// The side panel hears nothing of these files.
+    pub fn leave_panel(&mut self) {
+        self.panel = None;
     }
 
     /// Keep long output in files, for the user's own chat.
