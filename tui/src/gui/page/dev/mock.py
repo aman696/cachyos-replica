@@ -248,7 +248,8 @@ class Kestrel:
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
         self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
         self.notes = [{"name": "editor", "about": "Uses helix, tabs of 4"}, {"name": "esp32-board", "about": "DevKit V1, the ADC pins that are free"}]
-        self.open, self.first = None, False
+        self.open, self.first, self.gone = None, False, set()
+        self.made_files = [{"id": i, "path": "/projects/filter/" + p, "why": w} for i, (p, w) in enumerate([("clock.html", None), ("low-pass.svg", None), ("docs/measured/sweep.csv", None), ("src/filter.py", "changed since then")])]
         self.saved = [{"name": "securedrop-list", "about": "Which newspapers run a SecureDrop page?"}, {"name": "onion-services", "about": "How do onion services work?"}]
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
@@ -566,6 +567,16 @@ class Kestrel:
                 self.finished(f"Turn {i + 1} of {o['name']}", LONG if i == 1 else "Yes, that works.")
             self.push({"t": "blocks", "from": 0, "blocks": self.blocks})
             self.set(turns=3)
+        elif d == "delete_chat":             # the third file is changed at the last moment
+            if s["busy"] and (o["files"] or o["name"] == "open"):
+                return 409, {"error": "Qwen is still working. Wait for the answer, or stop it first."}
+            self.gone.add(o["name"])
+            if o["name"] == "open":
+                self.new()
+            n = len([i for i in o["files"] if i != 2])
+            kept = [{"path": f["path"], "why": "changed since then" if f["id"] in o["files"] else None} for f in self.made_files if f["id"] == 2 or f["id"] not in o["files"]]
+            text = "The chat is deleted." + (f" {n} files moved to the trash. 2 files kept." if n else " 4 files kept.")
+            return 200, {"ok": True, "text": text, "kept": kept}
         elif d == "note_forget":
             self.notes = [n for n in self.notes if n["name"] != o["name"]]
             return 200, {"ok": True, "text": f"Forgot {o['name']}."}
@@ -642,7 +653,10 @@ class Kestrel:
         if what == "chats":
             titles = ["RC low-pass for the ESP32 ADC", "Why does the bootloop come back after deep sleep, and how do I read the reset reason?", "KiCad: footprint for a TO-220 lying flat", "Sort the photos of the lab by date", "Explain the Miller effect"]
             all_ = [{"name": f"2026-12-{24 - i // 2:02}-{i}", "time": f"2026-12-{24 - i // 2:02} {10 - i // 4:02}:11", "title": titles[i % 5], "turns": i % 7 + 1} for i in range(24)]
-            return 200, {"chats": [c for c in ([] if self.first else all_) if c["name"] != self.open and a.get("q", "").lower() in c["title"].lower()]}
+            return 200, {"chats": [c for c in ([] if self.first else all_) if c["name"] not in (self.open, *self.gone) and a.get("q", "").lower() in c["title"].lower()]}
+        if what == "chat_files":             # every second chat is from an older kestrel
+            old = a.get("name", "").endswith(("1", "3", "5", "7", "9"))
+            return 200, {"name": a.get("name") or "open", "title": "RC low-pass for the ESP32 ADC", "mark": "1-0", "list": "none" if old else "all", "code": True, "files": [] if old else self.made_files}
         if what == "files":
             fs = ["src/main.rs", "src/filter.py", "src/gui/page/app.js", "src/gui/page/index.html", "docs/usage/README.md", "notes/low pass.md", "Makefile"]
             return 200, {"files": [{"path": f, "token": f'@"{f}"' if " " in f else "@" + f} for f in fs if a.get("q", "").lower() in f.lower()], "partial": False}
@@ -680,7 +694,7 @@ const row = t => [...document.querySelectorAll('#rows .row')].find(r => r.textCo
 const inMenu = (...t) => { $$('#bird').click(); t.forEach((x, i) => setTimeout(() => row(x), 200 * (i + 1))); };
 const word = t => [...document.querySelectorAll('#art-bar .word')].find(b => b.textContent === t)?.click();
 const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => $$('#mode').click(), chats: () => $$('#chats').click(), think: () => inMenu('Thinking'), more: () => inMenu('More'),
-  notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
+  del: () => $$('#shelf-list .chat:not(:has([aria-current])) .bin').click(), notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
   panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
   page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));

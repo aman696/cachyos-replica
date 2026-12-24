@@ -98,6 +98,7 @@ Frame or image address: `PREVIEW/ID/VERSION/` for the thing itself, `url` for a 
 {"do":"confirm","id":7,"yes":true}   // 409 if that question is gone or appeared less than 0.7 s ago (yes only)
 {"do":"resume","name":"CHAT"}        // opens a saved chat with all its turns shown
 {"do":"new"}                         // /clear
+{"do":"delete_chat","name":"CHAT","mark":"…","files":[0,2]}   // name, mark and ids from chat_files; answers {"ok","text","kept":[{"path","why"}]}; 409 if the chat has changed or Qwen works in it
 {"do":"note_forget","name":"…"}  {"do":"dossier_save","name":"…"}
 {"do":"schedule","cmd":"pause|resume|delete|run","name":"…"}
 {"do":"snippet","lang":"html","text":"…"}      // answer {"id":"ID"}: a code block of an answer as artifact; laptop mode only
@@ -110,6 +111,7 @@ Frame or image address: `PREVIEW/ID/VERSION/` for the thing itself, `url` for a 
 ```
 models     {"models":[{"name","description","abliterated","server":false,"ctx":131072}],"skipped":[{"name","why"}],"default":"gsq"}
 chats&q=   {"chats":[{"name","time":"2026-12-24 10:11","title","turns"}]}     // up to 60, newest first or best match
+chat_files&name= {"name","title","mark","list":"all|part|none","code":true,"files":[{"id":0,"path":"…","why":null}]}   // what the chat made; no name: the open one; why: it must stay; code: an answer shows html or svg code
 files&q=   {"files":[{"path":"src/main.rs","token":"@src/main.rs"}],"partial":false}      // up to 12; laptop mode with all tools only, else 403
 notes      {"text":"list as in /memory","notes":[{"name","about"}],"folder":"…"}
 note&name= {"html":"…"}

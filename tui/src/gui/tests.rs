@@ -71,10 +71,12 @@ impl Client<'_> {
 /// Runs the loop until `user` is done, then quits. Returns the desk, the engine and the messages that `user` did not read.
 fn session(cfg: Config, fake: Fake, stop: &AtomicBool, user: impl FnOnce(&mut Client) + Send) -> (Desk, Fake, Vec<String>) {
     let artifacts = Artifacts::default();
+    let trash = cfg.memory.as_ref().map(|m| m.folder().join("bin").into());
     let desk = Mutex::new(Desk::new(App::for_tests(cfg).for_page(), artifacts.clone()));
     let (tx, calls) = mpsc::channel();
     let (out, messages) = mpsc::channel();
-    let (api, engine) = (Api::new(tx, artifacts), Mutex::new(fake));
+    let (mut api, engine) = (Api::new(tx, artifacts), Mutex::new(fake));
+    api.trash.path = trash; // never the real one
     let messages = thread::scope(|sc| {
         let (api, desk) = (&api, &desk);
         let page = sc.spawn(move || {
@@ -397,6 +399,8 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
                 c.get("run", &[("name", "2026-01-01_0000_x.md")]),
                 c.call(req("POST", "/api/upload", &[("name", "a.png")], b"x")),
                 c.act(&format!(r#"{{"do":"resume","name":"{}"}}"#, old)),
+                c.get("chat_files", &[("name", &old)]),
+                c.act(&format!(r#"{{"do":"delete_chat","name":"{}","mark":"x","files":[]}}"#, old)),
                 c.act(r#"{"do":"schedule","cmd":"run","name":"x"}"#),
                 c.act(r#"{"do":"schedule","cmd":"delete","name":"x"}"#),
                 c.send("what is in @Cargo.toml"),
@@ -545,6 +549,165 @@ fn a_resumed_chat_shows_all_its_turns() {
     });
 }
 
+/// A folder with a fake `gio` as the only trash of this session, and one for the files of Qwen.
+fn trash(cfg: &Config, tag: &str) -> (crate::clipboard::testutil::FakeClip, PathBuf) {
+    let f = crate::clipboard::testutil::FakeClip::new(tag).add("gio", r#"[ -e "$D/full" ] && exit 1; mkdir -p "$D/trash" && mv -- "$3" "$D/trash/""#);
+    let root = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&f.0, root.join("bin")).unwrap();
+    let d = f.0.join("work");
+    std::fs::create_dir(&d).unwrap();
+    let d = d.canonicalize().unwrap();
+    (f, d)
+}
+
+/// The open chat gets a turn that made these files.
+fn made(m: &Memory, dir: &std::path::Path, names: &[&str]) {
+    let one = |n: &&str| {
+        std::fs::write(dir.join(n), n).unwrap();
+        crate::memory::Wrote { path: dir.join(n), before: None, now: crate::memory::mark(&dir.join(n)).unwrap() }
+    };
+    m.save_turn_with("make the zebra files", "ok", &[], &names.iter().map(one).collect::<Vec<_>>()).unwrap();
+}
+
+fn delete(chat: &Val, ids: &str) -> String {
+    format!(r#"{{"do":"delete_chat","name":"{}","mark":"{}","files":{}}}"#, chat.get_str("name").unwrap(), chat.get_str("mark").unwrap(), ids)
+}
+
+#[test]
+fn a_chat_is_deleted_with_or_without_its_files() {
+    use crate::opener::Panel;
+    let mut cfg = laptop("delete");
+    let (bin, d) = trash(&cfg, "guidelete");
+    let m = cfg.memory.as_mut().unwrap();
+    let root = m.folder().to_path_buf();
+    let mut names = Vec::new();
+    for files in [&["a.html", "b.txt", "c.txt"][..], &["keep.txt"], &["full.txt"]] {
+        made(m, &d, files);
+        names.push(m.chat_files("").unwrap().name);
+        m.new_chat();
+    }
+    let there = |n: &str| d.join(n).exists();
+    let chats = || std::fs::read_dir(root.join("chats")).unwrap().count();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let list = |c: &Client, n: &str| c.get("chat_files", &[("name", n)]).1;
+        let first = list(c, &names[0]);
+        let files = first.get("files").and_then(Val::as_arr).unwrap();
+        assert!(files.len() == 3 && files[0].get_str("path") == d.join("a.html").to_str() && files[0].get("why") == Some(&Val::Null), "{:?}", first);
+        assert_eq!((first.get_str("title"), first.get_str("list")), (Some("make the zebra files"), Some("all")));
+        assert_eq!((c.get("chat_files", &[("name", "../memory/x")]).0, c.get("chat_files", &[]).0), (404, 404), "nothing was asked in the open one");
+        // nothing changes by a wrong request
+        for (body, code) in [
+            (delete(&first, "[3]"), 400), (delete(&first, "[0,99]"), 400), (delete(&first, "[-1]"), 400), (delete(&first, r#"["/etc/passwd"]"#), 400), (delete(&first, "null"), 400),
+            (r#"{"do":"delete_chat","files":[]}"#.into(), 400), (r#"{"do":"delete_chat","name":"nope","mark":"x","files":[]}"#.into(), 404),
+            (delete(&first, "[0]").replace(first.get_str("mark").unwrap(), "1-0"), 409),
+        ] {
+            let r = c.act(&body);
+            assert!(r.0 == code && !error(&r).is_empty(), "{}: {:?}", body, r);
+        }
+        assert!(chats() == 3 && there("a.html") && there("b.txt"));
+        // shown in the panel, and one is changed after the list was shown
+        c.api.artifacts.show_file(&d.join("a.html"), false, "x").unwrap();
+        c.api.artifacts.show_file(&d.join("keep.txt"), false, "y").unwrap();
+        std::fs::write(d.join("b.txt"), "mine").unwrap();
+        let (s, r) = c.act(&delete(&first, "[0,1]"));
+        assert_eq!((s, r.get_str("text")), (200, Some("The chat is deleted. 1 file moved to the trash. 2 files kept.")));
+        let kept = r.get("kept").and_then(Val::as_arr).unwrap();
+        assert!(kept.len() == 2 && kept[0].get_str("path") == d.join("b.txt").to_str() && kept[0].get_str("why") == Some("changed since then"), "{:?}", kept);
+        assert!(kept[1].get_str("path") == d.join("c.txt").to_str() && kept[1].get("why") == Some(&Val::Null), "it was not chosen");
+        assert!(!there("a.html") && there("b.txt") && there("c.txt") && bin.file("trash/a.html") == "a.html" && chats() == 2);
+        let shown = c.api.artifacts.list();
+        assert!(shown.as_arr().unwrap().len() == 1 && shown.as_arr().unwrap()[0].get_str("name") == Some("keep.txt"), "{:?}", shown);
+        let left = c.get("chats", &[("q", "zebra")]).1;
+        assert_eq!(left.get("chats").and_then(Val::as_arr).unwrap().len(), 2);
+        // without the files
+        let as_it_is = || (std::fs::read(d.join("keep.txt")).unwrap(), std::fs::metadata(d.join("keep.txt")).unwrap().modified().unwrap());
+        let before = as_it_is();
+        let r = c.act(&delete(&list(c, &names[1]), "[]"));
+        assert_eq!(r.1.get_str("text"), Some("The chat is deleted. 1 file kept."));
+        assert_eq!(r.1.get("kept").and_then(Val::as_arr).unwrap()[0].get_str("path"), d.join("keep.txt").to_str(), "the user is told where it is");
+        assert!(as_it_is() == before && before.0 == b"keep.txt" && chats() == 1, "not touched");
+        assert_eq!(c.api.artifacts.list().as_arr().unwrap().len(), 1, "and still in the panel");
+        // a trash that takes nothing
+        std::fs::write(bin.0.join("full"), "").unwrap();
+        let r = c.act(&delete(&list(c, &names[2]), "[0]"));
+        assert!(r.0 == 200 && r.1.to_json().contains("the trash did not take it") && there("full.txt"), "{:?}", r);
+        assert_eq!(chats(), 0);
+    });
+}
+
+#[test]
+fn no_file_is_touched_when_the_chat_stays_or_there_is_no_trash() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut cfg = laptop("deletefail");
+    let (bin, d) = trash(&cfg, "guideletefail");
+    let m = cfg.memory.as_mut().unwrap();
+    let chats = m.folder().join("chats");
+    made(m, &d, &["a.txt"]);
+    let name = m.chat_files("").unwrap().name;
+    m.new_chat();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let chat = c.get("chat_files", &[("name", &name)]).1;
+        let mode = |n| std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(n)).unwrap();
+        mode(0o500);
+        let r = c.act(&delete(&chat, "[0]"));
+        mode(0o700);
+        assert!(r.0 == 409 && error(&r).contains("nothing was changed") && d.join("a.txt").exists() && !bin.0.join("trash").exists(), "{:?}", r);
+        std::fs::remove_file(bin.0.join("gio")).unwrap();
+        let r = c.act(&delete(&chat, "[0]"));
+        assert!(r.0 == 200 && r.1.to_json().contains("no trash program") && d.join("a.txt").exists(), "{:?}", r);
+    });
+}
+
+#[test]
+fn the_open_chat_is_deleted_only_when_nothing_runs_or_waits() {
+    let (port, _) = mock_server_log(vec![reply(&["one"], 0), reply(&["a"; 10], 100)]);
+    let mut cfg = Config { port, ..laptop("deleteopen") };
+    let (_bin, d) = trash(&cfg, "guideleteopen");
+    let m = cfg.memory.as_mut().unwrap();
+    let chats = m.folder().join("chats");
+    for _ in 0..2 {
+        made(m, &d, &["a.txt"]);
+        m.new_chat();
+    }
+    let old: Vec<String> = m.newest_chats(2).into_iter().map(|c| c.name).collect();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        c.send("first");
+        c.catch_up();
+        c.until_idle();
+        let open = c.get("chat_files", &[]).1;
+        let two = c.get("chat_files", &[("name", &old[0])]).1;
+        c.send("second");
+        let r = c.act(&delete(&open, "[]"));
+        assert!(r.0 == 409 && error(&r).contains("still working"), "{:?}", r);
+        assert_eq!(c.act(&delete(&two, "[0]")).0, 409, "what the turn does with the files is not known yet");
+        assert_eq!(c.act(&delete(&two, "[]")).0, 200, "another chat alone");
+        c.catch_up();
+        c.until_idle();
+        assert_eq!(c.act(&delete(&open, "[]")).0, 409, "it has one more turn now");
+        let open = c.get("chat_files", &[]).1;
+        lock(c.desk).app.busy = true;
+        lock(c.desk).app.queue("waits").unwrap();
+        // the loop would start it at once, so it is asked directly
+        {
+            let mut d = lock(c.desk);
+            d.app.busy = false;
+            let engine = Mutex::new(Fake::new("qwen"));
+            thread::scope(|sc| {
+                let mut w = Work::new(sc, &engine, CatchUp::new(None));
+                let ask = Ask::DeleteChat { name: open.get_str("name").unwrap().into(), mark: open.get_str("mark").unwrap().into(), files: false };
+                assert!(matches!(d.handle(ask, &mut w).0, Err(Refused(409, why)) if why.contains("waiting")));
+            });
+            d.app.clear_queue();
+        }
+        assert_eq!(std::fs::read_dir(&chats).unwrap().count(), 2);
+        assert_eq!(ok(c.act(&delete(&open, "[]"))), OK);
+        c.catch_up();
+        assert!(c.page.texts("user").is_empty() && c.page.state["turns"].as_u64() == Some(0), "a new chat");
+        assert_eq!((std::fs::read_dir(&chats).unwrap().count(), c.get("chat_files", &[]).0), (1, 404));
+    });
+}
+
 #[test]
 fn uploads_are_kept_apart_and_removed() {
     let mut kept = PathBuf::new();
@@ -661,6 +824,14 @@ fn a_chat_over_tcp() {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(whole(http(app, "GET /", "", "")).starts_with("HTTP/1.1 200"));
             assert!(whole(http(app, "GET /api/events", "", "")).starts_with("HTTP/1.1 401"));
+            // deleting a chat has the checks of every action
+            let body = r#"{"do":"delete_chat","name":"x","mark":"x","files":[]}"#;
+            let own = format!("http://127.0.0.1:{}", app);
+            for (k, origin, more, code) in [("wrong", own.as_str(), "", "401"), (&key, "http://evil.example", "", "403"), (&key, &own, "Sec-Fetch-Site: cross-site\r\n", "403"), (&key, &own, "", "404")] {
+                let h = format!("X-Kestrel-Key: {}\r\nOrigin: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n", k, origin, more, body.len());
+                let r = whole(http(app, "POST /api/do", &h, body));
+                assert!(r.starts_with(&format!("HTTP/1.1 {}", code)), "{} {} {}: {}", k, origin, more, r);
+            }
             let events = http(app, "GET /api/events", &format!("X-Kestrel-Key: {}\r\n", key), "");
             let mut lines = BufReader::new(events).lines().map_while(Result::ok).filter_map(|l| l.strip_prefix("data: ").map(str::to_string));
             let mut page = Page::default();

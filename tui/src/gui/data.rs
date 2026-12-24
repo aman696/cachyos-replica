@@ -6,7 +6,7 @@ use super::html;
 use crate::json::{self, Val};
 use crate::sanitize::clean;
 use crate::ui::app::{rules, saved, schedule as tasks};
-use crate::{attach, engine, schedule};
+use crate::{attach, engine, memory, schedule};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -108,6 +108,13 @@ impl Api {
                 let chats = if q.is_empty() { m.newest_chats(CHATS) } else { m.best_chats(q, CHATS) };
                 let one = |c: crate::memory::Chat| obj([("name", Val::Str(c.name)), ("time", s(&c.time)), ("title", s(&c.title)), ("turns", Val::Num(c.turns as f64))]);
                 obj([("chats", list(chats, one))])
+            }
+            "chat_files" => {
+                let cfg = self.config()?;
+                let c = rules::chats(&cfg).map_err(status(403))?.chat_files(name).map_err(status(404))?;
+                let has = if c.listed == 0 { "none" } else if c.listed < c.turns { "part" } else { "all" };
+                let one = |(i, f): (usize, memory::Made)| obj([("id", Val::Num(i as f64)), ("path", s(&f.path.to_string_lossy())), ("why", f.why.map_or(Val::Null, |w| s(&w)))]);
+                obj([("name", Val::Str(c.name)), ("title", s(&c.title)), ("mark", Val::Str(c.mark)), ("list", s(has)), ("code", Val::Bool(c.code)), ("files", list(c.files.into_iter().enumerate(), one))])
             }
             "files" => {
                 rules::files(&self.config()?).map_err(status(403))?;

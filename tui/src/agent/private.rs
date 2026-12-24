@@ -81,6 +81,13 @@ pub fn is_private_call(call: &ToolCall, cwd: &Path) -> bool {
     refused(call, cwd, home.as_deref(), data.as_deref())
 }
 
+/// Is this file in a private place, by its path or its name? `data`: kestrel's own folder.
+pub fn is_private_path(p: &Path, data: &Path) -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let places = places(home.as_deref(), Some(data));
+    [plain(p), real(p)].iter().any(|p| private_name(p) || places.iter().any(|x| p.starts_with(x)))
+}
+
 fn refused(call: &ToolCall, cwd: &Path, home: Option<&Path>, data: Option<&Path>) -> bool {
     if !is_readonly_tool(&call.name) {
         return is_agent_tool(&call.name);

@@ -2,6 +2,7 @@
 //! chat, and cutting the open one back when a question is edited.
 
 use super::index::find;
+use super::made::{list_json, listed, own, Wrote};
 use super::secrets::redact;
 use super::words::search_words;
 use super::{cut, Memory};
@@ -152,7 +153,10 @@ impl Memory {
             return Err(format!("{} was changed by something else", file.display()));
         }
         let keep = std::str::from_utf8(&data[..at]).map_err(|e| format!("{}: {}", file.display(), e))?;
-        self.replace("chats", &file, keep).map_err(|e| {
+        // what was made in these turns is still on the disk, so it stays on the list of the chat
+        let made = listed(&data[at..]);
+        let list = if made.is_empty() { String::new() } else { format!("{{\"files\":{}}}\n", list_json(&made)) };
+        self.replace("chats", &file, &format!("{}{}", keep, list)).map_err(|e| {
             let _ = fs::remove_file(file.with_extension("tmp"));
             format!("{}: {}", file.display(), e)
         })?;
@@ -160,15 +164,22 @@ impl Memory {
         Ok(())
     }
 
-    /// Add one finished turn to this session's chat file.
+    #[cfg(test)]
     pub fn save_turn(&self, user: &str, assistant: &str, tools: &[String]) -> Result<(), String> {
+        self.save_turn_with(user, assistant, tools, &[])
+    }
+
+    /// Add one finished turn to this session's chat file, with the files that Qwen made in it.
+    pub fn save_turn_with(&self, user: &str, assistant: &str, tools: &[String], wrote: &[Wrote]) -> Result<(), String> {
+        let known = if wrote.is_empty() { Default::default() } else { listed(&fs::read(self.root.join("chats").join(&self.chat)).unwrap_or_default()) };
         let clean = |s: &str| json::escape_str(&redact(s).0);
         let line = format!(
-            "{{\"time\":{},\"user\":{},\"assistant\":{},\"tools\":{}}}\n",
+            "{{\"time\":{},\"user\":{},\"assistant\":{},\"tools\":{},\"files\":{}}}\n",
             json::escape_str(&iso_utc(SystemTime::now()).replace('T', " ")[..16]),
             clean(user),
             clean(assistant),
-            clean(&tools.join("\n"))
+            clean(&tools.join("\n")),
+            list_json(&own(known, wrote))
         );
         self.add_line(&line)
     }
@@ -202,7 +213,7 @@ pub(super) fn title(turns: &[Turn]) -> String {
 }
 
 /// The turns in a chat file: where the line begins, the turn, and its steps.
-fn turn_lines(data: &[u8]) -> impl Iterator<Item = (usize, Turn, String)> + '_ {
+pub(super) fn turn_lines(data: &[u8]) -> impl Iterator<Item = (usize, Turn, String)> + '_ {
     let mut next = 0;
     data.split_inclusive(|b| *b == b'\n').filter_map(move |l| {
         let at = next;

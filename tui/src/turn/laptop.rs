@@ -220,7 +220,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         let steps = if note.is_some() { &did[..did.len().saturating_sub(STEPS_TOLD)] } else { &did[..] };
         // the titles of saved chats go into later prompts: only the user's own words may be in them
         let steps: Vec<String> = image.map(|t| format!("{}{}", crate::memory::IMAGE, t)).into_iter().chain(steps.iter().cloned()).collect();
-        if let Err(e) = m.save_turn(own, answer, &steps) {
+        if let Err(e) = m.save_turn_with(own, answer, &steps, &agent.wrote) {
             let _ = tx.send(TurnEvent::Log(format!("this chat could not be saved: {}", e)));
         }
     }
@@ -262,6 +262,23 @@ mod tests {
             assert!(matches!(&evs[evs.len() - 2..], [TurnEvent::Files(_), TurnEvent::Finished { .. } | TurnEvent::Error(_)]), "{:?}", evs);
             fs::remove_file(&f).unwrap();
         }
+    }
+
+    #[test]
+    fn a_saved_turn_lists_the_files_it_made() {
+        let d = std::env::temp_dir().join(format!("kestrel-turnmade-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("old.txt"), "x").unwrap();
+        let write = |f: &str| tool("write", &format!(r#"{{"path":"{}","content":"new"}}"#, d.join(f).display()), 0);
+        // the second one ends without an answer
+        for replies in [vec![write("a.txt"), write("old.txt"), done("Done.", 0)], vec![write("b.txt")]] {
+            let cfg = mem_cfg("turnmade", mock_server(replies));
+            events(&cfg, "go", &[]);
+            let c = cfg.memory.as_ref().unwrap().chat_files("").unwrap();
+            assert!(c.files.len() == 1 && c.files[0].why.is_none() && c.listed == 1 && !c.files[0].path.ends_with("old.txt"), "{:?}", c);
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

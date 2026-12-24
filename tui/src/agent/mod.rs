@@ -14,7 +14,7 @@ mod spill;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
-pub use private::is_private_call;
+pub use private::{is_private_call, is_private_path};
 pub use spill::clean_up;
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -91,6 +91,8 @@ pub struct Agent {
     pub mem: Option<String>,
     /// Files changed in this turn.
     pub undo: crate::undo::Snapshot,
+    /// What `write` and `edit` left behind in this turn, for the list of the saved chat.
+    pub wrote: Vec<crate::memory::Wrote>,
     pdfs: PdfTexts,
     /// Pages that OCR has read.
     seen: crate::vision::Seen,
@@ -126,7 +128,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel() }
     }
 
     /// Tests give the agent a panel of its own.
@@ -195,6 +197,8 @@ impl Agent {
                     step.record(&full);
                 }
                 let new = !full.exists();
+                // a file that cannot be looked at was there before
+                let before = if call.name == "read" || full.try_exists().is_ok_and(|there| !there) { None } else { Some(crate::memory::mark(&full).unwrap_or_default()) };
                 let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
                 let by_ocr = crate::vision::Reader::from_arg(args.get("ocr")) != Ok(None) || crate::vision::is_picture_file(&full);
                 let tagged = if self.hashline && call.name == "read" && !by_ocr { hashline::read(&full, num("offset"), num("limit")) } else { None };
@@ -216,6 +220,11 @@ impl Agent {
                     },
                 };
                 self.step_diff = step.finish().map(|s| s.step_diff(&self.cwd)).filter(|d| !d.is_empty());
+                if call.name != "read" && res.is_ok() {
+                    if let Some((path, now)) = full.canonicalize().ok().and_then(|p| crate::memory::mark(&p).map(|m| (p, m))) {
+                        self.wrote.push(crate::memory::Wrote { path, before, now });
+                    }
+                }
                 if let Some(w) = self.panel.as_ref().filter(|_| call.name != "read" && res.is_ok()) {
                     w.wrote(&full, new, &label);
                 }
@@ -292,6 +301,24 @@ mod tests {
         assert_eq!(s.undo(&d, false).unwrap().len(), 2);
         assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one two");
         assert!(!d.join("sub").exists());
+    }
+
+    #[test]
+    fn write_and_edit_tell_what_was_there_before() {
+        let d = tmpdir("wrote").canonicalize().unwrap();
+        std::fs::write(d.join("old.txt"), "one").unwrap();
+        let mut a = Agent::new(d.clone());
+        let no = AtomicBool::new(false);
+        for (tool, args) in [
+            ("write", r#"{"path":"new.txt","content":"one"}"#), ("edit", r#"{"path":"new.txt","old":"one","new":"2"}"#), ("edit", r#"{"path":"old.txt","old":"one","new":"2"}"#),
+            ("edit", r#"{"path":"old.txt","old":"nope","new":"2"}"#), ("read", r#"{"path":"new.txt"}"#), ("bash", r#"{"command":"echo x > by-bash.txt"}"#),
+        ] {
+            a.run(&call(tool, args), &no);
+        }
+        let one = crate::memory::mark(&d.join("by-bash.txt")).map(|_| a.wrote[0].now.clone());
+        let two = crate::memory::mark(&d.join("new.txt")).unwrap();
+        let w = |f: &str, before: Option<String>, now: &str| crate::memory::Wrote { path: d.join(f), before, now: now.into() };
+        assert_eq!(a.wrote, [w("new.txt", None, one.as_ref().unwrap()), w("new.txt", one.clone(), &two), w("old.txt", one, &two)]);
     }
 
     #[test]

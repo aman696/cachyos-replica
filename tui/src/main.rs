@@ -30,6 +30,7 @@ mod plain;
 mod project;
 mod schedule;
 mod think;
+mod trash;
 mod undo;
 mod vision;
 mod turn;

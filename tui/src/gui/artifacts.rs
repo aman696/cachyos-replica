@@ -266,6 +266,16 @@ impl Artifacts {
         }
     }
 
+    /// The user deleted this file: nothing of it stays, so no preview fails.
+    pub fn forget(&self, real: &Path) {
+        let _disk = lock(&self.0.disk); // a look that is under way must not put it back
+        let mut s = lock(&self.0.state);
+        let before = s.items.len();
+        s.items.retain(|i| i.file() != Some(real));
+        s.created.remove(real);
+        s.changed |= s.items.len() != before;
+    }
+
     /// A new chat, or another mode.
     pub fn clear(&self) {
         let _disk = lock(&self.0.disk); // a look that is under way must not put something back

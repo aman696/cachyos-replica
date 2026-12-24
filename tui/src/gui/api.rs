@@ -9,8 +9,10 @@ use super::tor::{Tor, TorAsk};
 use super::uploads::Uploads;
 use crate::json::{self, escape_str, Val};
 use crate::sanitize::clean;
+use crate::trash::Trash;
 use crate::turn::Config;
 use crate::ui::app::{rules, schedule};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
@@ -49,6 +51,8 @@ pub enum Ask {
     ClearQueue,
     Confirm { id: u64, yes: bool },
     Resume(String),
+    /// `mark`: of the chat as the user saw it. `files`: some of its files go, too, which `Api` does afterwards.
+    DeleteChat { name: String, mark: String, files: bool },
     New,
     SaveDossier(String),
     RunTask(String),
@@ -80,6 +84,7 @@ pub struct Api {
     pub(super) artifacts: Artifacts,
     pub uploads: Uploads,
     pub tor: Tor,
+    pub(super) trash: Trash,
     pub(super) files: FileList,
     pub(super) limit: Duration,
 }
@@ -99,7 +104,7 @@ fn done(text: Option<String>) -> String {
 
 impl Api {
     pub fn new(calls: Sender<Call>, artifacts: Artifacts) -> Self {
-        Api { calls, artifacts, uploads: Uploads::default(), tor: Tor::new("".as_ref()), files: FileList::default(), limit: LIMIT }
+        Api { calls, artifacts, uploads: Uploads::default(), tor: Tor::new("".as_ref()), trash: Trash::default(), files: FileList::default(), limit: LIMIT }
     }
 
     /// The whole answer to an `/api/*` request.
@@ -161,6 +166,7 @@ impl Api {
                 _ => return refuse(400, "\"id\" and \"yes\" are needed"),
             },
             "resume" => Ask::Resume(named("name")?),
+            "delete_chat" => return self.delete_chat(&v),
             "new" => Ask::New,
             "note_forget" => {
                 let cfg = self.config()?;
@@ -191,6 +197,47 @@ impl Api {
             Told::Text(t) => done(Some(t)),
             _ => done(None),
         })
+    }
+
+    /// Deletes a saved chat, and of its files those that the user chose. The page names only places in the list of the
+    /// server, never a path, and what may go is decided here again, right before each file.
+    fn delete_chat(&self, v: &Val) -> Result<String, Refused> {
+        let ids = v.get("files").and_then(Val::as_arr).and_then(|a| a.iter().map(|i| i.as_u64().map(|n| n as usize)).collect::<Option<BTreeSet<_>>>());
+        let (Some(name), Some(mark), Some(ids)) = (v.get_str("name").filter(|n| !n.is_empty()), v.get_str("mark"), ids) else {
+            return refuse(400, "\"name\", \"mark\" and \"files\" are needed");
+        };
+        let cfg = self.config()?;
+        let m = rules::chats(&cfg).map_err(status(403))?;
+        let chat = m.chat_files(name).map_err(status(404))?;
+        if ids.iter().any(|i| *i >= chat.files.len()) {
+            return refuse(400, "This file is not on the list of the chat.");
+        }
+        // the loop refuses it if the chat has changed since then; then no file is touched
+        self.ask(Ask::DeleteChat { name: name.into(), mark: mark.into(), files: !ids.is_empty() })?;
+        let others = m.others(name);
+        let (mut gone, mut kept) = (0, Vec::new());
+        for (i, f) in chat.files.iter().enumerate().filter(|(_, f)| !f.is_gone()) {
+            let mut why = None;
+            if ids.contains(&i) {
+                why = m.must_stay(f, others.as_ref()).or_else(|| self.trash.put(&f.path).err());
+                if why.is_none() {
+                    self.artifacts.forget(&f.path);
+                    gone += 1;
+                    continue;
+                }
+            }
+            // named, so that the user finds it again
+            kept.push(format!(r#"{{"path":{},"why":{}}}"#, escape_str(&clean(&f.path.to_string_lossy())), why.map_or("null".into(), |w| escape_str(&clean(&w)))));
+        }
+        let count = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{} files", n) };
+        let mut text = "The chat is deleted.".to_string();
+        if gone > 0 {
+            text.push_str(&format!(" {} moved to the trash.", count(gone)));
+        }
+        if !kept.is_empty() {
+            text.push_str(&format!(" {} kept.", count(kept.len())));
+        }
+        Ok(format!(r#"{{"ok":true,"text":{},"kept":[{}]}}"#, escape_str(&text), kept.join(",")))
     }
 
     fn upload(&self, name: &str, data: &[u8]) -> Result<String, Refused> {

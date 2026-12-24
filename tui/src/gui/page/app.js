@@ -855,8 +855,8 @@ function drawMenu(list, stay = -1) {
   rows = list.filter(r => r && r.name);
   let n = 0;
   $('rows').replaceChildren(...list.filter(Boolean).map(r => r.head ? h('h3', {}, r.head) : r.text ? h('p', {}, r.text)
-    : h('div.row' + (r.gap ? '.gap-above' : '') + (r.bad ? '.bad' : ''), { id: 'row-' + n++, role: 'option', 'aria-disabled': r.off ? 'true' : null, 'aria-current': r.on ? 'true' : null, onclick: () => useRow(r) },
-      h('b', {}, r.name), r.value && h('i', {}, r.value), r.note && h('span', {}, r.note))));
+    : withBin(r, h('div.row' + (r.gap ? '.gap-above' : '') + (r.bad ? '.bad' : ''), { id: 'row-' + n++, role: 'option', 'aria-disabled': r.off ? 'true' : null, 'aria-current': r.on ? 'true' : null, onclick: () => useRow(r) },
+      h('b', {}, r.name), r.value && h('i', {}, r.value), r.note && h('span', {}, r.note)))));
   if (!list.filter(Boolean).length) $('rows').replaceChildren(h('p', {}, 'Nothing has this name.'));
   at = Math.min(stay >= 0 ? stay : Math.max(0, rows.findIndex(r => r.on)), rows.length - 1);
   markRow();
@@ -865,7 +865,7 @@ function drawMenu(list, stay = -1) {
   if (go) { go = false; useRow(rows[at]); }
 }
 function markRow() {
-  [...$('rows').querySelectorAll('.row')].forEach((e, i) => { e.setAttribute('aria-selected', String(i === at)); if (i === at) e.scrollIntoView({ block: 'nearest' }); });
+  [...$('rows').querySelectorAll('.row')].forEach((e, i) => { if (e.nextSibling?.matches('.bin')) e.nextSibling.tabIndex = i === at ? 0 : -1; e.setAttribute('aria-selected', String(i === at)); if (i === at) e.scrollIntoView({ block: 'nearest' }); });
   if (at >= 0) find.setAttribute('aria-activedescendant', 'row-' + at); else find.removeAttribute('aria-activedescendant');
 }
 function useRow(r) {
@@ -882,6 +882,7 @@ find.addEventListener('input', () => {
 });
 $('back').onclick = () => { menuBack(); find.focus(); };
 menu.addEventListener('keydown', e => {
+  if (e.target.matches('.bin')) { if (e.key === 'Enter') return; if (/^(Arrow|Page)/.test(e.key)) find.focus(); }
   const to = { ArrowDown: at + 1, ArrowUp: at - 1, PageDown: Math.min(at + 8, rows.length - 1), PageUp: Math.max(at - 8, 0) }[e.key];
   if (to !== undefined && rows.length) { e.preventDefault(); at = (to + rows.length) % rows.length; markRow(); }
   else if (e.key === 'Enter') { e.preventDefault(); if (e.repeat || e.target === $('back')) { if (!e.repeat) menuBack(); } else if (filled) useRow(rows[at]); else go = true; }
@@ -923,6 +924,7 @@ const MORE = {
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
     !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
+    allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: S.busy, run: () => deleteChat() },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
 };
 const mainRows = () => [
@@ -1403,7 +1405,37 @@ const when = t => { const d = date(t); return isNaN(d) ? String(t) : `${day(d)} 
 const chatRow = withDay => c => ({
   name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: S.busy,
   async run() { if (await act({ do: 'resume', name: c.name })) { follow = true; toBottom(); } },
+  bin: () => deleteChat(c.name),
 });
+/** A row of a list with its button to delete the chat, seen at the pointer and at the keyboard. */
+const withBin = (r, row) => r.bin ? h('div.chat', { role: 'none' }, row, h('button.icon.bin', { 'aria-label': `Delete the chat ${r.name}`, title: 'Delete this chat', tabIndex: -1, onclick: r.bin }, icon('bin'))) : row;
+const fileList = files => h('ul.paths', {}, ...files.map(f => h('li', {}, h('code', {}, f.path), f.why && h('span', {}, f.why))));
+/** Without a name: the open chat. Which files may go is decided by kestrel, here they are only shown. */
+async function deleteChat(name = '') {
+  let c;
+  try { c = await get('chat_files', { name }); } catch (e) { return say(e.message, true); }
+  const can = c.files.filter(f => !f.why), stay = c.files.filter(f => f.why);
+  const pick = (id, text, on) => h('label.switch', {}, h('input', { type: 'radio', name: 'chat-files', id, checked: on }), text);
+  const note = c.list === 'none' ? 'This chat has no list of its files. Only the chat is deleted.'
+    : [!c.files.length && 'Qwen wrote no new files in this chat.', c.list === 'part' && 'A part of this chat is from an older kestrel and has no list of its files.', 'Files made by shell commands are not listed and stay.'].filter(Boolean).join(' ');
+  const code = c.code && h('p', {}, 'Code that was only shown in the chat goes with it. To keep it, cancel and ask Qwen to save it as a file first.');
+  const yes = h('button.btn.bad', {}, 'Delete chat');
+  const d = dialog('Delete this chat?', [h('p', {}, c.title), code,
+    can.length && h('div.keep', { role: 'radiogroup', 'aria-label': 'Files of this chat' }, pick('files-keep', 'Keep the files', true), pick('files-go', 'Also delete the files (they go to the trash)')),
+    can.length && h('h3', {}, plural(can.length, 'file') + ' from this chat'), can.length && fileList(can),
+    stay.length && h('h3', {}, plural(stay.length, 'file') + ' that cannot be deleted here'), stay.length && fileList(stay), h('p.soft', {}, note)].filter(Boolean), [yes]);
+  $('box-foot').lastChild.focus();
+  yes.onclick = async () => {
+    const files = $('files-go')?.checked ? can.map(f => f.id) : [];
+    d.close();
+    let r;
+    try { r = await post({ do: 'delete_chat', name: c.name, mark: c.mark, files }); } catch (e) { return say(e.message, true); }
+    // first the lists, so that the keyboard is at a row that exists when the dialog closes
+    await fillShelf();
+    if (menu.open) { await fillMenu(at); find.focus(); } else if (document.activeElement === document.body) input.focus();
+    if (r.kept?.length) dialog('Chat deleted', [h('p', {}, r.text), fileList(r.kept)]); else say(r.text);
+  };
+}
 const CHATS = {
   find: 'Search all chats',
   slow: true,
@@ -1512,13 +1544,17 @@ $('chats').onclick = () => {
 $('new').onclick = () => newChat();
 
 let shelfNo = 0;
+const shelfRows = () => [...$('shelf-list').querySelectorAll('button:not(.bin)')];
+const shelfAt = e => shelfRows().indexOf(e.matches('.bin') ? e.previousSibling : e);
+/** Tab goes to this row, and from there to its button. */
+function shelfStop(row) { for (const b of $('shelf-list').querySelectorAll('button')) b.tabIndex = b === row || (b.matches('.bin') && b.previousSibling === row) ? 0 : -1; }
 async function fillShelf() {
   if (shelf.hidden) return;
   const no = ++shelfNo, q = $('shelf-find').value.trim(), inVm = vm();
   $('shelf-find').hidden = inVm;
   $('shelf-note').textContent = inVm ? NOT_SAVED : '';
   $('shelf-save').hidden = !inVm || !S.turns || !!S.busy;
-  const item = (r, on) => h('button', { onclick: () => { if (!on && !r.off) r.run(); }, title: r.title || r.name, 'aria-current': on ? 'true' : null, 'aria-disabled': r.off ? 'true' : null, tabIndex: -1 }, h('span', {}, r.name));
+  const item = (r, on) => withBin(r, h('button', { onclick: () => { if (!on && !r.off) r.run(); }, title: r.title || r.name, 'aria-current': on ? 'true' : null, 'aria-disabled': r.off ? 'true' : null, tabIndex: -1 }, h('span', {}, r.name)));
   let out;
   try {
     if (inVm) {
@@ -1527,7 +1563,7 @@ async function fillShelf() {
       if (!dossiers.length) out.push(h('p', {}, 'Nothing saved yet.'));
     } else {
       const { chats } = await get('chats', { q });
-      const open = !q && chatTitle ? [item({ name: chatTitle }, true)] : [];
+      const open = !q && chatTitle ? [item({ name: chatTitle, bin: S.turns > 0 && (() => deleteChat()) }, true)] : [];
       out = open.length ? [h('h3', {}, 'Today'), ...open] : [];
       let last = open.length ? 'Today' : '';
       for (const c of chats) {
@@ -1539,24 +1575,24 @@ async function fillShelf() {
     }
   } catch (e) { out = inVm ? [] : [h('p', {}, e.message)]; }
   if (no !== shelfNo) return;
-  const list = $('shelf-list'), old = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+  const list = $('shelf-list'), old = shelfAt(document.activeElement);
   list.replaceChildren(...out);
-  const all = [...list.querySelectorAll('button')], stop = all[Math.max(0, old)];
-  if (stop) stop.tabIndex = 0;
+  const all = shelfRows(), stop = all[Math.max(0, Math.min(old, all.length - 1))];
+  if (stop) shelfStop(stop);
   if (old >= 0) (stop || $('new')).focus();
 }
 let shelfTimer = 0;
 $('shelf-find').oninput = () => { clearTimeout(shelfTimer); shelfTimer = setTimeout(fillShelf, 180); };
 $('shelf-save').onclick = () => saveDossier();
 shelf.addEventListener('keydown', e => {
-  const f = $('shelf-find'), all = [...$('shelf-list').querySelectorAll('button')], i = all.indexOf(document.activeElement);
+  const f = $('shelf-find'), all = shelfRows(), i = shelfAt(e.target);
   if (e.key === 'Escape' && f.value) { e.preventDefault(); e.stopPropagation(); f.value = ''; f.focus(); return fillShelf(); }
   const to = i < 0 ? e.key === 'ArrowDown' && e.target === f ? 0 : undefined : { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
   if (to === undefined) return;
   e.preventDefault();
   if (to < 0) return f.hidden ? undefined : f.focus();
   if (!all[to]) return;
-  for (const b of all) b.tabIndex = b === all[to] ? 0 : -1;
+  shelfStop(all[to]);
   all[to].focus();
 });
 

@@ -155,13 +155,20 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #shelf-note:empty { display: none; }
 #shelf-list { flex: 1; min-height: 0; overflow: auto; margin: 4px -10px 0; padding: 0 10px 16px; }
 #shelf h3 { margin: 16px 10px 4px; font-size: 11.5px; font-weight: 500; letter-spacing: .05em; text-transform: uppercase; color: var(--soft); }
-#shelf-list button { display: block; width: 100%; padding: 5px 10px; }
+#shelf-list button:not(.bin) { display: block; width: 100%; padding: 5px 10px; }
 #shelf-list button span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #shelf-list button:hover { background: color-mix(in srgb, var(--tint) 60%, transparent); }
 #shelf-list button:focus-visible { outline-offset: -2px; }
 #shelf-list [aria-current] { background: var(--tint); font-weight: 500; }
 #shelf-list [aria-disabled] { cursor: default; color: var(--soft); }
 #shelf-list p { padding: 6px 10px; color: var(--soft); }
+/* The button to delete a chat lies over the end of its row, which makes room only while it is seen. */
+.chat { position: relative; }
+.chat .bin { position: absolute; right: 2px; top: 50%; translate: 0 -50%; width: 28px; height: 26px; }
+.chat .bin svg { width: 15px; height: 15px; }
+.chat .bin:hover { color: var(--bad); }
+.chat > .row { padding-right: 38px; }
+#shelf-list .chat:is(:hover, :focus-within) > :first-child { padding-right: 34px; }
 
 /* ---- the conversation: a page to read ---- */
 #log > * { margin-top: 12px; }
@@ -221,6 +228,7 @@ details.now > summary::after { margin-left: 8px; vertical-align: 1px; }
 .dusk .last .save { display: inline; opacity: 1; order: -1; }
 @media (hover: hover) {
   :is(.after, .diff, .question) > .act { opacity: 0; transition: opacity .12s; }
+  .chat:not(:hover, :focus-within) .bin { opacity: 0; }
   :is(.answer:hover > .after, .diff:hover, .question:hover) > .act, .act:focus-visible { opacity: 1; }
 }
 .code { border: 1px solid var(--hair); border-radius: 8px; overflow: hidden; background: var(--well); }
@@ -304,6 +312,12 @@ dialog h2 { font-size: 18px; font-weight: 500; padding: 18px 22px 0; overflow-wr
 dialog .body { padding: 10px 22px 4px; overflow: auto; }
 dialog .body > * + * { margin-top: 12px; }
 #box-body > p { white-space: pre-line; overflow-wrap: anywhere; }
+#box-body .soft { color: var(--soft); font-size: 14px; }
+#box-body .paths { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.paths li + li { margin-top: 6px; }
+.paths code { font: 13.5px var(--code); overflow-wrap: anywhere; }
+.paths span { display: block; color: var(--soft); }
+.keep { display: grid; gap: 6px; justify-items: start; }
 dialog h3 { font-size: 16px; font-weight: 500; }
 #box-body input[type=text] { width: 100%; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--sheet); }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 22px 18px; }

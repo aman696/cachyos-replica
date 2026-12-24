@@ -201,6 +201,22 @@ impl Desk {
                 rules::chats(&self.app.cfg).map_err(status(403))?;
                 self.app.open_chat(&name).map(|()| Told::Done).map_err(status(404))?
             }
+            Ask::DeleteChat { name, mark, files } => {
+                let m = crate::ui::app::rules::chats(&app.cfg).map_err(status(403))?.clone();
+                let open = m.is_open(&name);
+                // a turn that runs is on no list yet, and it can use the files of another chat
+                if open || files {
+                    self.idle()?;
+                }
+                if open && !self.app.queued().is_empty() {
+                    return refuse(409, "Messages are waiting in this chat. Remove them first.");
+                }
+                m.delete_chat(&name, &mark).map_err(status(409))?;
+                if open {
+                    return self.send("/clear", w);
+                }
+                Told::Done
+            }
             Ask::SaveDossier(name) => {
                 self.idle()?;
                 rules::dossiers(&self.app.cfg).map_err(status(403))?;
