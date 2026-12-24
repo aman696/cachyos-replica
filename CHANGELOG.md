@@ -7,6 +7,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel reads project instructions also from `KESTREL.md` and `.kestrel.md`. Per folder the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md`, `CLAUDE.md` counts.
 - `kestrel gui`: Edit on a question asks it again in other words, and Regenerate makes the last answer again. The turns after it leave the chat, also the saved one in laptop mode; files that Qwen changed stay as they are. Text from the web stays known for the chat, also when its first question is changed.
 - kestrel: a message sent while Qwen works waits in a queue (at most 5) and starts by itself when the answer is done. After a stop or an error nothing starts: the messages go back into the input. In the terminal, Up on an empty line takes the newest one back; in `kestrel gui` each has a button to change or remove it. `/stop` works like Esc.
 

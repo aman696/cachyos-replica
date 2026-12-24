@@ -1,4 +1,5 @@
-//! What Qwen knows about the project from the start of a laptop chat: its AGENTS.md or CLAUDE.md and the git status.
+//! What Qwen knows about the project from the start of a laptop chat: its instructions (KESTREL.md, AGENTS.md
+//! or CLAUDE.md) and the git status.
 
 use crate::sanitize::clean;
 use std::fs::File;
@@ -9,6 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+/// Files with instructions. Only the first one that a folder has is read, so a project can have its own for kestrel.
+const DOCS: [&str; 4] = ["KESTREL.md", ".kestrel.md", "AGENTS.md", "CLAUDE.md"];
 /// Bytes of instructions, all files together.
 const DOC_CAP: usize = 12_000;
 const STATUS_LINES: usize = 40;
@@ -19,7 +22,7 @@ pub fn context(cwd: &Path) -> String {
     let mut dirs: Vec<&Path> = root.into_iter().chain([cwd]).collect();
     dirs.dedup();
     let docs: Vec<PathBuf> =
-        dirs.iter().filter_map(|d| ["AGENTS.md", "CLAUDE.md"].iter().map(|n| d.join(n)).find(|f| f.is_file())).collect();
+        dirs.iter().filter_map(|d| DOCS.iter().map(|n| d.join(n)).find(|f| f.is_file())).collect();
     let mut out = String::new();
     for f in &docs {
         let cap = DOC_CAP / docs.len();
@@ -104,6 +107,28 @@ mod tests {
         let c = context(&d);
         assert_eq!(c.matches("Root rule").count(), 1);
         assert!(c.matches("?? ").count() <= STATUS_LINES && c.contains("more"), "{}", c);
+    }
+
+    #[test]
+    fn the_first_file_with_instructions_counts_in_each_folder() {
+        let d = dir("order");
+        // from the last to the first: each one takes the place of those before it
+        for name in DOCS.iter().rev() {
+            fs::write(d.join(name), format!("rule of {}.", name)).unwrap();
+            let c = context(&d);
+            assert!(c.contains(&format!("rule of {}.", name)) && c.matches("rule of").count() == 1, "{}", c);
+        }
+        // a folder with that name is not a file with instructions
+        fs::remove_file(d.join("KESTREL.md")).unwrap();
+        fs::create_dir(d.join("KESTREL.md")).unwrap();
+        assert!(context(&d).contains("rule of .kestrel.md."));
+        // the working folder chooses for itself, and the caps are the same
+        fs::create_dir(d.join(".git")).unwrap();
+        fs::write(d.join("sub/AGENTS.md"), "rule of sub.").unwrap();
+        fs::write(d.join(".kestrel.md"), "x".repeat(50_000)).unwrap();
+        let c = context(&d.join("sub"));
+        assert!(c.contains("rule of sub.") && c.contains("cut after 6000 bytes") && !c.contains("rule of AGENTS.md"), "{}", c.len());
+        assert_eq!(DOCS, ["KESTREL.md", ".kestrel.md", "AGENTS.md", "CLAUDE.md"]);
     }
 
     #[test]

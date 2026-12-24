@@ -59,6 +59,8 @@ Inside kestrel:
 
 Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`. VM modes keep only the answers you save (in `vm/dossiers/` there); their research files are deleted after each answer.
 
+In laptop mode a new chat starts with the project's own instructions: from the root of the git repository and from the working folder, the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md` and `CLAUDE.md` that is there (12,000 bytes together). `KESTREL.md` is for rules that only kestrel should follow.
+
 ## Install
 
 ```bash
