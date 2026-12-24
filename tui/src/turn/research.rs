@@ -348,10 +348,14 @@ mod tests {
     fn vm_mode_saves_nothing_and_offers_no_laptop_tools() {
         for abliterated in [false, true] {
             let port = mock_server(vec![done(DIRECT, 0), done("Paris.", 0)]);
-            let cfg = Config { abliterated, chat: false, ..mem_cfg("vm", port) };
+            let mut cfg = Config { abliterated, chat: false, ..mem_cfg("vm", port) };
             cfg.memory.as_ref().unwrap().remember("secret-plan", "Laptop only.").unwrap();
+            let (m, embedded) = cfg.memory.take().unwrap().with_fake("a", |_, v| Ok(v), Some(Duration::ZERO));
+            cfg.memory = Some(m);
             let evs = events(&cfg, "capital of France?", &[]);
             assert!(matches!(evs.last(), Some(TurnEvent::Finished { answer, .. }) if answer == "Paris."), "{:?}", evs);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(embedded.lock().unwrap().is_empty(), "the embedder gets nothing of a VM mode");
             assert!(!cfg.memory.as_ref().unwrap().recall("Paris").contains("France"), "nothing saved");
             let req = summary_request(&cfg, Think::Low, &chat_msgs(&cfg, &long_history(3)), &[], 3);
             assert!(!req.contains("secret-plan") && !req.contains("\"tools\"") && !req.contains("bash"), "{}", &req[..300]);

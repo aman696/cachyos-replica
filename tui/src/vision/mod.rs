@@ -27,7 +27,7 @@ use std::time::Duration;
 pub const IMAGE_CAP: u64 = 32 * 1024 * 1024;
 pub(crate) const GIB: u64 = 1 << 30;
 /// What must stay free beside a helper (AGENTS.md).
-const KEEP_FREE: u64 = 3 * GIB / 2;
+pub(crate) const KEEP_FREE: u64 = 3 * GIB / 2;
 const CLI: &str = "llama-mtmd-cli";
 /// Most characters taken from one image.
 const TEXT_MAX: usize = 12_000;
@@ -314,6 +314,10 @@ impl Temp {
         // fails if somebody else made it before
         fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("{}: {}", d.display(), e))?;
         Ok(Temp(d))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 
     pub fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {

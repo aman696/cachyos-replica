@@ -4,6 +4,7 @@
 use super::index::find;
 use super::made::{list_json, listed, own, Wrote};
 use super::secrets::redact;
+use super::vectors::fused;
 use super::words::search_words;
 use super::{cut, Memory};
 use crate::harness::{iso_utc, Turn};
@@ -54,13 +55,15 @@ impl Memory {
         self.digests().into_iter().take(n).collect()
     }
 
-    /// The saved chats that fit these words best, also by their summary. A word counts by its best place in the chat.
+    /// The saved chats that fit these words best, or are near to them in meaning, also by their summary. A word counts by its
+    /// best place in the chat, and so does the meaning.
     pub fn find_chats(&self, query: &str) -> Vec<Chat> {
         self.best_chats(query, CHATS_LISTED)
     }
 
     pub fn best_chats(&self, query: &str, n: usize) -> Vec<Chat> {
         let words = search_words(query);
+        let asked = if words.is_empty() { None } else { self.asked(query) };
         let scores = self.indexed(|c| {
             let mut chat = c.prepare("SELECT chat_id FROM turns WHERE rowid = ?")?;
             let mut v: HashMap<String, BTreeMap<usize, f64>> = HashMap::new();
@@ -71,12 +74,27 @@ impl Memory {
                     *best = best.max(*s);
                 }
             }
-            Ok(v)
+            let mut near: HashMap<String, f64> = HashMap::new();
+            for n in asked.as_ref().map_or(Ok(Vec::new()), |a| a.near(c))?.into_iter().filter(|n| !n.note) {
+                near.entry(n.chat).or_insert(n.fit); // the best one comes first
+            }
+            Ok((v, near))
         });
-        let scores = scores.unwrap_or_default();
-        let mut v: Vec<(f64, Chat)> = self.digests().into_iter().filter_map(|c| Some((scores.get(&c.name)?.values().sum(), c))).collect();
-        v.sort_by(|a, b| b.0.total_cmp(&a.0)); // of equals the newest stays first
-        v.into_iter().map(|x| x.1).take(n).collect()
+        self.embed_later();
+        let (scores, near) = scores.unwrap_or_default();
+        let all = self.digests();
+        let ranked = |score: &dyn Fn(&str) -> Option<f64>| {
+            let mut v: Vec<(f64, String)> = all.iter().filter_map(|c| Some((score(&c.name)?, c.name.clone()))).collect();
+            v.sort_by(|a, b| b.0.total_cmp(&a.0)); // of equals the newest stays first
+            v.into_iter().map(|x| x.1).collect::<Vec<_>>()
+        };
+        let mut names = ranked(&|c| Some(scores.get(c)?.values().sum()));
+        if !near.is_empty() {
+            let places = fused([names, ranked(&|c| near.get(c).copied())]);
+            names = ranked(&|c| places.get(c).copied());
+        }
+        let mut chats: HashMap<String, Chat> = all.into_iter().map(|c| (c.name.clone(), c)).collect();
+        names.iter().take(n).filter_map(|c| chats.remove(c)).collect()
     }
 
     /// The titles of the newest chats, for the start of a chat. Only words of the user: an answer or a summary can hold
@@ -197,6 +215,7 @@ impl Memory {
         let file = self.root.join("chats").join(&self.chat);
         self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| format!("{}: {}", file.display(), e))?;
         self.reindex();
+        self.embed_later();
         Ok(())
     }
 }

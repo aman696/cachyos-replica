@@ -5,11 +5,16 @@
 
 mod chats;
 mod dossiers;
+mod embedder;
 mod index;
 mod made;
+pub(crate) mod meaning;
+#[cfg(test)]
+mod meaning_tests;
 mod recall;
 pub(crate) mod secrets;
 mod store;
+mod vectors;
 mod words;
 
 pub use chats::{Chat, IMAGE};
@@ -18,9 +23,11 @@ pub use made::{mark, Made, Wrote};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
+use meaning::Meaning;
 use secrets::secret_like;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use store::{slug, Note};
 use words::search_words;
 
@@ -37,6 +44,8 @@ pub struct Memory {
     /// What the newest chats were about, read at the same time.
     pub recent: String,
     db: index::Shared,
+    /// For the search by meaning; None: by words alone.
+    meaning: Option<Arc<Meaning>>,
 }
 
 pub fn tool_defs() -> Vec<Val> {
@@ -62,7 +71,7 @@ pub fn is_memory_tool(name: &str) -> bool {
 
 impl Memory {
     pub fn open(root: PathBuf) -> Self {
-        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new(), db: Default::default() };
+        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new(), db: Default::default(), meaning: Meaning::real() };
         m.new_chat();
         m
     }
@@ -123,6 +132,7 @@ impl Memory {
         }
         self.replace("memory", &file, &format!("{}\n", text.trim()))?;
         self.reindex();
+        self.embed_later();
         Ok(format!("Saved as {}.", slug(name)))
     }
 

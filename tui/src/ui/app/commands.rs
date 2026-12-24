@@ -89,6 +89,9 @@ impl App {
                 }
                 let note = if was_chat && !self.history.is_empty() { ". New chat: what was said in laptop mode does not come along" } else { "" };
                 if was_chat {
+                    if let Some(m) = &self.cfg.memory {
+                        m.stop_embedding();
+                    }
                     self.new_chat();
                 }
                 self.cfg.force_net = n.map(str::to_string);
@@ -210,6 +213,17 @@ mod tests {
             enter(&mut a, "/mode dark");
             assert_eq!(a.history.len(), 1);
         }
+    }
+
+    #[test]
+    fn the_embedder_ends_when_the_chat_goes_into_the_vm() {
+        let mut a = app(false, true, "leaveembed");
+        let (m, calls) = a.cfg.memory.take().unwrap().with_fake("a", |_, v| Ok(v), Some(std::time::Duration::from_millis(300)));
+        a.cfg.memory = Some(m);
+        a.cfg.mem().unwrap().remember("power", "Three cells.").unwrap();
+        enter(&mut a, "/mode dark");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(!a.cfg.chat && calls.lock().unwrap().is_empty());
     }
 
     #[test]

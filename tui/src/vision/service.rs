@@ -2,6 +2,7 @@
 //! and a time limit, or as a plain child where systemd gives no such service. It never sees the NVIDIA card: no CUDA device,
 //! and no Vulkan device, or with `run_with` those of Mesa's driver for AMD only.
 //! MemoryMax does not count what the graphics chip takes from the RAM, so `run_with` also watches the free memory.
+//! `stay` starts one that stays and is asked over a socket (memory/embedder.rs).
 
 use super::KEEP_FREE;
 use crate::web::Group;
@@ -9,7 +10,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -36,6 +37,14 @@ pub(crate) struct Out {
 /// Options that every service here has; without the last one systemd would replace $X in the arguments.
 const SERVICE: [&str; 11] =
     ["--user", "--quiet", "--wait", "--pipe", "--collect", "--working-directory=/", "-p", "PrivateNetwork=yes", "-p", "NoNewPrivileges=yes", "--expand-environment=no"];
+
+/// More options for a helper that stays: no device files of any graphics card, and the CPU only when nobody else wants it
+/// (`nice` counts only inside of a service).
+const STAYS: [&str; 4] = ["-p", "PrivateDevices=yes", "-p", "CPUWeight=10"];
+
+/// Starts the program behind the folder $1 and ends it when the input ends: the other end of that pipe is in kestrel, so the
+/// program goes with it, also after a crash. Then nobody else is there to remove the folder with the socket.
+const TIED: &str = r#"d=$1; shift; exec 3<&0; "$@" </dev/null 3<&- & p=$!; { cat <&3 >/dev/null; kill -9 $p; } & wait $p; rm -f -- "$d"/*.sock; rmdir -- "$d""#;
 
 /// Can such a service run here? Asked once.
 fn service_works() -> bool {
@@ -98,23 +107,59 @@ pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, Stri
     run_in(job, cancel, false, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"], None)
 }
 
-/// `pass`: variables of our own environment that the helper gets too.
-fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<Chip>) -> Result<Out, String> {
-    let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
+/// A helper that `stay` has started. It ends when this is dropped.
+pub(crate) struct Stays {
+    running: Running,
+    /// Never written to; see TIED.
+    _input: Option<ChildStdin>,
+}
+
+impl Stays {
+    /// Has it ended by itself?
+    pub(crate) fn ended(&mut self) -> bool {
+        let ended = self.running.client.as_ref().and_then(crate::pdf::exited).is_some();
+        if ended {
+            self.running.unit = None;
+        }
+        ended
+    }
+}
+
+/// Start a helper that makes a socket in the private folder `dir`. It runs on the CPU, and only as a service: it gets the
+/// user's own texts, so without a way to take the network from it there is none. (`service` is false in tests only.)
+pub(crate) fn stay(job: &Job, dir: &Path, service: bool) -> Result<Stays, String> {
+    if service && !service_works() {
+        return Err("systemd gives no service without network here".into());
+    }
+    let unit = service.then(unit_name);
+    let mut cmd = command(unit.as_deref(), job.mem, job.limit, &STAYS, None);
+    cmd.args(["sh", "-c", TIED, "sh"]).arg(dir).args(["nice", "-n", "10"]).arg(job.prog).args(&job.args);
+    cmd.current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    let mut group = Group(cmd.spawn().map_err(|e| e.to_string())?);
+    let input = group.0.stdin.take();
+    Ok(Stays { running: Running { client: Some(group), unit }, _input: input })
+}
+
+fn unit_name() -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let unit = service.then(|| format!("kestrel-helper-{}-{}-{}.service", std::process::id(), nanos(), N.fetch_add(1, Ordering::SeqCst)));
-    let mut cmd = Command::new(if service { "systemd-run" } else { "env" });
-    if let Some(u) = &unit {
+    format!("kestrel-helper-{}-{}-{}.service", std::process::id(), nanos(), N.fetch_add(1, Ordering::SeqCst))
+}
+
+/// All that stands before the program: the service, if there is one, with `more` options, and an environment that shows no
+/// graphics card but the one of `icd`.
+fn command(unit: Option<&str>, mem: u64, limit: Duration, more: &[&str], icd: Option<&Path>) -> Command {
+    let mut cmd = Command::new(if unit.is_some() { "systemd-run" } else { "env" });
+    if let Some(u) = unit {
         // RuntimeMaxSec: it ends also if kestrel is killed
-        cmd.args(SERVICE).arg(format!("--unit={}", u)).arg("-p").arg(format!("MemoryMax={}", job.mem)).args(["-p", "MemorySwapMax=0", "-p"]);
-        cmd.arg(format!("RuntimeMaxSec={}", job.limit.as_secs() + 10)).args(["--", "env"]);
+        cmd.args(SERVICE).args(more).arg(format!("--unit={}", u)).arg("-p").arg(format!("MemoryMax={}", mem)).args(["-p", "MemorySwapMax=0", "-p"]);
+        cmd.arg(format!("RuntimeMaxSec={}", limit.as_secs() + 10)).args(["--", "env"]);
     }
     // -ngl 0 alone still lets the engine reserve memory on a GPU that it can see
     cmd.args(["-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C.UTF-8", "CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES="]);
     match icd {
         // without a driver file the Vulkan loader starts every driver, NVIDIA's too, even if no device is wanted
         None => cmd.args(["GGML_VK_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/nonexistent", "VK_ICD_FILENAMES=/nonexistent"]),
-        Some((file, _)) => {
+        Some(file) => {
             for k in ["VK_DRIVER_FILES=", "VK_ICD_FILENAMES="] {
                 // the second is the name in older loaders
                 let mut var = OsString::from(k);
@@ -125,6 +170,14 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Opt
             cmd.arg("MESA_SHADER_CACHE_DISABLE=1")
         }
     };
+    cmd
+}
+
+/// `pass`: variables of our own environment that the helper gets too.
+fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<Chip>) -> Result<Out, String> {
+    let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let unit = service.then(unit_name);
+    let mut cmd = command(unit.as_deref(), job.mem, job.limit, &[], icd.map(|i| i.0));
     for k in pass {
         if let Some(v) = std::env::var_os(k) {
             let mut var = OsString::from(format!("{}=", k));
@@ -255,6 +308,55 @@ mod tests {
                 assert_eq!(go(&f, &[], 30, &stop, service).unwrap_err(), "stopped");
             });
             assert!(dead(&f), "{}", service);
+        }
+    }
+
+    /// Start the fake `helper` with a socket folder of its own.
+    fn stays(f: &Fakes, service: bool) -> (Stays, std::path::PathBuf) {
+        let dir = f.0.join("sock");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("x.sock"), "").unwrap();
+        let job = Job { prog: &f.0.join("helper"), args: vec!["a b".into(), "$HOME".into()], limit: Duration::from_secs(50), mem: 64 << 20 };
+        let s = stay(&job, &dir, service).unwrap();
+        for _ in 0..100 {
+            if !f.read("pid").trim().is_empty() {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        (s, dir)
+    }
+
+    #[test]
+    fn a_helper_that_stays_gets_no_network_and_no_graphics_card() {
+        for service in ways() {
+            let f = Fakes::new(&format!("stay-env-{}", service))
+                .add("helper", "{ printf '%s|' \"$@\"; env | sort; ls /sys/class/net; ls -d /dev/nvidia* /dev/dri; grep NoNewPrivs /proc/self/status; cd /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat memory.max memory.swap.max; } > $D/seen 2>/dev/null; echo $$ > $D/pid; sleep 60");
+            let (s, _) = stays(&f, service);
+            let seen = f.read("seen");
+            for line in ["CUDA_VISIBLE_DEVICES=", "HIP_VISIBLE_DEVICES=", "GGML_VK_VISIBLE_DEVICES=", "VK_DRIVER_FILES=/nonexistent", "VK_ICD_FILENAMES=/nonexistent"] {
+                assert!(seen.lines().any(|l| l.ends_with(line)), "{} in {}", line, seen);
+            }
+            assert!(seen.starts_with("a b|$HOME|") && !seen.contains("XDG_RUNTIME_DIR"), "{}", seen);
+            if service {
+                // only the loopback device, no file of a card
+                assert!(seen.contains("\nlo\nNoNewPrivs:\t1\n67108864\n0\n") && !seen.contains("/dev/"), "{}", seen);
+            }
+            drop(s);
+            assert!(dead(&f), "{}", service);
+        }
+    }
+
+    #[test]
+    fn a_helper_that_stays_ends_with_kestrel() {
+        for service in ways() {
+            let f = Fakes::new(&format!("stay-end-{}", service)).add("helper", "echo $$ > $D/pid; exec sleep 60");
+            let (mut s, dir) = stays(&f, service);
+            assert!(!s.ended());
+            // all that is left of a kestrel that was killed: its end of the pipe is closed
+            s._input = None;
+            assert!(dead(&f) && !dir.exists(), "{}", service);
+            assert!((0..60).any(|_| { std::thread::sleep(POLL); s.ended() }), "{}", service);
         }
     }
 }

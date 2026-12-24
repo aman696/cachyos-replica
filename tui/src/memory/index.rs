@@ -1,10 +1,11 @@
 //! `memory.db`: a full-text index (SQLite FTS5) of the notes and saved chats. The files stay the only truth: the index is
 //! compared with them before every search, and made again if it is missing, broken or from another version. If it cannot
-//! be used at all (locked, read-only folder), one in memory does the same for that search.
+//! be used at all (locked, read-only folder), one in memory does the same for that search. The table `embeddings` belongs to
+//! vectors.rs.
 
 use super::chats::title;
 use super::secrets::redact;
-use super::Memory;
+use super::{vectors, Memory};
 use crate::harness::{iso_utc, Turn};
 use crate::json;
 use crate::sanitize;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Raise it when the tables or what is written into them change: older files are then made again.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const TABLES: &str = "
     CREATE VIRTUAL TABLE notes USING fts5(name, text, updated_ts UNINDEXED, tokenize='porter unicode61');
     CREATE VIRTUAL TABLE turns USING fts5(chat_id UNINDEXED, turn_idx UNINDEXED, ts UNINDEXED, user_text, assistant_text, tools_text, tokenize='porter unicode61');
@@ -27,6 +28,8 @@ const TABLES: &str = "
     CREATE VIRTUAL TABLE note_places USING fts5vocab(notes, 'instance');
     CREATE TABLE chat_digests(chat_id TEXT PRIMARY KEY, updated_ts INTEGER, title TEXT, summary TEXT, turn_count INTEGER);
     CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, first_row INTEGER, last_row INTEGER);
+    CREATE TABLE embeddings(id INTEGER PRIMARY KEY, path TEXT, turn INTEGER, mark TEXT, model TEXT, size INTEGER, start INTEGER, vector BLOB);
+    CREATE INDEX embeddings_key ON embeddings(path, turn, mark, model, size);
     INSERT INTO notes(notes, rank) VALUES('secure-delete', 1);
     INSERT INTO turns(turns, rank) VALUES('secure-delete', 1);";
 /// The row of a chat that holds its summary: found by `/resume`, not by `recall`.
@@ -40,8 +43,10 @@ pub(super) type Shared = Arc<Mutex<Option<Connection>>>;
 pub(super) struct Hit {
     pub(super) note: bool,
     pub(super) row: i64,
-    /// By word: how well it fits, rare words count more.
+    /// By word: how well it fits, rare words count more. Empty: found by its meaning only.
     pub(super) words: BTreeMap<usize, f64>,
+    /// Where the part with the near meaning begins, in characters.
+    pub(super) start: usize,
 }
 
 impl Hit {
@@ -53,6 +58,17 @@ impl Hit {
 impl Memory {
     /// Run a query on an index that is up to date with the files.
     pub(super) fn indexed<T>(&self, f: impl Fn(&Connection) -> Result<T>) -> Result<T> {
+        if let Some(v) = self.on_file(&f) {
+            return Ok(v);
+        }
+        let mut c = Connection::open_in_memory()?;
+        c.execute_batch(TABLES)?;
+        sync(&mut c, &self.root)?;
+        f(&c)
+    }
+
+    /// The same, but only with the index that is kept. None: it cannot be used now.
+    pub(super) fn on_file<T>(&self, f: impl Fn(&Connection) -> Result<T>) -> Option<T> {
         let file = self.root.join("memory.db");
         let mut shared = self.db.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..2 {
@@ -61,7 +77,7 @@ impl Memory {
             }
             let Some(c) = shared.as_mut() else { break };
             match sync(c, &self.root).and_then(|_| f(c)) {
-                Ok(v) => return Ok(v),
+                Ok(v) => return Some(v),
                 Err(e) if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::Unknown)) => {
                     *shared = None;
                     let _ = fs::remove_file(&file);
@@ -69,11 +85,7 @@ impl Memory {
                 Err(_) => break, // another kestrel writes, or the disk is full
             }
         }
-        drop(shared);
-        let mut c = Connection::open_in_memory()?;
-        c.execute_batch(TABLES)?;
-        sync(&mut c, &self.root)?;
-        f(&c)
+        None
     }
 
     /// After a file was changed. If it fails, the next search does it.
@@ -148,16 +160,20 @@ fn sync(c: &mut Connection, root: &Path) -> Result<()> {
         t.execute(&format!("DELETE FROM {} WHERE rowid BETWEEN ? AND ?", table), [first, last])?;
         t.execute("DELETE FROM chat_digests WHERE chat_id = ?", [chat_id(path)])?;
         t.execute("DELETE FROM files WHERE path = ?", [path])?;
+        if !new.contains_key(path) {
+            t.execute("DELETE FROM embeddings WHERE path = ?", [path])?;
+        }
     }
     for (path, (size, mtime)) in new.iter().filter(|(p, v)| old.get(*p) != Some(v)) {
         let text = String::from_utf8_lossy(&fs::read(root.join(path)).unwrap_or_default()).into_owned();
         let (first, last) = if let Some(name) = path.strip_prefix("memory/") { add_note(&t, name.trim_end_matches(".md"), &text, *mtime)? } else { add_chat(&t, chat_id(path), &text, *mtime)? };
         t.execute("INSERT INTO files VALUES(?, ?, ?, ?, ?)", params![path, size, mtime, first, last])?;
+        vectors::keep_same(&t, path)?;
     }
     t.commit()
 }
 
-fn chat_id(path: &str) -> &str {
+pub(super) fn chat_id(path: &str) -> &str {
     path.trim_start_matches("chats/").trim_end_matches(".jsonl")
 }
 
@@ -246,7 +262,7 @@ pub(super) fn find(c: &Connection, words: &[String]) -> Result<Vec<Hit>> {
         let n = found.len() as f64;
         let rare = (1.0 + (size[0] + size[1] - n + 0.5) / (n + 0.5)).ln();
         for ((note, row), f) in found {
-            hits.entry((note, row)).or_insert_with(|| Hit { note, row, words: BTreeMap::new() }).words.insert(i, rare * f);
+            hits.entry((note, row)).or_insert_with(|| Hit { note, row, words: BTreeMap::new(), start: 0 }).words.insert(i, rare * f);
         }
     }
     Ok(hits.into_values().collect())
