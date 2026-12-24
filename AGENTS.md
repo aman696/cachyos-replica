@@ -29,7 +29,7 @@ Current state, decisions and next steps: [docs/HANDOFF.md](docs/HANDOFF.md) (sea
 - **`kestrel gui` (`tui/src/gui/`) controls the laptop, so its checks stay:** only 127.0.0.1, the key on every `/api` request, the checks of Host, Origin and Sec-Fetch-Site, previews only from the second port and in a sandbox, no script, link or HTML of a VM page in the browser, and a yes only for the question that is open. Refusals come from the same functions as those of the slash commands (`tui/src/ui/app/rules.rs`).
 - The memory limit of `bash` (`KESTREL_BASH_MEM`) stops runaway commands. It is not a sandbox; do not turn it into one.
 - kestrel stays **single-agent and single-slot**: no multi-agent Qwen, no `--slots 2`.
-- New crates are allowed in `tui/Cargo.toml` (Aman's decision, 2026-12-23): few, and only where they replace real work. Not `tokio`, `reqwest`, `serde`, `toml`, `tree-sitter` or vector/ONNX crates as direct dependencies. `json.rs`, `mcp/config.rs` and `schedule/config/parse.rs` stay hand-written. Commit `Cargo.lock`; after `cargo fetch`, builds and tests must work with `--offline`.
+- New crates are allowed in `tui/Cargo.toml` (Aman's decision, 2026-12-23): few, and only where they replace real work. Also allowed since 2026-12-24: `tree-sitter` with `tree-sitter-highlight` and the grammars for Rust, Python, C, C++, JavaScript and TypeScript, `image`, `portable-pty`, `cpal` and `hound`. Not `tokio`, `reqwest`, `serde`, `toml` or vector/ONNX crates as direct dependencies. `json.rs`, `mcp/config.rs`, `schedule/config/parse.rs` and the HTTP server of `kestrel gui` stay hand-written. Commit `Cargo.lock`; after `cargo fetch`, builds and tests must work with `--offline`.
 
 ## Resource limits for heavy runs
 
