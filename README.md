@@ -180,7 +180,7 @@ make lint        # ruff, shellcheck, clippy
 make test-kvm    # real VMs; needs the images and AC power
 ```
 
-`make check` also fails on a warning or a skipped test. On 2026-12-24 it ran 2,168 checks in 17 suites, 901 of them kestrel's Rust tests. GitHub Actions runs `make test` and `make lint` on every push, deepscout's tests in `search/` included.
+`make check` also fails on a warning or a skipped test. On 2026-12-24 it ran 2,202 checks in 17 suites, 921 of them kestrel's Rust tests. GitHub Actions runs `make test` and `make lint` on every push, deepscout's tests in `search/` included.
 
 `scripts/test-injection-kestrel.py` tests planted instructions against the live model; `make test` runs only its self-test (`--dry`). Results: [docs/HANDOFF.md](docs/HANDOFF.md#injection-test-in-kestrel).
 

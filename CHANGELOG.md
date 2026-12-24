@@ -8,7 +8,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ### Added
 - `make check`: all offline tests and the lint in one command. It fails on a warning or a skipped test too. `make test` now also runs the tests of the Tor window's page (Node), the live `pdftotext` test and the self-test of the injection test, and its last line counts checks, skips and warnings.
-- TODO-DAY2: Export Markdown; status and Reconnect of the Tor window.
+- `kestrel gui`: Export Markdown (menu: More) saves the present chat as a `.md` file: questions, answers and one line per step, without lines that look like a password or key. Laptop mode with all tools only; in a VM mode "save this as NAME" keeps the last answer.
+- `kestrel gui`: saved chats can be deleted. The files that Qwen made stay by default and are named with their paths; if you choose so, unchanged files that Qwen wrote in that chat go to the desktop trash. Chats from before this version have no list of their files, so there only the chat can go.
+- kestrel shows how much context is left before the chat is compacted, and how often that has happened: in the page below the input (a click tells more), in the terminal at the top right, and in `/status`.
+- `kestrel gui`: the Tor window shows its connection (Connecting…, Live, Disconnected) and offers Reconnect when it is lost or another tab took it. A ring marks the screen while it has the keyboard; a click outside or Esc twice releases all keys and buttons.
 - kestrel reads scanned PDFs, image files and pictures of windows with RapidOCR if it is installed (`KESTREL_RAPIDOCR_DIR`): small models on the CPU, about a second a page. Without it, PaddleOCR-VL (1.8 GB) reads them.
 - kestrel: Qwen chooses how a scan or an image file is read (`ocr` of the `read` tool): `text` (RapidOCR), `careful` (PaddleOCR-VL: formulas, handwriting, other scripts) or `picture` (Qwen3-VL describes a drawing, plot or photo). RapidOCR always comes first; a slow reader runs once a page and for about 2 minutes an answer, and what is still blank is reported as unreadable. The slow two bring the text of RapidOCR along, because they lose or invent numbers. If one of them gets stuck and repeats itself, that part is cut or marked. RapidOCR says when it was unsure, and keeps the columns of tables: an empty cell stays visible. If it is installed but the chosen model is not, it reads the page and Qwen is told.
 - kestrel: the image models can run on an AMD graphics chip (`KESTREL_VISION_DEVICE=vulkan`, `KESTREL_VISION_VK_ICD`, `KESTREL_VISION_CLI`). The CPU stays the default, and the NVIDIA card stays invisible to them.
@@ -23,6 +26,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 ### Changed
 - `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark (the default) and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
+
+### Fixed
+- `kestrel gui`: a mouse button pressed beside the Tor screen could stay pressed in the VM, and some versions of Node warned of too many abort listeners in its test.
+- deepscout runs on Python 3.11 again. A broken answer of the MiniCheck verifier no longer stops the check of a research run or counts as "0 flagged".
 
 ### Removed
 - The Pi coding agent: its VM image, `vm/examples/pi-agent.toml` and `cachy-research build`. `model = true` needs no extra disk any more; the tool profile `pi` is now `coding`.

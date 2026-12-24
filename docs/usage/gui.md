@@ -24,7 +24,9 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 - The start page offers the last chat and new results of tasks, or examples.
 - Code blocks have Copy and Preview in their top line. Copy under an answer, Edit at a question and Undo at a change appear when the mouse is over them, or with Tab.
 - **Edit** at one of your questions (only while Qwen does nothing): change the text and press Enter or Save & send; Shift+Enter makes a new line, Esc cancels. That question and everything below it leave the chat, and the new one is answered. Files that were changed stay as they are: Undo is separate. Not for questions with an image from `/see`, or for older ones that are now a summary.
-- TODO-DAY2: Export Markdown.
+- **Context left** stands below the input after the first answer, for example `Context 62 % left, compacted 2×`. At 0 % kestrel sums up the older part of the chat by itself. A click shows the tokens and Sum up now. Right after that the number is missing until the next answer; a chat that you open again starts at 0 times, because its turns are loaded whole.
+- **Export Markdown** (menu: More) downloads the present chat as a `.md` file: questions, answers and one line per step. Lines that look like a password or key are left out. What Qwen is still working on is not in it. Only in laptop mode with all tools.
+- **Delete a chat** with the bin beside it in the list, or the open one in the menu under More. **Keep the files** is chosen at first: only the chat goes, and you see where its files are. **Also delete the files** moves them to the trash of your desktop, but only files that Qwen wrote new in that chat and that nobody changed since. Files made by shell commands are not listed and stay. Code that was only shown in the chat goes with it: ask Qwen to save it first.
 - **Regenerate** under the last answer, or menu: More, Answer the last question again: the answer is removed and made again.
 
 ## The side panel
@@ -45,7 +47,7 @@ Attach files with `@path` as on the screen, or put them into the page. Uploads a
 - The page is only on this machine (127.0.0.1). The address in the terminal works once and for 2 minutes; Enter in the terminal prints a new one. **Whoever opens it first controls kestrel, and in laptop mode that is your laptop.** Do not share it.
 - The browser is opened through a small private file, because other programs can see the arguments of `xdg-open`.
 - **Open in Tor** (VM modes) shows a page in the real Tor Browser, which runs in a throwaway VM of its own. Pictures and scripts are off until you switch them on, and nothing filters pictures. Qwen does not see it, nothing is saved, and the VM is deleted when you close the window. It needs about 3.7 GB of free memory. The browser does not update itself: `vm/USAGE.md`, Tor window.
-- TODO-DAY2: status and Reconnect of the Tor window.
+- The Tor window shows its connection: Connecting…, Live or Disconnected, then with a Reconnect button. A blue ring marks the screen while your keys go there. One Esc goes to the page in the Tor Browser; Esc twice, or a click outside, brings the keyboard back to kestrel.
 - A page that Qwen wrote can still send what it can read itself to the internet over WebRTC in Firefox and its relatives. It cannot read the chat or your other files.
 - Previews run in a sandbox at a second address and cannot reach the chat.
 - Addresses in answers of the VM modes are not links: a click would open them in your normal browser, with your real IP address.

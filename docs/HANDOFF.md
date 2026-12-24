@@ -88,7 +88,7 @@ old paths. Read `m5/` as `vm/`, and `m4/relay.py`, `m4/relay_guest.py`, `m4/engi
 - Search changes go to deepscout first. Then update the pin:
   `git -C search fetch && git -C search checkout origin/main && git add search`.
 - CI runs `make test` and `make lint`, with the submodule. Before a merge run `make check` here: it also fails on warnings and skips.
-  2,168 checks on 2026-12-24, about 1 minute.
+  2,202 checks on 2026-12-24, about 1 minute.
 
 ## 6. Architecture in one page
 
@@ -110,7 +110,12 @@ host (Linux)                                         guest (KVM, direct kernel b
   `kestrel dark` always takes the abliterated model; `kestrel --net tor` takes the chosen one.
 - **`kestrel gui` (`gui/`):** the same program behind a page on 127.0.0.1, dark by default. Side panel for results, and a Tor window
   (Tor Browser in a VM of its own, [ADR 0014](decisions/0014-tor-window.md)). [usage/gui.md](usage/gui.md).
-  TODO-DAY2: Export Markdown, status and Reconnect of the Tor window.
+  The Tor window shows its connection and offers Reconnect. Export Markdown (`export.rs`) and deleting chats (`memory/made.rs`,
+  `trash.rs`) work in laptop mode with all tools only. A deleted chat's files stay unless the user chooses the trash, and then only
+  files that `write` made new in that chat and nobody changed since.
+- **Context left:** page, terminal and `/status` count against the limit where compacting starts (50,000 tokens for Strata's model),
+  not against the size of the model.
+- **MiniCheck** (deepscout's check of notes) runs on the CPU in every research run; `--no-minicheck` turns it off. There is no variable for it.
 - **Messages:** up to 5 wait in a queue while Qwen works (terminal and page). The page can also edit a question and ask again
   (Edit), or make the last answer again (Regenerate).
 - **Project instructions (`project.rs`):** a laptop chat starts with the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md`, `CLAUDE.md`,
