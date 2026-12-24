@@ -344,6 +344,7 @@ fn serve_with<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, engine: &
         let mut w = Work::new(sc, engine, catchup);
         serve(desk, calls, &mut w, stop, push);
         w.end();
+        lock(desk).app.end_terminals();
     })
 }
 

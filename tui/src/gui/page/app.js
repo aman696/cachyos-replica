@@ -219,6 +219,7 @@ function render(changed, first) {
   if (first || 'confirm' in changed) renderConfirm();
   goalNews = '';
   if (first || 'goal' in changed || 'busy' in changed) renderGoal(first);
+  if (first || 'terminals' in changed || 'mode' in changed) showTerminals(first);
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
   fitShelf();
   const now = titleOf(slots);

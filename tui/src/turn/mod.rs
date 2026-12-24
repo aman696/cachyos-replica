@@ -16,6 +16,7 @@ mod research;
 mod restricted;
 mod see;
 mod steps;
+mod terminal;
 #[cfg(test)]
 mod testutil;
 mod verify;
@@ -115,12 +116,19 @@ pub struct Config {
     pub no_open: bool,
     /// `/goal`: the goal of the present chat, also a paused one. While it is active every turn is one of its rounds.
     pub goal: Option<crate::goal::Shared>,
+    /// Use `terminals()`. `App` puts them here; a run without the user's own chat has none.
+    pub terminals: Option<crate::agent::Terminals>,
 }
 
 impl Config {
     /// The memory, in laptop mode only: nothing from VM research is kept on disk by kestrel.
     pub fn mem(&self) -> Option<&Memory> {
         self.memory.as_ref().filter(|_| self.chat)
+    }
+
+    /// The terminals that Qwen may open: in laptop mode with all tools only, never beside the VM or the dark web.
+    pub fn terminals(&self) -> Option<&crate::agent::Terminals> {
+        self.terminals.as_ref().filter(|_| self.chat && self.tools == ToolScope::Full && self.force_net.is_none() && !self.plain)
     }
 
     /// Project notes are text from files, so a run that may not read files does not get them either.

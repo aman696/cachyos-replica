@@ -63,9 +63,11 @@ if command -v node >/dev/null; then
   # --test-force-exit (Node 22 or newer): a failed test can leave a stream open, and node would then wait for ever
   run gui-screen      tui/src/gui/page/dev   timeout 120 node --test-force-exit --test-reporter=tap screen.test.js
   run gui-voice       tui/src/gui/page/dev   timeout 120 node --test-force-exit --test-reporter=tap voice.test.js
+  run gui-terminal    tui/src/gui/page/dev   timeout 120 node --test-force-exit --test-reporter=tap terminal.test.js
 else
   skip gui-screen "node is not installed"
   skip gui-voice "node is not installed"
+  skip gui-terminal "node is not installed"
 fi
 if command -v cargo >/dev/null; then
   run kestrel-tui     tui                    cargo test --offline -- --show-output   # shows the "skipped:" lines of tests

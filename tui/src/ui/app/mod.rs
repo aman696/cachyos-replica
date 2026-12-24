@@ -24,6 +24,7 @@ pub(crate) mod rules;
 pub(crate) mod saved;
 pub(crate) mod schedule;
 mod see;
+mod terminals;
 mod voice;
 
 use crate::engine::{self, Model};
@@ -152,7 +153,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(mut cfg: Config) -> Self {
+        cfg.terminals = Some(Default::default());
         Self {
             zones: vec![(0, cfg.chat)],
             cfg,
@@ -224,6 +226,9 @@ impl App {
 
     /// The blocks that come now belong to a new chat.
     fn begin_chat(&mut self) {
+        if let Some(t) = &self.cfg.terminals {
+            t.close_all();
+        }
         self.chat_no += 1;
         crate::agent::forget_crops();
         self.asked.clear();

@@ -48,7 +48,7 @@ const SHORT_NOTE: &str = "Otherwise reply with a short correction only, at most 
 const FILES: &str = " Files were written in this turn and stay as they are: name the ones that still have the error.";
 
 /// Tools whose results are the user's own.
-const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "ls", "open_result", "remember", "recall", "forget"];
+const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "ls", "open_result", "remember", "recall", "forget", "pty_close"];
 
 /// What the tools of this turn did, as far as a check needs it.
 #[derive(Default)]
@@ -68,7 +68,7 @@ impl Did {
     pub(super) fn note(&mut self, c: &engine::ToolCall, result: &str) {
         let worked = !result.starts_with("Error");
         match c.name.as_str() {
-            "bash" => self.bash |= worked,
+            "bash" | "pty_open" | "pty_send" | "pty_read" => self.bash |= worked,
             "write" | "edit" => self.files |= worked,
             t if LOCAL.contains(&t) => {}
             // the web tools, windows, and MCP servers, whose text can come from anywhere
@@ -350,6 +350,7 @@ mod tests {
         };
         assert!(!worth_it(CALC, "435", &did("bash", "435"), Think::Low, false));
         assert!(worth_it(CALC, "435", &did("bash", "Error: no python3"), Think::Low, false) && worth_it(CALC, "435", &did("read", "x"), Think::Low, false));
+        assert!(!worth_it(CALC, "435", &did("pty_send", "435"), Think::Low, false));
         assert!(worth_it(HARD, "x", &did("bash", "1"), Think::High, false));
         for t in ["search", "open", "find"] {
             assert!(!worth_it(CALC, "435", &did(t, "x"), Think::High, true), "{}", t);

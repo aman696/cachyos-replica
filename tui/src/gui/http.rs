@@ -439,6 +439,7 @@ fn page(path: &str) -> Result<Response, Fail> {
         "/app.js" => ("text/javascript; charset=utf-8", include_str!("page/app.js")),
         "/screen.js" => ("text/javascript; charset=utf-8", include_str!("page/screen.js")),
         "/voice.js" => ("text/javascript; charset=utf-8", include_str!("page/voice.js")),
+        "/terminal.js" => ("text/javascript; charset=utf-8", include_str!("page/terminal.js")),
         "/style.css" => ("text/css; charset=utf-8", include_str!("page/style.css")),
         "/icon.svg" => ("image/svg+xml", include_str!("page/icon.svg")),
         "/favicon.ico" => return Ok(Response { status: 204, ..Response::default() }),

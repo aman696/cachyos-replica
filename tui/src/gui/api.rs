@@ -175,6 +175,12 @@ impl Api {
                 let cfg = self.config()?;
                 return rules::memory(&cfg).map_err(status(403))?.forget(&named("name")?).map(|t| done(Some(t))).map_err(status(404));
             }
+            // here and not in the loop: it can take a moment
+            "terminal_kill" => {
+                let id = v.get("id").and_then(Val::as_u64).ok_or(Refused(400, "\"id\" is needed".into()))?;
+                let cfg = self.config()?;
+                return rules::terminals(&cfg).map_err(status(403))?.close(id).map(|()| done(None)).map_err(status(404));
+            }
             "dossier_save" => Ask::SaveDossier(named("name")?),
             "schedule" => match (text("cmd")?.as_str(), named("name")?) {
                 ("run", name) => Ask::RunTask(name),

@@ -1,6 +1,7 @@
 //! What the commands need of the mode and of --tools. The slash commands and the panels of `kestrel gui` both ask here, so
 //! that no way in allows more than the other.
 
+use crate::agent::Terminals;
 use crate::memory::Memory;
 use crate::turn::{Config, ToolScope};
 use std::path::PathBuf;
@@ -63,6 +64,12 @@ pub fn chats(cfg: &Config) -> Result<&Memory, String> {
 pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     laptop_with_all_tools(cfg, "schedule").map_err(|e| if cfg.chat { format!("{} Start kestrel without --tools.", e) } else { e })?;
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
+}
+
+/// `/terminals`, and the terminals in `kestrel gui`.
+pub fn terminals(cfg: &Config) -> Result<&Terminals, String> {
+    laptop_with_all_tools(cfg, "terminals")?;
+    cfg.terminals().ok_or("There are no terminals here.".into())
 }
 
 /// The Tor window of `kestrel gui`: a dark web page belongs to the VM modes, as its text does.

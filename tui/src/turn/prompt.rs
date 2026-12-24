@@ -18,6 +18,9 @@ pub(super) fn chat_tool_defs(cfg: &Config, mcp: &[json::Val]) -> Option<json::Va
     let full = cfg.tools == ToolScope::Full;
     let mut v = crate::web::tool_defs().as_arr().unwrap_or(&[]).to_vec();
     v.extend(if full { crate::agent::tool_defs() } else { crate::agent::readonly_tool_defs() });
+    if cfg.terminals().is_some() {
+        v.extend(crate::agent::terminal_defs());
+    }
     if cfg.mem().is_some() {
         v.extend(if full { crate::memory::tool_defs() } else { crate::memory::readonly_tool_defs() });
     }

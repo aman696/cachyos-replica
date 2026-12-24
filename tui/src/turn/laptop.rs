@@ -6,7 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, Config, ToolScope, TurnEvent};
+use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -29,12 +29,17 @@ fn unfinished(why: &str, did: &[String]) -> String {
     format!("{}; {}. Steps done until then, their results are not kept:\n{}{})", UNFINISHED, why, more, steps.join("\n"))
 }
 
-const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
+pub(super) const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
 
 /// The shell command of a tool call that runs one.
 fn command_of(c: &engine::ToolCall) -> Option<String> {
     let args = json::parse(&c.arguments).ok().filter(|_| matches!(c.name.as_str(), "bash" | "open_result"))?;
     args.get_str("command").map(str::to_string)
+}
+
+/// The results of scheduled tasks are text from the web.
+pub(super) fn shows_task_results(input: &str, result: &str) -> bool {
+    [input, result].iter().any(|s| s.contains("schedules/runs")) || result.contains(" · planned: ")
 }
 
 /// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
@@ -61,6 +66,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
     agent.keep_long_output();
+    agent.terminals = cfg.terminals().cloned();
     // attached files and images must not allow what only the user can
     if !cfg!(test) {
         let ocr = crate::vision::Tools::find();
@@ -107,6 +113,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 (format!("◆ {}: declined ✗", c.name), DECLINED.into())
             }
             (Some(m), _) if schedule::is_schedule_tool(&c.name) => schedule::run(m.folder(), c),
+            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(&mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
                 let (downloads, strange, may_leak) = {
@@ -137,8 +144,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                             seen.note_strange();
                         }
                     }
-                    // the results of scheduled tasks are text from the web
-                    from_web |= [&c.arguments, &out.1].iter().any(|s| s.contains("schedules/runs")) || out.1.contains(" · planned: ");
+                    from_web |= shows_task_results(&c.arguments, &out.1);
                     // OCR of a file: text from an image
                     from_web |= c.name == "read" && out.1.starts_with("[OCR of page ");
                     from_web |= c.name == "crop_image" && !out.1.starts_with("Error");

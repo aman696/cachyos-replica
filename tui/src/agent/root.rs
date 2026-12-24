@@ -18,7 +18,7 @@ pub(super) const NOTE: &str = "\n[kestrel: this command could not become root, b
 needs it). If root is really needed for what the user asked, run it again with `: sudo;` in front; everything else in the command stays the same]";
 
 /// Does the command name one of them, also with a path, in quotes or inside other shell syntax?
-fn names_root(cmd: &str) -> bool {
+pub(super) fn names_root(cmd: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || "_-.+".contains(c);
     cmd.split(|c| !word(c)).any(|w| ROOT.contains(&w) || w.to_ascii_lowercase().ends_with(".appimage"))
 }

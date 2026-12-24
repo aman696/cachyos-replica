@@ -5,15 +5,15 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit
+  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit terminals
          novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
          goal goalneeds goalpaused goaldone
   ui:    model mode think depth more slash files side notes tasks panel code pages page full goal   (clicked by /dev.js)
-What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
+What a prompt does: words like "clock", "file", "error", "ask", "long", "slow", "terminal" choose the script, see `play`.
 /goal TEXT plans, works through its steps, meets a blocked one, changes the list and ends well. Words in TEXT: "fast", "ask" (a question
 for approval), "stuck" (pauses, because Qwen needs the user), "silent" (a message that is added leaves no question in the chat).
 """
-import html, json, os, re, struct, sys, threading, time
+import html, itertools, json, os, re, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -220,6 +220,11 @@ The directory was checked in the last 30 days: {PAGES[1][0]}
 Not read, only named there: http://nnotreadexamplemock.onion/
 """
 
+# What the pretend terminals print. A tag in it has to stay text.
+SERIAL = lambda: itertools.chain([">>> import serial\n", ">>> port = serial.Serial('/dev/ttyUSB0', 115200)\n", ">>> for line in port: print(line.decode(), end='')\n", "... \n", "ESP-ROM:esp32 <b>rst:0x1</b> (POWERON_RESET)\n"],
+                         (f"I ({n * 200}) adc: raw {1980 + n * 37 % 90}, {1590 + n * 29 % 70} mV\n" for n in itertools.count(1)))
+BUILD = [*(f"[{n}/14] Building C object {f}.c.obj\n" for n, f in enumerate(["main", "adc", "filter", "wifi", "log", "timer", "uart", "gpio"], 1)),
+         "adc.c:12:9: error: 'adc1_get_raw' undeclared <img src=x onerror=alert(1)>\n   12 |     sum += adc1_get_raw(ch);\n      |            ^~~~~~~~~~~~\n", "ninja: build stopped: subcommand failed.\n"]
 # text, check
 GOAL = [("Read src/filter.py and its tests", "both files were read"), ("Put the right corner into filter.py", "python3 src/filter.py prints 995 Hz"),
         ("Run the tests", "python3 -m pytest -q ends without a failure"), ("Draw the circuit as low-pass.svg", "the file opens in the browser"),
@@ -262,6 +267,7 @@ class Kestrel:
         self.job = getattr(self, "job", 0) + 1       # an older script stops when it sees another number
         self.queue_id = getattr(self, "queue_id", 0)
         self.content, self.confirm_t0, self.reply = {}, 0, None
+        self.terms, self.term_id = [], getattr(self, "term_id", 0)
         self.tasks = [{"name": "kicad-news", "when": "every day at 08:00", "state": "next run tomorrow 08:00", "tools": "web", "paused": False},
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
         self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
@@ -272,7 +278,7 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True, "goal": None}
+                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True, "goal": None, "terminals": []}
         self.goal_pause = False
         self.blocks, self.number = [], 0
         self.hears, self.wav = "", b""
@@ -325,6 +331,32 @@ class Kestrel:
         for i, (addr, name, text, quote) in enumerate(PAGES):
             self.artifact(f"p{i}", name, "webpage", [reader(addr, text, quote)], path=addr)
             self.content[f"p{i}t"] = text
+
+    def tell_terminals(self):
+        self.set(terminals=[{k: t[k] for k in ("id", "command", "alive", "rev")} for t in self.terms])
+
+    def terminal(self, command, lines, code=0, pace=0.2):
+        """A new terminal that prints these lines and ends. The ended ones make room for it."""
+        with self.lock:
+            self.term_id += 1
+            t = {"id": self.term_id, "command": command, "alive": True, "rev": 1, "text": "", "code": None}
+            self.terms = [x for x in self.terms if x["alive"]] + [t]
+            self.tell_terminals()
+        threading.Thread(target=self.print_lines, args=(t, lines, code, pace), daemon=True).start()
+        return t
+
+    def print_lines(self, t, lines, code, pace):
+        for line in itertools.chain(lines, [None]):
+            time.sleep(pace)
+            with self.lock:
+                if not t["alive"] or t not in self.terms:
+                    return
+                t.update({"alive": False, "code": code} if line is None else {"text": (t["text"] + line)[-65536:]}, rev=t["rev"] + 1)
+                self.tell_terminals()
+
+    def two_terminals(self):
+        self.terminal("python3 -q", SERIAL())
+        self.terminal("idf.py build", BUILD, code=2, pace=0.5)
 
     # ---- scripts
     def wait(self, job, secs):
@@ -428,6 +460,11 @@ class Kestrel:
                 self.artifact("a1", "clock.html", "html", vs, show=i == 0)
                 self.wait(job, 1)
             self.write(job, "The clock is in `clock.html`. It has a hand for the seconds and needs no internet.")
+        elif "terminal" in t:
+            self.put({"k": "step", "text": "terminal: python3 -q", "ok": True}, {"k": "step", "text": "terminal: idf.py build", "ok": True})
+            self.two_terminals()
+            self.wait(job, 4)
+            self.write(job, "The board sends about 1620 mV. The build stops at `adc.c`, line 12.")
         elif "file" in t:
             self.put({"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
             self.set(undo=self.s["undo"] + 1)
@@ -586,6 +623,9 @@ class Kestrel:
                     self.finished("Which newspapers run a SecureDrop page?", VM_ANSWER, *[{"k": "stage", "label": l, "state": "done"} for l in ("Chose the dark web", "Searched 2 times", "Read 10 pages", "Checked the notes")], links=False)
             if name == "error":
                 self.blocks += [{"k": "note", "text": "2 scheduled task updates waiting"}, {"k": "user", "text": "Flash the board"}, {"k": "step", "text": "$ make flash", "ok": False}, {"k": "error", "text": "The model stopped answering (connection reset). Send the question again."}]
+            if name == "terminals":
+                self.finished("Read the ADC of my board while you build the new version", "Both are running in terminals.", *work[:2])
+                self.two_terminals()
             if name == "first":              # nothing was ever done here
                 self.first, self.inbox, self.tasks = True, [], []
             if name.startswith("voice"):
@@ -757,6 +797,13 @@ class Kestrel:
             else:
                 t["paused"] = o["cmd"] == "pause"
                 t["state"] = "paused" if t["paused"] else "next run tomorrow 08:00"
+        elif d == "terminal_kill":
+            t = next((t for t in self.terms if t["id"] == o["id"]), None)
+            if not t:
+                return 404, {"error": "This terminal is gone."}
+            with self.lock:
+                t.update(alive=False, rev=t["rev"] + 1)
+                self.tell_terminals()
         elif d == "snippet":
             if s["mode"] != "chat":
                 return 403, {"error": "Previews work in laptop mode only."}
@@ -786,9 +833,9 @@ class Kestrel:
 
     def new(self):
         self.job += 1
-        self.blocks = []
+        self.blocks, self.terms = [], []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None, goal=None)
+        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None, goal=None, terminals=[])
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"
@@ -812,6 +859,9 @@ class Kestrel:
             return 200, {"html": md_html(f"# {a['name']}\n\nAsked in the VM on 2026-12-20.\n\n- first point\n- second point")}
         if not full:
             return 403, {"error": "This works in laptop mode with all tools only."}
+        if what == "terminal":
+            t = next((t for t in self.terms if str(t["id"]) == a.get("id")), None)
+            return (200, {k: t[k] for k in ("text", "alive", "rev", "code")}) if t else (404, {"error": "This terminal is gone."})
         if what == "export":
             asked = [b["text"] for b in self.blocks if b["k"] == "user"]
             return (200, {"text": "# Chat with Qwen\n\n" + "".join(f"## You\n\n> {q}\n\n" for q in asked), "questions": len(asked), "hidden": 1}) if asked else (404, {"error": "There is no finished question in this chat to export yet."})
@@ -912,7 +962,7 @@ class App(Base):
         if u.path == "/dev/posts":           # what the page sent, for tests
             out, K.posts = K.posts, []
             return self.json(200, out)
-        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/voice.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
+        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/voice.js": "text/javascript", "/terminal.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
         if u.path in kinds:
             return self.answer(200, kinds[u.path] + "; charset=utf-8", open(PAGE + u.path, "rb").read())
         if self.headers.get("X-Kestrel-Key") != KEY:

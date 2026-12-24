@@ -141,6 +141,11 @@ impl App {
             self.notice = line.lines().next().map(str::to_string);
             return action;
         }
+        if let Some((_, arg)) = command(&text).filter(|c| c.0.eq_ignore_ascii_case("terminals")) {
+            self.show_terminals(arg.trim());
+            self.line_taken(text);
+            return Action::None;
+        }
         if self.switching.is_none() {
             match self.queue_line(&text) {
                 Ok(()) => self.line_taken(text),

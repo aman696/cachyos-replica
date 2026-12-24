@@ -64,6 +64,7 @@ fn run_on<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, engine
         let mut w = Work::new(sc, engine, catchup);
         let res = event_loop(term, app, keys, &mut w, stop);
         w.end();
+        app.end_terminals();
         res
     })
 }

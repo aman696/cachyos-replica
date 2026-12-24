@@ -161,6 +161,13 @@ impl Api {
                 }
                 page(&schedule::show_run(&root, name).map_err(status(404))?)
             }
+            "terminal" => {
+                let cfg = self.config()?;
+                let all = rules::terminals(&cfg).map_err(status(403))?;
+                let id = r.arg("id").parse().map_err(|_| Refused(400, "\"id\" must be a number".into()))?;
+                let t = all.text(id).map_err(status(404))?;
+                obj([("text", s(&t.text)), ("alive", Val::Bool(t.alive)), ("rev", Val::Num(t.rev as f64)), ("code", t.code.map_or(Val::Null, |c| Val::Num(c.into())))])
+            }
             _ => return refuse(400, format!("unknown data {:?}", what)),
         };
         Ok(v.to_json())

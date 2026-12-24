@@ -140,6 +140,7 @@ fn default_config() -> Config {
         gui: false,
         no_open: false,
         goal: None,
+        terminals: None,
     }
 }
 

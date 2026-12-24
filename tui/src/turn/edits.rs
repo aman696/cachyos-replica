@@ -80,7 +80,7 @@ impl Edits {
         self.went_on |= self.first.is_some();
         match c.name.as_str() {
             "write" | "edit" if !result.starts_with("Error") => self.unchecked |= is_code(c),
-            "bash" if ran(result) => self.unchecked = false,
+            "bash" | "pty_open" | "pty_send" if ran(result) => self.unchecked = false,
             _ => {}
         }
     }

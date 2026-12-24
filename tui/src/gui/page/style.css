@@ -149,6 +149,31 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #goal-flip { padding: 4px 10px; font-weight: 500; }
 #goal-flip:hover { background: var(--tint); }
 #goal[data-state=needs] #goal-flip { background: var(--fill); color: var(--on-accent); }
+/* Qwen's terminals: one line, which opens to what they print. */
+#terms { container-type: inline-size; margin-bottom: 8px; border: 1px solid var(--hair); border-radius: 10px; background: var(--raised); overflow: hidden; font-size: 14px; color: var(--soft); }
+#term-bar { display: flex; flex: none; align-items: center; gap: 4px; min-height: 36px; padding: 3px 4px; }
+#term-bar button { padding: 3px 8px; white-space: pre; }
+#term-bar button:hover:not(:disabled) { background: var(--tint); }
+#term-bar button:focus-visible { outline-offset: -2px; }
+#term-open, #term-tabs, #term-tabs button { display: flex; min-width: 0; }
+#term-open { flex: 0 1 auto; }
+#terms:not(.open) #term-open { flex: 1; }
+#term-open::before { content: "▸"; content: "▸" / ""; flex: none; width: 12px; margin-right: 5px; text-align: center; font-size: 12px; line-height: 21px; transition: rotate .12s; }
+.open #term-open::before { rotate: 90deg; }
+#term-bar :is(bdi, .all) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#term-bar bdi { color: var(--ink); }
+#term-bar span:not(.all) { flex: none; }
+#term-tabs { gap: 2px; }
+@container (max-width: 520px) { #term-bar { flex-wrap: wrap; } #term-tabs { order: 1; flex: 0 0 100%; flex-wrap: wrap; } }
+#term-tabs [aria-selected=true] { background: var(--tint); }
+#term-bar #term-stop { flex: none; margin-left: auto; padding-inline: 12px; border: 1px solid var(--edge); color: var(--ink); }
+#term-out { flex: 0 1 auto; min-height: 0; height: min(14lh + 20px, 35vh); padding: 10px 14px; overflow: auto; overflow-anchor: none; border-top: 1px solid var(--hair); background: var(--well); color: var(--ink); font: 13px/1.5 var(--code); tab-size: 8; white-space: pre-wrap; overflow-wrap: anywhere; }
+#term-out.blank { color: var(--soft); }
+#term-out:focus-visible { outline-offset: -2px; }
+/* In a low window the output gives way, not the input. */
+#dock:has(> #terms.open) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#dock:has(> #terms.open) > * { flex: none; }
+#dock > #terms.open { flex: 0 1 auto; min-height: 36px; display: flex; flex-direction: column; }
 #files { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 #files:empty { display: none; }
 .file { display: flex; align-items: center; gap: 8px; padding: 3px 3px 3px 8px; font-size: 14px; max-width: 100%; border: 1px solid var(--hair); border-radius: 8px; }

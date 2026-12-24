@@ -1,4 +1,4 @@
-//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`. Full auto: Qwen runs them without asking
+//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`, and terminals (`pty/`). Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 mod command_rules;
@@ -8,6 +8,7 @@ mod hashline;
 mod memory_limit;
 mod network_rules;
 mod private;
+mod pty;
 mod root;
 mod shell;
 mod spill;
@@ -18,6 +19,7 @@ pub use private::{is_private_call, is_private_path};
 #[cfg(test)]
 pub(crate) use spill::crops;
 pub use spill::{clean_up, forget_crops};
+pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::opener::{self, Panel, Target};
@@ -84,7 +86,7 @@ pub fn is_readonly_tool(name: &str) -> bool {
 }
 
 pub fn is_agent_tool(name: &str) -> bool {
-    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result" | "crop_image")
+    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result" | "crop_image") || is_terminal_tool(name)
 }
 
 pub struct Agent {
@@ -109,6 +111,8 @@ pub struct Agent {
     hashline: bool,
     /// The side panel of `kestrel gui` hears of written files.
     panel: Option<Arc<dyn Panel>>,
+    /// None: this run has no terminals.
+    pub terminals: Option<Terminals>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -131,7 +135,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel() }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
     }
 
     /// Tests give the agent a panel of its own.
@@ -250,6 +254,7 @@ impl Agent {
                     (format!("▤ crop_image {}", short(&p, 70)), self.seen.crop(self.ocr.as_ref(), &self.path(&p), &args, dir.as_deref(), cancel))
                 }
             },
+            t if is_terminal_tool(t) => self.terminal(call, cancel),
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
         match res {

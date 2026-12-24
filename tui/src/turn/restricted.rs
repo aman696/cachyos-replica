@@ -237,6 +237,7 @@ mod tests {
         let path = format!(r#"{{"path":"{}"}}"#, f);
         let calls = [
             ("bash", format!(r#"{{"command":"touch {}"}}"#, n)),
+            ("pty_open", format!(r#"{{"command":"touch {}"}}"#, n)),
             ("write", format!(r#"{{"path":"{}","content":"x"}}"#, n)),
             ("edit", format!(r#"{{"path":"{}","old":"one","new":"two"}}"#, f)),
             ("open_result", format!(r#"{{"command":"touch {}"}}"#, n)),

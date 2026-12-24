@@ -6,10 +6,11 @@
 use super::artifacts::Artifacts;
 use super::html;
 use super::tor::Tor;
+use crate::agent::Listed;
 use crate::json::escape_str;
 use crate::sanitize::clean;
 use crate::turn::StageState;
-use crate::ui::app::{schedule::scope, App, Block};
+use crate::ui::app::{rules, schedule::scope, App, Block};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -203,6 +204,7 @@ impl Wire {
             ("goal", app.goal_json()),
             ("artifacts", v.artifacts.list().to_json()),
             ("preview", escape_str(v.preview)),
+            ("terminals", terminals(app)),
             ("tor", tor),
             ("tor_ready", tor_ready.to_string()),
             ("voice", self.voice.to_string()),
@@ -279,6 +281,12 @@ impl Wire {
         }
         Some(s + "]}")
     }
+}
+
+fn terminals(app: &App) -> String {
+    let all = rules::terminals(&app.cfg).map_or(Vec::new(), |t| t.list());
+    let one = |t: &Listed| format!(r#"{{"id":{},"command":{},"alive":{},"rev":{}}}"#, t.id, text(&t.command), t.alive, t.rev);
+    format!("[{}]", all.iter().map(one).collect::<Vec<_>>().join(","))
 }
 
 fn busy_secs(app: &App) -> String {

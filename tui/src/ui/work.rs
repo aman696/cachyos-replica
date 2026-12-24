@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Scope, ScopedJoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const FRAME: Duration = Duration::from_millis(33);
 
@@ -234,6 +234,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         let idle = !app.busy && !self.quit_after_stop;
         r.changed |= self.catchup.tick(app, idle);
         self.start_waiting(app);
+        r.changed |= app.tick_terminals(Instant::now());
         r
     }
 

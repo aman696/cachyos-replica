@@ -175,7 +175,7 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
     f.render_widget(Paragraph::new(left), area);
     let context = Some(app.context_label()).filter(|t| !t.is_empty()).map(|t| format!("ctx {}", t));
     let speed = app.last_usage.filter(|u| u.2 > 0.0).map(|(_, ct, secs)| format!("{:.0} tok/s", ct as f64 / secs));
-    let right: Vec<_> = context.into_iter().chain(speed).collect();
+    let right: Vec<_> = app.terminals_label().into_iter().chain(context).chain(speed).collect();
     if !right.is_empty() {
         let right = Line::from(Span::styled(format!("{} ", right.join(" · ")), dim()));
         f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);

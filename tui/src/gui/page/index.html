@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/style.css">
 <script src="/screen.js" defer></script>
 <script src="/voice.js" defer></script>
+<script src="/terminal.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -64,6 +65,14 @@
         <button id="goal-flip" class="word" type="button"></button>
         <button id="goal-more" class="icon" type="button" aria-label="More for this goal" title="More for this goal" aria-haspopup="menu"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
       </div>
+      <section id="terms" aria-label="Terminals of Qwen" hidden>
+        <div id="term-bar">
+          <button id="term-open" type="button" aria-controls="term-out"></button>
+          <div id="term-tabs" role="tablist" aria-label="Terminals"></div>
+          <button id="term-stop" type="button" title="End this terminal">Stop</button>
+        </div>
+        <pre id="term-out" tabindex="0"></pre>
+      </section>
       <form id="perch">
         <div id="picker" role="listbox" hidden></div>
         <div id="files"></div>
