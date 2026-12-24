@@ -27,12 +27,16 @@ const LONG_SIDE: u32 = 1754;
 /// Hindi 0.75.
 const SURE: f64 = 0.95;
 
+const TABLES: &str = "this reader can lose or invent numbers in tables: take those from ocr: \"text\"";
+const VALUES: &str = "in a crowded drawing parts and values can be wrong: compare them with ocr: \"text\"";
+
 /// What reads an image; Qwen chooses by what is on the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reader {
     /// RapidOCR: printed text, fast.
     Text,
-    /// PaddleOCR-VL: formulas, tables, handwriting, many scripts.
+    /// PaddleOCR-VL: formulas, handwriting, many scripts. In tables of datasheets it lost or invented numbers that RapidOCR
+    /// read (measured 2026-12-24).
     Careful,
     /// The model of `/see`: describes a drawing, a plot or a photo.
     Picture,
@@ -107,7 +111,9 @@ pub fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Opt
         return Err(format!("{}: ocr is only for PDF and image files", path.display()));
     }
     t.can_ocr(reader)?;
-    pages(t, path, reader, offset.unwrap_or(1).max(1), limit.unwrap_or(PAGES).clamp(1, PAGES), cancel).map(shown)
+    // the large models need up to a minute and more for a page
+    let usual = if reader == Reader::Text { PAGES } else { 1 };
+    pages(t, path, reader, offset.unwrap_or(1).max(1), limit.unwrap_or(usual).clamp(1, PAGES), cancel).map(shown)
 }
 
 /// An image file, as if it were a PDF of one page.
@@ -163,8 +169,8 @@ impl Tools {
     /// by the fast reader, and Qwen is told.
     fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<&'static str>), String> {
         match reader {
-            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => return self.describe(image, "What does it show?", cancel).map(|t| (t, None)),
-            Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => return self.large(image, cancel).map(|t| (t, None)),
+            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => return self.describe(image, "What does it show?", cancel).map(|t| (t, Some(VALUES))),
+            Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => return self.large(image, cancel).map(|t| (t, Some(TABLES))),
             Reader::Text if self.light.is_none() => return self.large(image, cancel).map(|t| (t, None)),
             _ => {}
         }
@@ -413,6 +419,10 @@ mod tests {
         assert!(get(&t, Reader::Text).contains("fast text\n\n--- end") && f.read("runs").is_empty());
         assert!(get(&t, Reader::Careful).contains("frac") && f.read("prompt") == "OCR:");
         assert!(get(&t, Reader::Picture).contains("frac") && f.read("prompt").contains("What does it show?"));
+        // the slow ones read one page unless more are asked for
+        for (r, last) in [(Reader::Text, 3), (Reader::Careful, 1), (Reader::Picture, 1)] {
+            assert!(read(Some(&t), &p, Some(r), Some(1), None, &GO, NONE).unwrap().starts_with(&format!("[OCR of page 1 to {}.", last)));
+        }
         // unsure: Qwen hears it, and what to do
         let f = f.add("light", "echo '46 42'; echo sure 0.75 >&2");
         assert!(get(&t, Reader::Text).contains("page 1: the fast reader was unsure here: read it again with ocr: \"careful\""));

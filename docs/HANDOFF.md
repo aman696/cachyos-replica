@@ -217,7 +217,9 @@ MiroThinker in `script` or `hybrid` mode.
 
 **Image models on the Radeon 780M** (`KESTREL_VISION_DEVICE=vulkan`), measured 2026-12-24 with llama.cpp b13526, one run each:
 PaddleOCR-VL on a scanned page 8.6 s, on the CPU 18.2 s, same text; Qwen3-VL on a small circuit 5.1 s and 6.9 s. The RTX
-4060 stayed at 3 MiB. Open: only one page and one drawing were tried, no handwriting and no photo.
+4060 stayed at 3 MiB. Datasheet pages (TI uA741, National Audio Handbook 1977, AMD 1988; one run each, 2026-12-24): RapidOCR read 63 of 64 numbers of
+an 8086 timing table in 2 s, PaddleOCR-VL 8 of 64 in 14 s; it is better only at formulas. A stamp across a table hides numbers
+from RapidOCR (30 of 35). Both large models got stuck and repeated themselves once in 8 pages. Open: handwriting and photos.
 
 **Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
 is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.

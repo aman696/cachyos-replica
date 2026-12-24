@@ -174,7 +174,7 @@ impl Tools {
             let line = why.clone().find(|l| ["rror", "ailed", "nable"].iter().any(|w| l.contains(w))).or(why.clone().next()).unwrap_or("no reason given");
             return Err(format!("{} failed: {}", CLI, line.chars().take(200).collect::<String>()));
         }
-        Ok(sanitize::clean(&out.out).trim().chars().take(TEXT_MAX).collect())
+        Ok(without_loop(sanitize::clean(&out.out).trim()).chars().take(TEXT_MAX).collect())
     }
 
     /// Describe an image for Qwen, which cannot see it.
@@ -190,6 +190,40 @@ impl Tools {
             t if t.is_empty() => Err("the vision model gave no answer".into()),
             t => Ok(t),
         }
+    }
+}
+
+/// A model can get stuck at the end of its answer: the same line again and again, or lines with the same words and other
+/// numbers ("R15 47k", "C16 220 µF", "R16 47k" and so on for parts that do not exist). The first is cut, the second only
+/// marked, because a list of parts can look like that.
+fn without_loop(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let bare = |l: &str| {
+        let mut s = String::new();
+        for c in l.trim().chars() {
+            match c {
+                '0'..='9' | '.' if s.ends_with('#') => {}
+                '0'..='9' => s.push('#'),
+                c => s.push(c),
+            }
+        }
+        s
+    };
+    // the last line may be cut off
+    let all = &lines[..lines.len().saturating_sub(1)];
+    let run = |like: &dyn Fn(&str) -> String, period: usize| {
+        let same = |i: usize| all[i].chars().any(char::is_alphabetic) && like(all[i]) == like(all[i - period]);
+        (period..all.len()).rev().take_while(|&i| same(i)).count()
+    };
+    for period in 1..=4 {
+        let n = run(&|l| l.trim().to_string(), period);
+        if n >= 12 {
+            return format!("{}\n[kestrel: here the model repeated itself {} times, which was cut. What follows on the image is missing]", all[..all.len() - n].join("\n"), n / period);
+        }
+    }
+    match (1..=4).map(|p| run(&bare, p)).max() {
+        Some(n) if n >= 24 => format!("{}\n[kestrel: the last {} lines, from \"{}\" on, follow one pattern and are probably invented]", text, n + 1, all[all.len() - n].trim()),
+        _ => text.to_string(),
     }
 }
 
@@ -444,5 +478,19 @@ mod tests {
         let mut t = Fakes::installed("icd-error", "x").tools();
         t.vulkan = Err("no driver".into());
         assert!(t.describe(&f.0.join("i"), "q", &GO).is_err());
+    }
+
+    #[test]
+    fn a_model_that_repeats_itself_is_noticed() {
+        let stuck = format!("RL = 10k\n\n{}VO = 2", "VO = 25 C\n\n".repeat(200));
+        let r = without_loop(&stuck);
+        assert!(r.starts_with("RL = 10k\nVO = 25 C\n[kestrel: ") && r.lines().count() == 3, "{}", r);
+        let parts = |to| (1..=to).map(|n| format!("R{} 4.{}k\nC{} 220 µF\n", n, n, n)).collect::<String>();
+        let r = without_loop(&format!("LM381A\n{}", parts(40)));
+        assert!(r.contains("R40 4.40k") && r.contains("probably invented"), "{}", r);
+        // real lists and columns
+        for ok in [parts(8), "10\n110\n".repeat(40), (0..40).map(|n| format!("{} T{}AV 10\n", n, char::from(b'A' + n % 26))).collect(), String::new()] {
+            assert_eq!(without_loop(&ok), ok);
+        }
     }
 }
