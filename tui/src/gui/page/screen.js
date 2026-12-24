@@ -213,6 +213,7 @@
       this.escape = -Infinity;
       this.touch = null;
       this.focused = false;
+      this.ears = [];          // what listen() added: [target, event, handler, options]
     }
 
     start() {
@@ -229,7 +230,7 @@
       this.leave();
       this.on = false;
       this.disconnect();
-      this.ears.abort();
+      for (const ear of this.ears.splice(0)) ear[0].removeEventListener(...ear.slice(1));
       if (this.sizes) this.sizes.disconnect();
       if (this.others) this.others.close();
       this.others = null;
@@ -353,8 +354,13 @@
     // ---- input
 
     listen() {
-      const c = this.canvas, ears = this.ears = new AbortController();
-      const hear = (to, what, f) => to.addEventListener(what, f.bind(this), { signal: ears.signal, passive: false });
+      const c = this.canvas;
+      // Taken away one by one in stop(): with one AbortSignal for all of them, some versions of Node warn of a leak.
+      const hear = (to, what, f, capture = false) => {
+        const ear = [to, what, f.bind(this), { passive: false, capture }];
+        this.ears.push(ear);
+        to.addEventListener(...ear.slice(1));
+      };
       if (c.tabIndex < 0) c.tabIndex = 0;
       c.style.touchAction = 'none';
       hear(c, 'keydown', this.keyDown);
