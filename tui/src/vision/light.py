@@ -66,6 +66,8 @@ def main(picture):
         xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
         pieces.append((min(xs), min(ys), max(xs), max(ys), words))
     print("\n".join(text(pieces)))
+    # for kestrel: how sure it is, from 0 to 1
+    print("sure", round(sum(found.scores or [0]) / len(found.scores or [0]), 3), file=sys.stderr)
 
 
 if __name__ == "__main__":
