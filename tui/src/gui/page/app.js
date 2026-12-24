@@ -51,7 +51,6 @@ function showTheme() {
 night.addEventListener('change', showTheme);
 $('theme').onclick = () => setTheme(isDark() ? 'light' : 'dark');
 setTheme(kept('theme') || 'auto');
-for (const m of [$('bird'), $('gate').querySelector('.kestrel')]) m.append($('kestrel').content.cloneNode(true));
 
 // ---------------------------------------------------------------- server
 
@@ -73,7 +72,7 @@ async function api(path, opt = {}) {
 const get = (what, args = {}) => api('get?' + new URLSearchParams({ what, ...args }));
 const post = o => api('do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 
-/** One action; a refusal or a remark is said below the line. */
+/** One action; a refusal or a remark is said below the input. */
 async function act(o) {
   try { const r = await post(o); if (r.text) say(r.text); return r; } catch (e) { say(e.message, true); return null; }
 }
@@ -213,6 +212,7 @@ function render(changed, first) {
   const now = slots.find(s => s.b.k === 'user')?.b.text.split('\n')[0].slice(0, 90) || '';
   const other = !now || !chatTitle ? now !== chatTitle : false;
   if (other) chatTitle = now;
+  $('title').textContent = $('title').title = chatTitle || 'New chat';
   if (first || other || changed.busy === false || 'mode' in changed || 'turns' in changed) fillShelf();
   if (first || changed.busy === false || 'mode' in changed) lookForResults().then(fillOffers);
   if (!first && changed.busy === false) {
@@ -286,6 +286,7 @@ function layout() {
       }
     }
     want.push(s.el || view(s));
+    if (WORK.has(s.b.k)) s.el.classList.toggle('now', !!S.busy && end === slots.length);
     if (s.b.k === 'answer') s.el.classList.toggle('live', !!S.busy && end === slots.length);
     if (s.b.k === 'diff' && !s.el.fold.touched) { const now = !!S.busy && s.id > lastTurn; if (s.el.fold.open !== now) s.el.fold.set(now); }
     i = end;
@@ -329,7 +330,10 @@ function workGroup(part) {
   const n = k => part.filter(s => s.b.k === k).length;
   const failed = part.filter(s => s.b.ok === false || s.b.state === 'failed').length;
   g.firstChild.textContent = [n('stage') && plural(n('stage'), 'stage'), n('step') && plural(n('step'), 'step'), failed && `${failed} failed`].filter(Boolean).join(', ') || 'Progress';
+  const busy = !!S.busy && part.at(-1) === slots.at(-1);
+  g.classList.toggle('now', busy);
   if (g.open) g.set(true); else for (const s of part) s.el = null;
+  for (const s of part) s.el?.classList.toggle('now', busy && s === part.at(-1));
   return g;
 }
 
@@ -400,7 +404,7 @@ function fromServer(html, done) {
     const box = h('div.code'), code = pre.querySelector('code') || pre;
     pre.replaceWith(box);
     const canShow = ['html', 'svg', 'markdown', 'md', 'htm'].includes(lang);
-    box.append(pre, h('div.tools', {}, done && canShow && h('button.act.preview', { 'data-act': 'preview', 'data-lang': lang }, 'Preview'), h('button.act', { 'data-act': 'code' }, 'Copy')));
+    box.append(h('div.tools', {}, h('span', {}, pre.dataset.lang || 'text'), done && canShow && h('button.act.preview', { 'data-act': 'preview', 'data-lang': lang }, 'Preview'), h('button.act', { 'data-act': 'code' }, 'Copy')), pre);
     pre.tabIndex = 0;
     if (done) paint(code, lang);
   }
@@ -480,7 +484,7 @@ function cardRow(turn, list, pages) {
   return row;
 }
 
-/** Before the first question: a greeting, and the line in the middle. Then the line glides down, once. */
+/** Before the first question: a greeting, and the input in the middle. Then it glides down, once. */
 let said = 0;
 function showStart() {
   const start = !S.busy && slots.every(s => s.b.k === 'note' && !s.b.text.includes('\n'));
@@ -507,7 +511,7 @@ const IDEAS = {
   dark: ['Which newspapers run a SecureDrop page?', 'Which search engines are there for onion pages?', 'Find the onion address of the Tor Project'],
   readonly: ['What is in this folder?', 'Explain the largest source file here', 'Which TODO notes are in these files?'],
 };
-/** Below the line of the start page: what there is to go on with, or examples. */
+/** Below the input of the start page: what there is to go on with, or examples. */
 let offerNo = 0;
 async function fillOffers() {
   if (!$('app').classList.contains('start')) return;
@@ -589,7 +593,7 @@ function toBottom() {
 $('jump').onclick = () => { follow = true; toBottom(); $('input').focus(); };
 new ResizeObserver(() => { fit(); toBottom(); }).observe(scroller);
 
-// ---------------------------------------------------------------- the line, the bird and the row below
+// ---------------------------------------------------------------- the header, the input and the row in it
 
 const MODES = {
   chat: ['Laptop', 'Full access to this laptop: files, commands, the web, deep research. Never the dark web.'],
@@ -615,10 +619,12 @@ function doing() {
 
 let hintDoes = null;
 function renderPerch() {
-  $('mode').replaceChildren(h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
+  $('mode').replaceChildren(h('i.dot'), h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
+  $('place').replaceChildren(h('i.dot'), !vm() ? 'Laptop' : S.mode === 'dark' ? 'VM · Tor' : 'VM · ephemeral');
   $('attach').hidden = !allTools();
   $('chats').hidden = !vm() && !allTools();
-  $('chats').textContent = vm() ? 'Saved' : 'Chats';
+  $('chats').title = vm() ? 'Saved answers' : 'Chats';
+  $('chats').setAttribute('aria-label', $('chats').title);
   $('model').hidden = !!S.no_model;
   $('model').textContent = S.model;
   $('think').hidden = vm();                 // the VM has its own setting
@@ -656,21 +662,7 @@ $('mode').onclick = () => openMenu(WHERE);
 $('model').onclick = () => openMenu(MODELS);
 $('think').onclick = () => openMenu(THINKING);
 
-/** Now and then the bird blinks, or looks behind itself. Nobody looks: no timer. */
-let lively = 0;
-function liveliness() {
-  clearTimeout(lively);
-  if (document.hidden || still.matches) return;
-  lively = setTimeout(() => {
-    const what = Math.random() < 0.7 ? 'blinks' : 'looks';
-    if (!S.busy) $('bird').classList.add(what);
-    setTimeout(() => $('bird').classList.remove(what), what === 'blinks' ? 160 : 1600);
-    liveliness();
-  }, 9000 + Math.random() * 16000);
-}
-document.addEventListener('visibilitychange', liveliness);
-
-/** New results of tasks: a dot on the bird, or their names on the start page. */
+/** New results of tasks: a dot on the menu button, or their names on the start page. */
 let results = 0, inbox = [];
 async function lookForResults() {
   let found = [];
@@ -908,7 +900,7 @@ async function quit() {
 }
 function help() {
   const list = o => h('dl', {}, ...Object.entries(o).flatMap(([k, t]) => [h('dt', {}, k), h('dd', {}, t)]));
-  dialog('Commands and keys', [list({ 'Click the bird, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up on the empty line': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
+  dialog('Commands and keys', [list({ 'Menu button, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up in the empty input': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
     h('p', {}, '@path puts a file into the question. @path:10-20 takes only these lines.'), h('p', {}, 'The commands of the terminal work here, too: type them whole, for example /think high.')], [], 'wide');
 }
 
@@ -1012,9 +1004,10 @@ let back = -1;                    // place in the earlier questions
 let sending = false;
 
 function fit() {
-  $('send').hidden = !!S.busy || !(input.value.trim() || files.length);
+  $('send').hidden = !!S.busy;
+  $('send').disabled = !(input.value.trim() || files.length);
   input.style.height = 'auto';
-  input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
+  input.style.height = Math.min(input.scrollHeight, innerHeight * 0.35) + 'px';
 }
 function setInput(t) {
   input.value = t;
@@ -1273,7 +1266,7 @@ const savedWord = () => vm() ? 'Saved' : 'Dossiers';
 const shelf = $('shelf');
 let chatTitle = '';               // of the open chat, which the server leaves out of its list
 /** Wide enough for the column beside the chat and the side panel? Else the same list is a page of the menu. */
-const hasRoom = () => innerWidth >= 1200 && innerWidth - 272 - ($('panel').hidden ? 0 : $('panel').offsetWidth) >= 600;
+const hasRoom = () => innerWidth >= 1200 && innerWidth - 256 - ($('panel').hidden ? 0 : $('panel').offsetWidth) >= 600;
 function fitShelf() {
   const room = hasRoom(), show = room && (vm() || allTools()) && kept('shelf') !== 'closed', was = !shelf.hidden;
   shelf.hidden = !show;
@@ -1410,6 +1403,7 @@ function barOf(a, version, code, files, pages, tor) {
   const name = inTor ? 'Tor window' : a ? a.name : art === 'pages' ? 'Pages read' : 'Side panel';
   const word = (text, on, set) => h('button.word', { 'aria-pressed': String(on), onclick: () => { codeView = set; renderPanel(); } }, text);
   const out = [others.length > (page ? 0 : 1) ? h('button.name', { 'aria-haspopup': 'menu', title: 'Show something else', onclick: e => openPopup(e.currentTarget, others) }, name) : h('span.name', {}, name)];
+  if (inTor) out.push(h('span.badge', {}, h('i.dot'), 'Tor VM · ephemeral'));
   if (page) out.push(word('Page', !code, false), word('Text', code, true));
   else if (a && !BINARY.has(a.kind) && !PLAIN.has(a.kind)) out.push(word(a.kind === 'csv' ? 'Table' : 'Preview', !code, false), word('Code', code, true));
   if (a && version < a.versions) out.push(h('span.old', {}, `Version ${version} of ${a.versions}`));
@@ -1558,5 +1552,4 @@ addEventListener('hashchange', () => { if (/^#[ck]=/.test(location.hash)) login(
 addEventListener('focus', lookForResults);
 addEventListener('resize', () => { closePopup(); if (S.mode) fitShelf(); });
 setInput(sessionStorage.getItem('draft') || '');
-liveliness();
 login();

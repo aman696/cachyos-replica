@@ -582,7 +582,7 @@ K = Kestrel()
 # Brings the page into a state that needs a click. Only here, never in the program.
 DEV_JS = r"""
 const q = new URLSearchParams(location.search), $$ = s => document.querySelector(s);
-if (q.get('theme')) localStorage.setItem('theme', q.get('theme'));
+if (q.get('theme')) document.cookie = `kestrel-theme=${q.get('theme')}; path=/; samesite=strict`;
 // For tests: `const` and `let` of app.js are not on `window`.
 window.dev = () => ({ slots, listening, below: below() });
 // A still picture in place of the Tor window, as long as screen.js is not there.

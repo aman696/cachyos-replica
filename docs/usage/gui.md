@@ -13,14 +13,15 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 
 ## The page
 
-- You write on the line. **Click the bird, press Ctrl+K or type `/` on the empty line** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
-- Below the line: where Qwen works, the model and the thinking (a click changes each), **Chats**, light or dark (sun or moon) and `+` for files.
-- The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, **Chats** opens them as a page instead. In a wide window it folds the column away and brings it back.
+- **Click Menu at the top right, press Ctrl+K or type `/` in the empty input** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
+- In the input card: where Qwen works, the model and the thinking (a click changes each), the paper clip for files, Send or Stop.
+- At the top: the button for the chats, the name of the chat, where Qwen works, the menu, light or dark (sun or moon).
+- The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, the button at the top left opens them as a page instead. In a wide window it folds the column away and brings it back.
 - VM modes: chats are not saved. **Save** under the last answer keeps that answer; the saved ones stand at the left and in the menu under Saved.
-- Cool blue-grey, light or dark, with a thin plain line is laptop mode. Sand or dark brown with a thick barred line is a VM mode.
-- The bird hovers while Qwen works, leans forward when it needs your OK, and has ruffled feathers after an error. A yellow dot means that a task has a new result; the start page names them instead.
+- Laptop mode has a green dot. The VM modes have an amber bar over the whole window, an amber border around the input and an amber mark at the top: `VM · Tor` for the dark web, else `VM · ephemeral`.
+- The menu button shows what goes on: a blue dot that pulses while Qwen works, an amber ring when it needs your OK, a red dot after an error, a yellow dot when a task has a new result (the start page names them instead).
 - The start page offers the last chat and new results of tasks, or examples.
-- Copy, Preview and Undo appear when the mouse is over an answer, a code block or a change, or with Tab.
+- Code blocks have Copy and Preview in their top line. Copy under an answer and Undo at a change appear when the mouse is over them, or with Tab.
 
 ## The side panel
 

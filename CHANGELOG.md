@@ -7,6 +7,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Changed
+- `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
 
 ### Removed
