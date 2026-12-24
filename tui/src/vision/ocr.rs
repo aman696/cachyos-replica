@@ -27,7 +27,63 @@ const LONG_SIDE: u32 = 1754;
 /// Hindi 0.75.
 const SURE: f64 = 0.95;
 
-const BOTH: &str = "both readings are above, there is no better one: do not read this page again. What both miss is not readable; tell the user";
+const BOTH: &str = "this page has now had its fast and its slow reading. A cell or value that is still blank or obscured is unreadable: report it to the user as unreadable. Do not read, crop or render this page again for it, and do not work it out from other values. If only the slow reading has it, say that it is unconfirmed";
+const FORMULAS: &str = "formulas lose their fractions, roots and small numbers in this reading: never write one from it, and not from memory. If the user needs a formula, read this page once with ocr: \"careful\"";
+const BLANK: &str = "the columns of a table are right, count the cells. A (blank) cell can be empty in the original, or not readable. If the user needs that value, read this page once with ocr: \"careful\"; if it is still blank then, report it as unreadable";
+const FAST_FIRST: &str = "kestrel used the fast reader first. If this answers the question, stop here. If not (a formula, handwriting, another script, what a drawing shows), ask again for the slow reader";
+
+/// The pages read in this turn. The fast reader comes first and a slow one runs once a page: Qwen would try again and again
+/// for a number under a stamp.
+#[derive(Default)]
+pub struct Seen {
+    fast: Vec<Page>,
+    slow: Vec<Page>,
+    /// Time that the slow readers took: parts cut out of a page are new files, and would go on for ever.
+    spent: Duration,
+}
+
+/// So long may the slow readers work in one turn; the one that runs then still ends.
+const SLOW_LIMIT: Duration = Duration::from_secs(120);
+
+/// File, time of its last change (Qwen may draw a picture again) and page.
+type Page = (PathBuf, Option<std::time::SystemTime>, u64);
+
+impl Seen {
+    fn pages(path: &Path, reader: Reader, offset: Option<u64>, limit: Option<u64>) -> Vec<Page> {
+        let (first, time) = (offset.unwrap_or(1).max(1), path.metadata().and_then(|m| m.modified()).ok());
+        let count = if is_picture_file(path) { 1 } else { limit.unwrap_or(reader.usual()).clamp(1, PAGES) };
+        (first..first.saturating_add(count)).map(|n| (path.to_path_buf(), time, n)).collect()
+    }
+
+    /// `read`, with the reader that this page gets now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read(&mut self, tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, plain: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+        let Some(asked) = ocr.filter(|r| *r != Reader::Text) else {
+            let res = read(tools, path, ocr, offset, limit, cancel, plain);
+            if res.as_ref().is_ok_and(|t| t.starts_with("[OCR of page ")) {
+                self.fast.extend(Seen::pages(path, Reader::Text, offset, limit));
+            }
+            return res;
+        };
+        let pages = Seen::pages(path, asked, offset, limit);
+        if let Some(p) = pages.iter().find(|p| self.slow.contains(p)) {
+            return Err(format!("page {} was not read again: {}", p.2, BOTH));
+        }
+        if tools.is_some_and(|t| t.light.is_some()) && !pages.iter().all(|p| self.fast.contains(p)) {
+            let res = read(tools, path, Some(Reader::Text), offset, Some(pages.len() as u64), cancel, plain)?;
+            self.fast.extend(pages);
+            return Ok(format!("{}\n[{}]", res, FAST_FIRST));
+        }
+        if self.spent >= SLOW_LIMIT {
+            return Err("the slow readers have used their 2 minutes for this answer. Answer now with what you have, name what is unreadable or unsure, and offer to go on. Text from ocr: \"text\" is still possible".into());
+        }
+        let t0 = Instant::now();
+        let res = read(tools, path, ocr, offset, limit, cancel, plain);
+        self.spent += t0.elapsed();
+        self.slow.extend(res.is_ok().then_some(pages).into_iter().flatten());
+        res
+    }
+}
 
 /// What reads an image; Qwen chooses by what is on the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +98,11 @@ pub enum Reader {
 }
 
 impl Reader {
+    /// Pages of one call, if Qwen names no number: the large models need up to a minute and more for one.
+    fn usual(self) -> u64 {
+        if self == Reader::Text { PAGES } else { 1 }
+    }
+
     /// The parameter `ocr` of `read`.
     pub fn from_arg(v: Option<&crate::json::Val>) -> Result<Option<Reader>, String> {
         let Some(v) = v else { return Ok(None) };
@@ -83,7 +144,7 @@ pub fn is_picture_file(path: &Path) -> bool {
 
 /// `read` for Qwen. `ocr`: images of the pages, or an image file, instead of the text; `offset` is then the first page and
 /// `limit` the number of pages. `plain` reads the file as always. `tools` None (runs without the user): never.
-pub fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, plain: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Option<u64>, limit: Option<u64>, cancel: &AtomicBool, plain: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
     let is_picture = is_picture_file(path);
     let Some(reader) = ocr else {
         if let (Some(t), true) = (tools, is_picture) {
@@ -110,9 +171,7 @@ pub fn read(tools: Option<&Tools>, path: &Path, ocr: Option<Reader>, offset: Opt
         return Err(format!("{}: ocr is only for PDF and image files", path.display()));
     }
     t.can_ocr(reader)?;
-    // the large models need up to a minute and more for a page
-    let usual = if reader == Reader::Text { PAGES } else { 1 };
-    pages(t, path, reader, offset.unwrap_or(1).max(1), limit.unwrap_or(usual).clamp(1, PAGES), cancel).map(shown)
+    pages(t, path, reader, offset.unwrap_or(1).max(1), limit.unwrap_or(reader.usual()).clamp(1, PAGES), cancel).map(shown)
 }
 
 /// An image file, as if it were a PDF of one page.
@@ -166,7 +225,7 @@ impl Tools {
 
     /// What this reader sees in one image, and what Qwen has to know about that. A model that is not installed is replaced
     /// by the fast reader, and Qwen is told.
-    fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<&'static str>), String> {
+    fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<String>), String> {
         let slow = match reader {
             Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => Some(self.describe(image, "What does it show?", cancel)?),
             Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => Some(self.large(image, cancel)?),
@@ -176,8 +235,8 @@ impl Tools {
         if let Some(slow) = slow {
             // the large models lose and invent numbers: the fast reading comes with theirs, so that Qwen need not ask for it
             return Ok(match self.light.is_some().then(|| self.fast(image, cancel)) {
-                Some(Ok((fast, _))) => (format!("(fast reader; take numbers and tables from here)\n{}\n\n(slow reader; formulas, scripts and what a drawing shows; its numbers can be wrong)\n{}", fast, slow), Some(BOTH)),
-                _ => (slow, None),
+                Some(Ok((fast, _))) => (format!("(fast reader; take numbers and tables from here, its columns are right)\n{}\n\n(slow reader; take formulas, scripts and what a drawing shows from here; its numbers and columns can be wrong)\n{}", fast, slow), Some(BOTH.into())),
+                _ => (slow, Some(BOTH.into())),
             });
         }
         let (text, sure) = self.fast(image, cancel)?;
@@ -185,11 +244,16 @@ impl Tools {
             Reader::Picture => Some("the model that describes pictures is not installed, so only printed text was read"),
             Reader::Careful => Some("the careful reader is not installed, so the fast one read this; tell the user if it matters"),
             Reader::Text if text.is_empty() && self.ready(&self.vision).is_ok() => Some("no printed text was found here; a drawing, plot or photo is described with ocr: \"picture\""),
+            Reader::Text if text.contains("(blank)") && self.ready(&self.ocr).is_ok() => Some(BLANK),
             Reader::Text if text.is_empty() || sure >= SURE => None,
             Reader::Text if self.ready(&self.ocr).is_ok() => Some("the fast reader was unsure here: read it again with ocr: \"careful\""),
             Reader::Text => Some("the reader was unsure here, so parts can be wrong or missing (formulas, handwriting, other scripts)"),
         };
-        Ok((text, note))
+        // a root or a sum sign, or several equations with a number behind them, "(2.17.5)"
+        let numbered = |l: &str| l.contains('=') && l.trim_end().ends_with(')') && l.rsplit('(').next().is_some_and(|n| n.contains('.') && n.trim_end().trim_end_matches(')').chars().all(|c| c.is_ascii_digit() || c == '.'));
+        let formulas = reader == Reader::Text && self.ready(&self.ocr).is_ok() && (text.contains(['√', '∑', '∫']) || text.lines().filter(|l| numbered(l)).count() > 1);
+        let notes: Vec<&str> = note.into_iter().chain(formulas.then_some(FORMULAS)).collect();
+        Ok((text, (!notes.is_empty()).then(|| notes.join(". "))))
     }
 
     /// The text in one image, with the best reader for print.
@@ -427,7 +491,7 @@ mod tests {
         let r = get(&t, Reader::Picture);
         assert!(r.contains("frac") && f.read("prompt").contains("What does it show?"));
         // the numbers of the fast one come along
-        assert!(r.find("fast text") < r.find("frac") && r.contains("do not read this page again"), "{}", r);
+        assert!(r.find("fast text") < r.find("frac") && r.contains("Do not read, crop or render this page again"), "{}", r);
         // the slow ones read one page unless more are asked for
         for (r, last) in [(Reader::Text, 3), (Reader::Careful, 1), (Reader::Picture, 1)] {
             assert!(read(Some(&t), &p, Some(r), Some(1), None, &GO, NONE).unwrap().starts_with(&format!("[OCR of page 1 to {}.", last)));
@@ -441,6 +505,29 @@ mod tests {
             let out = get(&t, r);
             assert!(out.contains("46 42") && out.contains(why), "{}", out);
         }
+    }
+
+    #[test]
+    fn a_page_gets_one_fast_and_one_slow_reading() {
+        let f = Fakes::installed("once", "slow words").add("light", "echo 'TLHLL | (blank) | 58'; echo 'A = 1+R2 (2.17.7)'; echo 'Q = √ R1 (2.17.8)'; echo sure 0.99 >&2");
+        let (p, t, mut seen) = (scan(&f), f.tools(), Seen::default());
+        let mut get = |r, page| seen.read(Some(&t), &p, r, Some(page), None, &GO, NONE);
+        let runs = || f.read("runs").lines().count();
+        // the fast one comes first, also when a slow one was asked for
+        let r = get(Some(Reader::Picture), 2).unwrap();
+        assert!(r.starts_with("[OCR of page 2 to 2.") && r.contains("58") && r.contains("fast reader first") && r.contains("never write one from it") && r.contains("report it as unreadable") && runs() == 0, "{}", r);
+        let r = get(Some(Reader::Careful), 2).unwrap();
+        assert!(r.contains("slow words") && r.contains("report it to the user as unreadable") && runs() == 1, "{}", r);
+        // then no more slow ones for it, but for another page
+        for again in [Reader::Careful, Reader::Picture] {
+            assert!(get(Some(again), 2).unwrap_err().starts_with("page 2 was not read again") && runs() == 1);
+        }
+        assert!(get(Some(Reader::Text), 4).is_ok() && get(Some(Reader::Careful), 5).unwrap().contains("slow words") && runs() == 2);
+        // and not for ever, if Qwen cuts a page into new pictures
+        assert!(seen.spent > Duration::ZERO);
+        seen.spent = SLOW_LIMIT;
+        let mut get = |r, page| seen.read(Some(&t), &p, Some(r), Some(page), None, &GO, NONE);
+        assert!(get(Reader::Picture, 4).unwrap_err().contains("2 minutes") && runs() == 2 && get(Reader::Text, 4).is_ok());
     }
 
     #[test]

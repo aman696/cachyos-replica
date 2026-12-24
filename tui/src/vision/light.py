@@ -55,7 +55,7 @@ def cells(row, cols):
     for p in row:
         shared = [min(p[2], c[1]) - max(p[0], c[0]) for c in cols]
         out[shared.index(max(shared))].append(p[4])
-    return " | ".join(" ".join(c) for c in out)
+    return " | ".join(" ".join(c) or "(blank)" for c in out)
 
 
 def tables(lines):

@@ -10,7 +10,7 @@
 mod ocr;
 mod service;
 
-pub use ocr::{is_picture_file, read, web_pdf, Area, Reader, ScreenOcr};
+pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, Seen};
 
 use crate::sanitize;
 use service::{run_with, Job};

@@ -38,6 +38,6 @@ table = [piece(210, 0, "8086 or 8088"), piece(0, 0, "Name"), piece(400, 0, "Unit
 for i, (a, b) in enumerate((("10", "110"), ("10", ""), ("", "80"), ("59", "")), 1):
     table += [piece(x, 20 * i, w) for x, w in ((0, f"T{i}"), (200, a), (300, b), (400, "ns")) if w]
 got = light.text(table)
-assert got[1:] == ["T1 | 10 | 110 | ns", "T2 | 10 |  | ns", "T3 |  | 80 | ns", "T4 | 59 |  | ns"], got
+assert got[1:] == ["T1 | 10 | 110 | ns", "T2 | 10 | (blank) | ns", "T3 | (blank) | 80 | ns", "T4 | 59 | (blank) | ns"], got
 checks += 1
 print("\n".join("PASS layout" for _ in range(checks)))
