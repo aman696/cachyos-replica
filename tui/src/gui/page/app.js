@@ -387,7 +387,7 @@ function view(s) {
     }
     case 'answer': s.el = h('article.answer', {}, h('div.md')); update(s); break;
     case 'diff': {
-      const f = fold('change', body => diffView(body, s.b.text));
+      const f = fold('change', body => diffView(body, s.b.html));
       s.el = h('div.diff', {}, f, h('button.act.undo', { onclick: () => run('/undo') }, 'Undo'));
       s.el.fold = f;
       update(s);
@@ -521,11 +521,14 @@ function grow(node, text) {
   if (text.startsWith(node.data)) { if (text.length > node.data.length) node.appendData(text.slice(node.data.length)); } else node.data = text;
 }
 
-/** HTML of html.rs, with its buttons on code blocks, a frame for wide tables, and addresses that can be used by keyboard. */
-function fromServer(html, done) {
+function parsed(html) {
   const t = document.createElement('template');
   t.innerHTML = html;
-  const root = t.content;
+  return t.content;
+}
+/** HTML of html.rs, with its buttons on code blocks, a frame for wide tables, and addresses that can be used by keyboard. */
+function fromServer(html, done) {
+  const root = parsed(html);
   for (const pre of root.querySelectorAll('pre')) {
     const lang = (pre.dataset.lang || '').toLowerCase();
     const box = h('div.code'), code = pre.querySelector('code') || pre;
@@ -569,7 +572,7 @@ const MARKUP = /^(html|htm|xml|svg|vue)$/;
 const TEXT = /^(|text|txt|markdown|md|csv|log|output|diff)$/;
 const STR = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)/.source;
 
-/** Quiet colours for comments, strings, numbers and key words. Not a parser. */
+/** Quiet colours for the languages that the server does not know, like shell, JSON or CSS. Not a parser. */
 function paint(el, lang) {
   const text = el.textContent;
   if (TEXT.test(lang) || text.length > 60000 || el.childElementCount) return;
@@ -591,11 +594,8 @@ function diffSum(text) {
   return { names: lines.filter(l => l.startsWith('+++ ')).map(l => l.slice(4).replace(/^b\//, '').split('\t')[0]),
     plus: lines.filter(l => l[0] === '+' && !l.startsWith('+++ ')).length, minus: lines.filter(l => l[0] === '-' && !l.startsWith('--- ')).length };
 }
-function diffView(el, text) {
-  const one = diffSum(text).names.length === 1;       // then its name stands in the line above
-  const cls = l => /^(---|\+\+\+) /.test(l) ? 'name' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : l[0] === '@' ? 'at' : 'ctx';
-  el.replaceChildren(h('pre', { tabIndex: 0 }, ...text.replace(/\n$/, '').split('\n').filter(l => !one || cls(l) !== 'name').map(l => h('div.' + cls(l), {}, l || ' '))));
-}
+/** The lines as code.rs made them, with their colours. */
+function diffView(el, html) { el.replaceChildren(h('pre', { tabIndex: 0 }, parsed(html))); }
 
 const KIND = { html: 'Web page', svg: 'Drawing', image: 'Picture', pdf: 'PDF', markdown: 'Document', code: 'Code', text: 'Text', csv: 'Table', audio: 'Sound', video: 'Video', server: 'Running site', webpage: 'Page' };
 
@@ -1940,7 +1940,7 @@ async function fillStage(a, version, code, pages, key) {
     st.replaceChildren();
     try {
       const d = await get('source', { artifact: a.id, version });
-      put(...(code ? codeOf(d.text, a.kind === 'webpage' ? 'text' : d.lang) : csvOf(d.text)));
+      put(...(code ? codeOf(d.text, a.kind === 'webpage' ? 'text' : d.lang, d.html) : csvOf(d.text)));
     } catch (e) { put(h('p.empty', {}, e.message)); }
     return;
   }
@@ -1955,10 +1955,10 @@ async function fillStage(a, version, code, pages, key) {
   put(f);
 }
 
-function codeOf(text, lang) {
+function codeOf(text, lang, html) {
   const all = text.replace(/\n$/, '').split('\n'), max = 5000;
-  const src = h('pre.src', {}, all.slice(0, max).join('\n'));
-  paint(src, (lang || '').toLowerCase());
+  const src = h('pre.src', {}, html ? parsed(html) : all.slice(0, max).join('\n'));
+  if (!html) paint(src, (lang || '').toLowerCase());
   if (lang === 'text') return [h('pre.src.prose', { tabIndex: 0 }, text)];
   return [h('div.lines', { tabIndex: 0 }, h('pre.nums', { 'aria-hidden': 'true' }, all.slice(0, max).map((_, i) => i + 1).join('\n')), src), all.length > max && h('p.empty', {}, `Only the first ${max} of ${all.length} lines are shown.`)].filter(Boolean);
 }

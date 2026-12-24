@@ -4,6 +4,7 @@
 //! long to make again for every message.
 
 use super::artifacts::Artifacts;
+use super::code;
 use super::html;
 use super::tor::Tor;
 use crate::agent::Listed;
@@ -138,7 +139,10 @@ fn block(v: &View, i: usize, html: &str) -> String {
             format!(r#"{{"k":"user","text":{}{}}}"#, text(t), turn)
         }
         Block::Log(t) => plain("log", &clean(t).replace('\n', " ")),
-        Block::Diff(t) => plain("diff", t),
+        Block::Diff(t) => {
+            let t = clean(t);
+            format!(r#"{{"k":"diff","text":{},"html":{}}}"#, escape_str(&t), escape_str(&code::diff(&t)))
+        }
         Block::Error(t) => plain("error", t),
         Block::Meta(t) => plain("note", t),
         Block::Stage { label, state, .. } => {

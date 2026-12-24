@@ -3,7 +3,7 @@
 use super::api::{refuse, status, Api, Ask, Refused, Told};
 use super::http::Request;
 use super::html;
-use crate::json::{self, Val};
+use crate::json::Val;
 use crate::sanitize::clean;
 use crate::ui::app::{rules, saved, schedule as tasks};
 use crate::{attach, engine, memory, schedule};
@@ -186,6 +186,7 @@ impl Api {
             let status = if e.contains("too long") { 413 } else if e.contains("any more") { 404 } else { 415 };
             Refused(status, e)
         })?;
-        Ok(obj([("text", json::Val::Str(text)), ("lang", s(&lang))]))
+        let html = super::code::source(&lang, &text).map_or(Val::Null, Val::Str);
+        Ok(obj([("text", Val::Str(text)), ("lang", s(&lang)), ("html", html)]))
     }
 }

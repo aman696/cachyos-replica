@@ -1,6 +1,7 @@
 //! kestrel screen layout (ratatui): header, transcript, waiting messages, input box, hint line, confirm popup.
 
 use super::app::{App, Block};
+use crate::highlight::{diff, Kind, Row};
 use crate::markdown::{self, Theme};
 use crate::turn::StageState;
 use crate::voice::mic::Phase;
@@ -136,16 +137,24 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 out.extend(ls);
             }
             Block::Diff(t) => {
-                for l in crate::sanitize::clean(t).lines() {
-                    let st = match l.as_bytes().first() {
-                        _ if l.starts_with("--- ") || l.starts_with("+++ ") => Style::default().add_modifier(Modifier::BOLD),
-                        Some(b'+') => col(&th, Color::Green),
-                        Some(b'-') => col(&th, Color::Red),
-                        Some(b'@') => th.accent(),
-                        _ => dim(),
+                for l in diff(&crate::sanitize::clean(t)) {
+                    let st = match l.row {
+                        Row::Name => Style::default().add_modifier(Modifier::BOLD),
+                        Row::Added => col(&th, Color::Green),
+                        Row::Removed => col(&th, Color::Red),
+                        Row::Hunk => th.accent(),
+                        Row::Context => dim(),
                     };
-                    let l = l.replace('\t', "    ");
-                    out.push(Line::from(Span::styled(format!("  {}", truncate(&l, (width as usize).saturating_sub(3))), st)));
+                    let mut spans = vec![Span::raw("  ")];
+                    let mut room = (width as usize).saturating_sub(3);
+                    // a green string in a red line would look like an added one: strings keep the colour of the line
+                    let pieces = l.pieces.into_iter().flatten().filter(|p| p.1 != Kind::Text);
+                    for mut s in markdown::code_spans(l.text, pieces, st, &th) {
+                        s.content = truncate(&s.content.replace('\t', "    "), room).into();
+                        room -= s.content.width();
+                        spans.push(s);
+                    }
+                    out.push(Line::from(spans));
                 }
             }
             Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
@@ -430,6 +439,22 @@ mod tests {
             assert!(s.contains("  -old ") && s.contains("  +new") && s.contains("@@ -1 +1 @@") && !s.contains("aGk"), "{}", s);
             let green = t.backend().buffer().content().iter().any(|x| x.symbol() == "+" && x.fg == Color::Green);
             assert_eq!(green, color);
+        }
+    }
+
+    #[test]
+    fn view_diff_colours_hide_no_change() {
+        let mut app = App::new(Config::default());
+        app.theme.color = true;
+        app.blocks.push(Block::Diff("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-if \"old\":\t1\n+if \"new\": 日本日本日本日本日本日本\n".into()));
+        let lines = transcript(&app, 30);
+        let row = |sign: &str| lines.iter().find(|l| l.spans.iter().map(|s| &*s.content).collect::<String>().starts_with(&format!("  {}if", sign))).unwrap();
+        for (sign, c) in [("-", Color::Red), ("+", Color::Green)] {
+            let r = row(sign);
+            assert!(r.width() <= 29, "{:?}", r);
+            assert!(r.spans[1].content == sign && r.spans[1].style.fg == Some(c), "{:?}", r);
+            assert!(r.spans.iter().any(|s| s.content == "if" && s.style.fg == Some(Color::Magenta)), "{:?}", r);
+            assert!(r.spans.iter().any(|s| s.content.contains('"') && s.style.fg == Some(c)), "{:?}", r);
         }
     }
 

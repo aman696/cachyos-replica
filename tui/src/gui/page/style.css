@@ -289,10 +289,16 @@ details.now > summary::after { margin-left: 8px; vertical-align: 1px; }
 .code pre { padding: 12px 14px; overflow: auto; max-height: 70vh; }
 .code pre:focus-visible, .table:focus-visible, .diff pre:focus-visible { outline-offset: -2px; }
 .limited .preview { display: none; }
-.c-note { color: var(--soft); font-style: italic; }
+/* each at least 4.5:1 on the ground of code and on both grounds of a diff; a test in code.rs checks it */
+.c-note { color: light-dark(#545d6b, #9ba4b2); font-style: italic; }
 .c-str { color: light-dark(#8a3d12, #e3b18f); }
 .c-num { color: light-dark(#7a4a00, #e2c477); }
 .c-key { color: light-dark(#1d4fc4, #8db6fa); }
+.c-fn { color: light-dark(#6b3fa8, #c9a8f5); }
+.c-type { color: light-dark(#0b6068, #7ccfd4); }
+.c-const { color: light-dark(#9a2468, #f0a3c8); }
+.c-prop { color: light-dark(#3a4a66, #c0cbe0); }
+.c-attr { color: light-dark(#5d5a00, #cfcb7e); }
 .table { overflow: auto; max-width: 100%; }
 table { border-collapse: collapse; font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 22px 7px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
@@ -307,8 +313,8 @@ th { font-weight: 600; border-color: var(--edge); }
 summary .add { color: var(--good); } summary .del { color: var(--bad); }
 .diff pre { overflow: auto; max-height: 26rem; margin-top: 8px; padding: 8px 0; background: var(--well); border: 1px solid var(--hair); border-radius: 8px; }
 .diff pre div { padding: 0 14px; width: max-content; min-width: 100%; white-space: pre; }
-pre .add { background: var(--good-bg); color: var(--good); }
-pre .del { background: var(--bad-bg); color: var(--bad); }
+pre .add { background: var(--good-bg); } .add .sign { color: var(--good); font-weight: 700; }
+pre .del { background: var(--bad-bg); } .del .sign { color: var(--bad); font-weight: 700; }
 pre .name { font-weight: 700; } pre :is(.at, .ctx) { color: var(--soft); }
 .error { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { color: var(--soft); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }

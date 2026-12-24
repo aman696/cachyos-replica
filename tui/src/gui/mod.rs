@@ -8,6 +8,7 @@
 
 mod api;
 mod artifacts;
+mod code;
 mod data;
 mod export;
 mod html;

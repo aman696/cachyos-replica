@@ -1,5 +1,6 @@
 //! Markdown → styled terminal lines (ratatui), wrapped to a width. Untrusted text is sanitized first.
 
+use crate::highlight::{self, Kind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -17,6 +18,20 @@ impl Theme {
     }
     pub fn warn(&self) -> Style {
         if self.color { Style::default().fg(Color::Yellow) } else { Style::default().add_modifier(Modifier::BOLD) }
+    }
+    /// A piece of code. Never red, so that a line that a diff removes cannot be missed.
+    pub fn code(&self, kind: Kind, base: Style) -> Style {
+        let color = match kind {
+            Kind::Comment => return base.add_modifier(Modifier::DIM),
+            Kind::Keyword => Color::Magenta,
+            Kind::Text => Color::Green,
+            Kind::Number | Kind::Constant => Color::Yellow,
+            Kind::Function => Color::LightBlue,
+            Kind::Type => Color::Cyan,
+            Kind::Attribute => Color::LightMagenta,
+            Kind::Property => return base,
+        };
+        if self.color { base.fg(color) } else { base }
     }
 }
 
@@ -132,6 +147,11 @@ fn wrap(segs: &[(String, Style)], first_prefix: &str, cont_prefix: &str, prefix_
     lines
 }
 
+/// A line of code; `base` is for what has no colour of its own.
+pub fn code_spans(line: &str, pieces: impl IntoIterator<Item = highlight::Piece>, base: Style, theme: &Theme) -> Vec<Span<'static>> {
+    highlight::all(line, pieces).into_iter().map(|(t, kind)| Span::styled(t.to_string(), kind.map_or(base, |k| theme.code(k, base)))).collect()
+}
+
 /// Wrap plain (non-markdown) untrusted text with a first-line and continuation prefix.
 pub fn wrap_plain(text: &str, first_prefix: &str, cont_prefix: &str, style: Style, prefix_style: Style, width: u16) -> Vec<Line<'static>> {
     let clean = crate::sanitize::clean(text);
@@ -150,7 +170,7 @@ pub fn wrap_plain(text: &str, first_prefix: &str, cont_prefix: &str, style: Styl
 
 #[allow(unused_assignments)] // the last flush!() resets need_blank
 pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd, TextMergeStream};
     let md = crate::sanitize::clean(md);
     let width = width.max(8) as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -158,7 +178,7 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     let mut bold = 0u32;
     let mut italic = 0u32;
     let mut heading = false;
-    let mut in_code = false;
+    let mut in_code = None; // the language of the block
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut item_prefix: Option<String> = None;
     let mut need_blank = false;
@@ -232,16 +252,19 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
                 item_prefix = Some(p);
             }
             Event::End(TagEnd::Item) => flush!(),
-            Event::Start(Tag::CodeBlock(_)) => {
+            Event::Start(Tag::CodeBlock(kind)) => {
                 flush!();
-                in_code = true;
+                in_code = Some(match kind {
+                    CodeBlockKind::Fenced(info) => info.trim_start().split([' ', '\t', ',', '{']).next().unwrap_or("").to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                });
                 if !out.is_empty() {
                     out.push(Line::default());
                 }
                 need_blank = false;
             }
             Event::End(TagEnd::CodeBlock) => {
-                in_code = false;
+                in_code = None;
                 need_blank = true;
             }
             Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.to_string()),
@@ -257,9 +280,17 @@ pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
-            Event::Text(t) if in_code => {
+            Event::Text(t) if in_code.is_some() => {
+                let pieces = highlight::code(in_code.as_deref().unwrap_or(""), &t);
+                let mut at = 0;
                 for l in t.trim_end_matches('\n').split('\n') {
-                    out.push(Line::from(vec![Span::styled("│ ".to_string(), dim), Span::styled(l.to_string(), theme.accent())]));
+                    let mut line = vec![Span::styled("│ ".to_string(), dim)];
+                    match &pieces {
+                        Some(p) => line.extend(code_spans(l, highlight::inside(p, at..at + l.len()), Style::default(), theme)),
+                        None => line.push(Span::styled(l.to_string(), theme.accent())),
+                    }
+                    out.push(Line::from(line));
+                    at += l.len() + 1;
                 }
             }
             Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => styled_text(&t, style_now(bold, italic, heading), theme, &mut segs),
@@ -301,6 +332,18 @@ mod tests {
         let ls = render("- a\n- b\n\n```\nx=1\n```", 80, &C);
         let t: Vec<String> = ls.iter().map(text).collect();
         assert_eq!(t, vec!["• a", "• b", "", "│ x=1"]);
+    }
+
+    #[test]
+    fn md_code_has_colours() {
+        let md = "```rust\n// \u{1b}[31mnote\nlet a = \"b\";\n```";
+        let ls = render(md, 80, &C);
+        assert_eq!(ls.iter().map(text).collect::<Vec<_>>(), ["│ // note", "│ let a = \"b\";"]);
+        let fg = |i: usize, t: &str| ls[i].spans.iter().find(|s| s.content == t).unwrap_or_else(|| panic!("{t}: {ls:?}")).style;
+        assert!(fg(0, "// note").add_modifier.contains(Modifier::DIM));
+        assert_eq!((fg(1, "let").fg, fg(1, "\"b\"").fg, fg(1, " a = ").fg), (Some(Color::Magenta), Some(Color::Green), None));
+        assert!(render(md, 80, &Theme { color: false }).iter().flat_map(|l| &l.spans).all(|s| s.style.fg.is_none()));
+        assert_eq!(render("```go\nlet a\n```", 80, &C)[0].spans[1].style, C.accent(), "another language is as it was");
     }
 
     #[test]

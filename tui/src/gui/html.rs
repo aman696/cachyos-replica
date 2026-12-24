@@ -1,11 +1,13 @@
 //! Markdown to HTML for the page. The text comes from Qwen, the web or files: everything is escaped, raw HTML is shown as text.
 
+use super::code;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
+use std::ops::Range;
 
 /// Deeper nesting keeps its text but gets no tags.
 const MAX_DEPTH: usize = 32;
 
-fn esc(s: &str, out: &mut String) {
+pub(super) fn esc(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -111,26 +113,34 @@ fn trim_address(a: &str) -> &str {
     a
 }
 
-fn address_span(address: &str, out: &mut String) {
+pub(super) fn address_span(address: &str, out: &mut String) {
     out.push_str("<span class=\"address\">");
     esc(address, out);
     out.push_str("</span>");
 }
 
+/// Where the bare addresses in a text are.
+pub(super) fn addresses(text: &str) -> Vec<Range<usize>> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    for piece in text.split_inclusive(|c: char| c.is_whitespace() || "<>\"`|".contains(c)) {
+        if let Some(i) = address_start(piece) {
+            let word = piece[i..].trim_end_matches(|c: char| c.is_whitespace() || "<>\"`|".contains(c));
+            out.push(at + i..at + i + trim_address(word).len());
+        }
+        at += piece.len();
+    }
+    out
+}
+
 /// Escaped text in which every bare address is marked.
 fn mark_addresses(text: &str, out: &mut String) {
-    for piece in text.split_inclusive(|c: char| c.is_whitespace() || "<>\"`|".contains(c)) {
-        match address_start(piece) {
-            Some(i) => {
-                let word = piece[i..].trim_end_matches(|c: char| c.is_whitespace() || "<>\"`|".contains(c));
-                let address = trim_address(word);
-                esc(&piece[..i], out);
-                address_span(address, out);
-                esc(&piece[i + address.len()..], out);
-            }
-            None => esc(piece, out),
-        }
+    let mut at = 0;
+    for a in addresses(text) {
+        esc(&text[at..a.start], out);
+        address_span(&text[a.clone()], out);
+        at = a.end;
     }
+    esc(&text[at..], out);
 }
 
 /// Is the address of a link worth showing as text? Not `javascript:`, `data:` and the like.
@@ -228,6 +238,7 @@ struct Html {
     address: Option<(usize, String)>, // in a link that is shown as its address: where its text starts
     open: Vec<Open>,
     links: usize, // open <a>, they must not nest
+    code: Option<String>, // in a code block with tags: its language
     aligns: Vec<Alignment>,
     column: usize,
     head: bool,
@@ -236,6 +247,9 @@ struct Html {
 
 impl Html {
     fn text(&mut self, text: &str) {
+        if self.code.as_ref().is_some_and(|lang| code::block(lang, text, self.no_links, &mut self.out)) {
+            return;
+        }
         if self.no_links { mark_addresses(text, &mut self.out) } else { esc(text, &mut self.out) }
     }
 
@@ -280,6 +294,7 @@ impl Html {
                 };
                 let tag = if lang.is_empty() { "<pre><code>".to_string() } else { format!("<pre data-lang=\"{lang}\"><code>") };
                 self.push(&tag, "</code></pre>");
+                self.code = matches!(self.open.last(), Some(Some(_))).then_some(lang);
             }
             Tag::List(Some(1)) => self.push("<ol>", "</ol>"),
             Tag::List(Some(n)) => self.push(&format!("<ol start=\"{n}\">"), "</ol>"),
@@ -363,8 +378,10 @@ impl Html {
         if let Some((start, address)) = address {
             finish_address(&mut self.out, start, &address);
         }
-        if tag == TagEnd::TableHead {
-            self.head = false;
+        match tag {
+            TagEnd::TableHead => self.head = false,
+            TagEnd::CodeBlock => self.code = None,
+            _ => {}
         }
     }
 
@@ -432,7 +449,7 @@ fn to_html(md: &str, no_links: bool) -> String {
     let clean = crate::sanitize::clean(md);
     let md = limit_nesting(&clean);
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
-    let mut h = Html { out: String::with_capacity(md.len() * 2), no_links, address: None, open: Vec::new(), links: 0, aligns: Vec::new(), column: 0, head: false, body: false };
+    let mut h = Html { out: String::with_capacity(md.len() * 2), no_links, address: None, open: Vec::new(), links: 0, code: None, aligns: Vec::new(), column: 0, head: false, body: false };
     // inside a picture: its address, the alt text so far, and how many pictures are inside it
     let mut picture: Option<(String, String, usize)> = None;
     for event in TextMergeStream::new(Parser::new_ext(&md, options)) {
@@ -472,7 +489,7 @@ fn to_html(md: &str, no_links: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -480,6 +497,7 @@ mod tests {
         "p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "code", "ul", "ol", "li", "div", "table", "thead", "tbody", "tr", "th", "td", "em", "strong",
         "del", "a", "sup", "span",
     ];
+    pub const COLOURS: [&str; 9] = ["c-key", "c-str", "c-num", "c-note", "c-fn", "c-type", "c-const", "c-prop", "c-attr"];
     const VOID: [&str; 3] = ["br", "hr", "input"];
 
     /// Tags are balanced, only known names and attributes appear, no `<` or `>` stands alone.
@@ -514,7 +532,7 @@ mod tests {
                     "href" => assert!(safe_url(value).is_some_and(linkable), "href {value:?}"),
                     "target" => assert_eq!(value, "_blank"),
                     "rel" => assert_eq!(value, "noopener noreferrer"),
-                    "class" => assert!(["table", "task", "address"].contains(&value)),
+                    "class" => assert!(["table", "task", "address"].contains(&value) || (name == "span" && COLOURS.contains(&value))),
                     "align" => assert!(["left", "center", "right"].contains(&value)),
                     "data-lang" => assert!(value.len() <= 20 && value.chars().all(|c| c.is_ascii_alphanumeric() || "+#.-".contains(c))),
                     "start" => assert!(value.parse::<u64>().is_ok()),

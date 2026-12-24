@@ -28,6 +28,25 @@ PREVIEW_CSP = (f"sandbox allow-scripts allow-forms allow-modals allow-pointer-lo
 READER_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
 
 
+def coloured(code):
+    """The classes of code.rs, enough to see them in the Python below."""
+    kinds = [("c-note", r"#.*"), ("c-str", r'"""[\s\S]*?"""|f?"[^"\n]*"'), ("c-key", r"\b(?:import|def|return|if)\b"), ("c-fn", r"\b\w+(?=\()"), ("c-num", r"\b\d[\w.-]*"), ("c-const", r"\b[A-Z]+\b")]
+    out, at = "", 0
+    for m in re.finditer("|".join(f"({r})" for _, r in kinds), code):
+        out += html.escape(code[at:m.start()]) + f'<span class="{kinds[m.lastindex - 1][0]}">{html.escape(m[0])}</span>'
+        at = m.end()
+    return out + html.escape(code[at:])
+
+
+def diff_html(text):
+    out = ""
+    for l in text.splitlines():
+        row = {"+": "add", "-": "del", "@": "at"}.get(l[:1], "ctx")
+        if not l.startswith(("+++ ", "--- ")):
+            out += f'<div class="{row}">' + (f'<span class="sign">{l[0]}</span>{coloured(l[1:])}' if row in ("add", "del") else coloured(l) or " ") + "</div>"
+    return out
+
+
 def md_html(md, links=True):
     """Enough Markdown for the scripts below; the real one is html.rs."""
     def inline(t):
@@ -44,7 +63,9 @@ def md_html(md, links=True):
             code, i = [], i + 1
             while i < len(lines) and not lines[i].startswith("```"):
                 code.append(lines[i]); i += 1
-            out.append(f'<pre data-lang="{html.escape(l[3:].strip())}"><code>{html.escape(chr(10).join(code))}\n</code></pre>')
+            lang = l[3:].strip()
+            text = "\n".join(code)
+            out.append(f'<pre data-lang="{html.escape(lang)}"><code>{coloured(text) if lang == "python" else html.escape(text)}\n</code></pre>')
             i += 1
         elif m := re.match(r"(#+) (.*)", l):
             out.append(f"<h{len(m[1])}>{inline(m[2])}</h{len(m[1])}>"); i += 1
@@ -466,7 +487,7 @@ class Kestrel:
             self.wait(job, 4)
             self.write(job, "The board sends about 1620 mV. The build stops at `adc.c`, line 12.")
         elif "file" in t:
-            self.put({"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+            self.put({"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
             self.set(undo=self.s["undo"] + 1)
             self.write(job, "The corner is right now: **995 Hz** instead of 1592 Hz.")
         else:
@@ -605,11 +626,11 @@ class Kestrel:
                 s.update(context={"used": 31200, "limit": 50000}, speed=98.1)
             if name in ("work", "made"):
                 s["undo"] = 1
-                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
             if name == "edit":               # a long question, a changed file, a file without a step
                 s["undo"] = 1
                 self.finished("My filter is noisy. What I measured so far:\n\n" + "\n".join(f"{i + 1}. at {(i + 1) * 100} Hz the reading jumps by {i % 5 + 2} counts, <b>not</b> more" for i in range(40)), "Use a capacitor of 100 nF at the pin.", *work)
-                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
+                self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF, "html": diff_html(DIFF)})
                 self.artifact("a5", "filter.py", "code", [PY])
                 self.finished("Is the corner right?", "Yes: `filter.py` prints 995 Hz.", *work[:4])
             if name == "made":
