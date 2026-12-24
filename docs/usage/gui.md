@@ -43,7 +43,7 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 
 ## Files
 
-Attach files with `@path` as on the screen, or put them into the page. Uploads are copies in a private folder that is removed when kestrel ends: at most 20 MB each and 200 MB together, one picture per question. Both need laptop mode with all tools.
+Drop files anywhere on the page, paste them, click the paper clip, or write `@path` as on the screen. Text and PDFs go along with the question. One picture alone is described at once; of several, or together with other files, Qwen looks at each itself. Folders cannot be dropped, and WebP, AVIF and HEIC pictures must be made into PNG or JPEG first. Uploads are copies in a private folder that is removed when kestrel ends: at most 20 MB each and 200 MB together, 10 files per question. Both need laptop mode with all tools.
 
 ## Safety
 

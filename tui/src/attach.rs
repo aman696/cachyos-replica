@@ -146,10 +146,27 @@ pub fn first(prompt: &str, cwd: &Path) -> Option<String> {
     f.map(|f| f.path)
 }
 
-fn binary(p: &Path) -> std::io::Result<bool> {
+#[derive(PartialEq)]
+enum Is {
+    /// Or a PDF.
+    Text,
+    Picture,
+    /// WebP, AVIF, HEIC: no reader here knows them.
+    OtherPicture,
+    Other,
+}
+
+fn kind(p: &Path) -> std::io::Result<Is> {
     let mut head = Vec::new();
     std::fs::File::open(p)?.take(8192).read_to_end(&mut head)?;
-    Ok(!head.starts_with(crate::pdf::MAGIC) && head.contains(&0))
+    Ok(match () {
+        _ if head.starts_with(crate::pdf::MAGIC) => Is::Text,
+        _ if crate::vision::is_image(&head) && head.iter().any(|b| *b == 0 || *b > 127) => Is::Picture,
+        _ if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") => Is::OtherPicture,
+        _ if head.get(4..8) == Some(b"ftyp") && head.get(8..12).is_some_and(|k| [&b"avif"[..], b"heic", b"heix", b"mif1"].contains(&k)) => Is::OtherPicture,
+        _ if head.contains(&0) => Is::Other,
+        _ => Is::Text,
+    })
 }
 
 /// At most `max` bytes, cut after a whole line: the text, and the first line that is missing.
@@ -161,6 +178,12 @@ fn cut_lines(text: &str, max: usize) -> (&str, Option<&str>) {
     let end = text[..end].rfind('\n').map_or(0, |p| p + 1);
     let digits = text[end..].find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
     (&text[..end], Some(&text[end..end + digits]))
+}
+
+/// A file that Qwen has to look at itself: how it is read depends on the question, and it can take a while.
+fn look(out: &mut String, notes: &mut Vec<String>, name: &str, what: &str, how: &str) {
+    out.push_str(&format!("--- {}: {}, not shown here. Look at it with the tool read before you answer: {} ---\n", name, what, how));
+    notes.push(format!("▤ {}: {}, Qwen looks at it", name, what));
 }
 
 /// The prompt with the files it names, read as the tool `read` reads them, and a line for the user about each. None: it names none.
@@ -189,9 +212,17 @@ pub fn expand(prompt: &str, cwd: &Path, cancel: &AtomicBool) -> Option<(String, 
             continue;
         }
         let full = agent.path(&f.path);
-        match binary(&full) {
-            Ok(false) => {}
-            Ok(true) => {
+        match kind(&full) {
+            Ok(Is::Text) => {}
+            Ok(Is::Picture) => {
+                look(&mut out, &mut notes, &name, "a picture", "ocr \"text\" for writing and tables, then \"picture\" if it is a photo or a drawing");
+                continue;
+            }
+            Ok(Is::OtherPicture) => {
+                refuse("this kind of picture (WebP, AVIF, HEIC) cannot be read here; make a PNG or JPEG of it first");
+                continue;
+            }
+            Ok(Is::Other) => {
                 refuse("it is not a text file");
                 continue;
             }
@@ -208,6 +239,10 @@ pub fn expand(prompt: &str, cwd: &Path, cancel: &AtomicBool) -> Option<(String, 
         let call = ToolCall { id: String::new(), name: "read".into(), arguments: Val::Obj(args).to_json() };
         let (_, text) = agent.run(&call, cancel);
         if let Some(e) = text.strip_prefix("Error: ") {
+            if e.contains(crate::pdf::NO_TEXT) {
+                look(&mut out, &mut notes, &name, "a scanned PDF", "ocr \"text\", some pages at a time");
+                continue;
+            }
             refuse(e);
             continue;
         }
@@ -340,6 +375,20 @@ mod tests {
         assert!(expand("me@a.rs and @nope", &d, &no).is_none());
         assert_eq!((first(p, &d), first("hi", &d)), (Some("a.rs".into()), None));
         assert_eq!(typed("plain"), "plain");
+    }
+
+    #[test]
+    fn qwen_looks_at_pictures_itself() {
+        let d = dir("pictures", &[("note.txt", "BMW and GIF89a"), ("bm.txt", "BM is no picture")]);
+        for (name, head) in [("a.png", &b"\x89PNG\r\n\x1a\n\0\0"[..]), ("b.jpg", b"\xff\xd8\xff\xe0"), ("c.webp", b"RIFF\x01\0\0\0WEBPVP8 "), ("d.heic", b"\0\0\0\x18ftypheic\0")] {
+            std::fs::write(d.join(name), head).unwrap();
+        }
+        let (s, notes) = expand("compare @a.png @b.jpg @c.webp @d.heic @note.txt @bm.txt", &d, &AtomicBool::new(false)).unwrap();
+        for f in ["a.png", "b.jpg"] {
+            assert!(s.contains(&format!("--- {}: a picture, not shown here. Look at it with the tool read", f)), "{}", s);
+        }
+        assert!(s.contains("--- c.webp: not attached, this kind of picture") && s.contains("--- d.heic: not attached, this kind"), "{}", s);
+        assert!(s.contains("BMW and GIF89a") && s.contains("BM is no picture") && notes[0] == "▤ a.png: a picture, Qwen looks at it", "{:?}", notes);
     }
 
     #[test]

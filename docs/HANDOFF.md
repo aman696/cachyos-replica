@@ -135,6 +135,8 @@ host (Linux)                                         guest (KVM, direct kernel b
   search. No passwords and no VM text. Without the two `KESTREL_EMBED_*` variables only words count.
 - **Footprint (`footprint/`, `search/footprint.py`, `footprint_scout.py`):** a fixed pipeline in code, no agent. `--dark` calls `cachy-research run NAME
   --footprint TOKEN --net tor` once a word; that VM reaches neither Qwen nor SearXNG, and the gate checks every note again.
+- **Dropped files (`ui/app/dropped.rs`, `attach.rs`):** a terminal pastes the paths, and if all of them exist they become `@path`. `@` on a picture or scan tells
+  Qwen to look at it with `read`.
 - **Loop guard:** a call that gave the same result 3 times is not run again; at most 40 tool steps per question.
 - **Memory limit:** each `bash` command runs in a systemd scope (`KESTREL_BASH_MEM`, 4G). Not a sandbox.
 - **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
