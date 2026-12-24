@@ -16,7 +16,7 @@ use std::thread;
 /// `kestrel PROMPT`: one answer. Returns the exit code.
 pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     let p = cfg.prompt.join(" ");
-    if let Err(e) = no_footprint(cfg, &p) {
+    if let Err(e) = not_here(cfg, &p) {
         let _ = writeln!(io::stderr(), "kestrel: {}", e);
         return 1;
     }
@@ -59,7 +59,7 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
             };
             continue;
         }
-        if let Err(e) = no_footprint(&cfg, &trimmed) {
+        if let Err(e) = not_here(&cfg, &trimmed) {
             let _ = writeln!(io::stderr(), "kestrel: {}", e);
             continue;
         }
@@ -78,10 +78,11 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
     0
 }
 
-/// `/footprint` needs a user who reads its question. As a question to Qwen the line would be kept in the chat.
-fn no_footprint(cfg: &Config, line: &str) -> Result<(), String> {
+/// `/footprint` and `/learn` need a user who reads their questions. As a question to Qwen the line would be kept in the chat.
+fn not_here(cfg: &Config, line: &str) -> Result<(), String> {
     match crate::footprint::command(line) {
         Some(_) => rules::footprint(&Config { plain: true, ..cfg.clone() }, false).map(drop),
+        None if crate::learn::command(line).is_some() => rules::learn(&Config { plain: true, ..cfg.clone() }).map(drop),
         None => Ok(()),
     }
 }
@@ -306,7 +307,8 @@ mod tests {
     fn a_footprint_never_runs_or_goes_to_qwen_here() {
         let mem = Some(crate::memory::Memory::open(std::env::temp_dir().join("kestrel-plain-footprint")));
         let cfg = Config { chat: true, memory: mem, prompt: vec!["/footprint".into(), "janex".into()], port: 1, ..Default::default() };
-        assert!(no_footprint(&cfg, "/OSINT janex").is_err_and(|e| e.contains("not in plain mode")) && no_footprint(&cfg, "/footprints").is_ok());
+        assert!(not_here(&cfg, "/OSINT janex").is_err_and(|e| e.contains("not in plain mode")) && not_here(&cfg, "/footprints").is_ok());
+        assert!(not_here(&cfg, "/learn try x").is_err_and(|e| e.contains("not in plain mode")) && not_here(&cfg, "/learning").is_ok());
         static STOP: AtomicBool = AtomicBool::new(false);
         assert_eq!(run_prompt(&cfg, &STOP), 1);
     }

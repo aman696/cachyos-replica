@@ -2,12 +2,15 @@
 //! it was when the user turned it on, so a skill that has changed since then is off.
 
 use crate::json::{self, escape_str, Val};
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "skills.json";
+/// Bytes of one file that `Watch` keeps.
+const GUARDED: u64 = 4_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct On {
@@ -47,27 +50,51 @@ pub fn write_private(file: &Path, text: &[u8]) -> Result<(), String> {
     write().map_err(|e| format!("{}: {}", file.display(), e))
 }
 
-/// Qwen can write every file of the user, so it could turn on a skill by itself. This looks after each of its steps
-/// whether the file is still the same, and puts it back.
+/// Qwen can write every file of the user, so it could turn on a skill or approve a rule by itself. This looks after each of
+/// its steps whether `skills.json` and the files of `/learn` are still the same, and puts them back.
 pub struct Watch {
-    file: PathBuf,
-    before: Option<Vec<u8>>,
+    data: PathBuf,
+    before: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// `skills.json` and all that is in `learn/`. A link counts as a file that holds its target.
+fn guarded(data: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![data.join(FILE), crate::learn::folder(data)];
+    while let Some(p) = open.pop() {
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if m.is_dir() {
+            open.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else if m.is_file() {
+            // more than kestrel ever writes there: the start and the length are enough to see that it is wrong
+            let mut text = Vec::new();
+            let _ = fs::File::open(&p).and_then(|f| f.take(GUARDED).read_to_end(&mut text));
+            found.insert(p, text);
+        } else {
+            let to = fs::read_link(&p).unwrap_or_default();
+            found.insert(p, format!("link {}", to.display()).into_bytes());
+        }
+    }
+    found
 }
 
 impl Watch {
     pub fn new(data: &Path) -> Watch {
-        let file = data.join(FILE);
-        Watch { before: fs::read(&file).ok(), file }
+        Watch { before: guarded(data), data: data.into() }
     }
 
-    /// True: it was changed, and is as it was before.
+    /// True: something was changed, and is as it was before.
     pub fn put_back(&self) -> bool {
-        if fs::read(&self.file).ok() == self.before {
+        let now = guarded(&self.data);
+        if now == self.before {
             return false;
         }
-        let _ = fs::remove_file(&self.file);
-        if let Some(b) = &self.before {
-            let _ = write_private(&self.file, b); // if that fails, all skills are off
+        // first what is new: a link can stand where a folder was
+        for p in now.iter().filter(|(p, text)| self.before.get(*p) != Some(text)).map(|x| x.0) {
+            let _ = fs::remove_file(p);
+        }
+        for (p, text) in self.before.iter().filter(|(p, text)| now.get(*p) != Some(text)) {
+            let _ = write_private(p, text); // if that fails, all skills are off, and a rule or test is missing
         }
         true
     }

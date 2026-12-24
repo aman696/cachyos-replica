@@ -27,6 +27,7 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 - **Context left** stands below the input after the first answer, for example `Context 62 % left, compacted 2×`. At 0 % kestrel sums up the older part of the chat by itself. While Qwen works the number can fall fast, because what its tools bring counts too; with the answer that part goes again. VM modes show only how often the chat was compacted. A click shows the tokens and Sum up now. Right after that the number is missing until the next answer; a chat that you open again starts at 0 times, because its turns are loaded whole.
 - **Speak** with the microphone button in the input card, or Alt+V; again ends it. The text goes into the input, and you send it. Needs whisper.cpp (`KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL`).
 - **Skills and packs** (menu): turn skills on and off, load your own notes for a chat. See [skills and packs](skills.md).
+- **Learning** (menu): what went wrong lately, your tests and the rules. A click on a test looks for a rule that helps. See [learning](learn.md).
 - **Work towards a goal** (menu, or `/goal OBJECTIVE`): a line above the input shows the step and has Pause; a click on it opens all steps in the side panel. It turns yellow when Qwen needs you.
 - **Terminals** that Qwen keeps open stand above the input. A click shows what they print. You can only read and stop them there.
 - **Check my public footprint** (menu: More) opens a form, and kestrel asks once more before it searches. See the [README](../../README.md#checking-your-own-footprint).

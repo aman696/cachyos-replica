@@ -8,6 +8,7 @@
 //! - `goal/`: `/goal`, an objective that Qwen works on in rounds
 //! - `gui/`: `kestrel gui`, the same chat in a browser page
 //! - `skills/`: skills (instructions for special tasks) and packs (the user's notes for a subject)
+//! - `learn/`: `/learn`, rules from failures that pass a test
 //! - `voice/`: speech to text with whisper.cpp
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
@@ -21,6 +22,7 @@ mod harness;
 mod highlight;
 mod syntax;
 mod json;
+mod learn;
 mod markdown;
 mod opener;
 mod mcp;

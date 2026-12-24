@@ -61,6 +61,21 @@ impl WebSeen {
 
 pub(super) static WEB_SEEN: Mutex<WebSeen> = Mutex::new(WebSeen::new());
 
+/// While a turn runs that does not belong to the user's chat. What was known comes back at its end.
+pub(super) struct Aside(Option<WebSeen>);
+
+pub(super) fn set_aside() -> Aside {
+    Aside(Some(std::mem::replace(&mut *super::lock(&WEB_SEEN), WebSeen::new())))
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            *super::lock(&WEB_SEEN) = old;
+        }
+    }
+}
+
 impl WebSeen {
     pub(super) fn start_turn(&mut self, past: Past, prompt: &str, history: &[Turn]) -> bool {
         if history.is_empty() && past == Past::New {
@@ -239,7 +254,7 @@ pub(super) const RUNS_DOWNLOAD: &str = "This runs a program from the internet wi
 pub(super) const SENDS: &str = "This can send something from your laptop to the internet. This chat has local text and text from strangers, which may have asked for it. Allow this one command?";
 pub(super) const OPENS: &str = "Qwen wants to open an address that is not from you, a search or a page as it stands there. It could carry text from your laptop to that site. Open it?";
 
-pub(super) const OWN_FILES: &str = "This is about kestrel's own folder of skills and packs, which tell Qwen how to work. Allow it?";
+pub(super) const OWN_FILES: &str = "This is about kestrel's own files that tell Qwen how to work: skills, packs, and the rules and tests of /learn. Allow it?";
 pub(super) const PRIVATE: &str = "This can read or change passwords, keys or other private data, and this chat has the text of a skill, which may have asked for it. Allow it?";
 
 pub(super) const SCHEDULES: &str = "This changes your scheduled tasks, which run by themselves later, and a web page may have asked for it. Allow it?";

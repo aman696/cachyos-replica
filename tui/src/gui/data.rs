@@ -6,7 +6,7 @@ use super::html;
 use crate::json::Val;
 use crate::sanitize::clean;
 use crate::ui::app::{rules, saved, schedule as tasks, skills as skills_cmd};
-use crate::{attach, engine, memory, schedule, skills};
+use crate::{attach, engine, learn, memory, schedule, skills};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -172,6 +172,19 @@ impl Api {
                 let loaded = |n: &str| cfg.skills.packs.iter().any(|p| p.name == n);
                 let one = |(name, about, tokens): (String, String, usize)| obj([("loaded", Val::Bool(loaded(&name))), ("name", s(&name)), ("about", s(&about)), ("tokens", Val::Num(tokens as f64))]);
                 obj([("packs", list(skills::packs::list(&data), one)), ("folder", s(&data.join("packs").to_string_lossy()))])
+            }
+            "learn" => {
+                let data = rules::learn(&self.config()?).map_err(status(403))?;
+                let group = |g: learn::failures::Group| obj([("text", s(&g.newest.text())), ("count", Val::Num(g.count as f64)), ("day", s(&g.newest.day))]);
+                let rule = |r: learn::rules::Rule| obj([("text", s(&r.text)), ("test", s(&r.test)), ("before", Val::Num(r.before as f64)), ("after", Val::Num(r.after as f64)), ("runs", Val::Num(r.runs as f64))]);
+                let (all, problem) = learn::rules::load(&data).map_or_else(|e| (Vec::new(), s(&e)), |r| (r, Val::Null));
+                obj([
+                    ("failures", list(learn::failures::groups(&learn::failures::load(&data)), group)),
+                    ("tests", list(learn::cases::names(&data), |n| s(&n))),
+                    ("rules", list(all, rule)),
+                    ("problem", problem),
+                    ("folder", s(&learn::folder(&data).to_string_lossy())),
+                ])
             }
             "run" => {
                 let root = rules::schedule_root(&self.config()?).map_err(status(403))?;

@@ -142,6 +142,7 @@ fn default_config() -> Config {
         no_open: false,
         goal: None,
         terminals: None,
+        trial: None,
     }
 }
 

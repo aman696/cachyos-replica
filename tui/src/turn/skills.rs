@@ -13,7 +13,7 @@ use crate::json;
 use crate::skills::{self, Watch};
 use std::sync::mpsc::Sender;
 
-pub(super) const TOUCHED: &str = "\n[kestrel: this changed the file that says which skills are on. kestrel put it back: only the user can turn a skill on, with /skills on NAME]";
+pub(super) const TOUCHED: &str = "\n[kestrel: this changed kestrel's own files (which skills are on, or the rules and tests of /learn). kestrel put it back: only the user can change them, with /skills and /learn]";
 
 /// At the start of a turn: what is in the prompt already. True: the text of a skill.
 pub(super) fn begin(cfg: &Config, prompt: &str) -> bool {
@@ -73,7 +73,7 @@ pub(super) fn question_typed(cfg: &Config, agent: &Agent, line: &str) -> Option<
 pub(super) fn put_back(watch: Option<&Watch>, result: &mut String, tx: &Sender<TurnEvent>) {
     if watch.is_some_and(Watch::put_back) {
         result.push_str(TOUCHED);
-        let _ = tx.send(TurnEvent::Activity("◈ skills.json was changed while Qwen worked. kestrel put it back. If it was you, in another kestrel, do it again ✗".into()));
+        let _ = tx.send(TurnEvent::Activity("◈ skills.json or learn/ was changed while Qwen worked. kestrel put it back. If it was you, in another kestrel, do it again ✗".into()));
     }
 }
 

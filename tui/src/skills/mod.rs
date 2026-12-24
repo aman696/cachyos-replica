@@ -15,7 +15,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use find::{is_name, one_line};
 pub use find::{Found, Skill};
+pub(crate) use state::write_private;
 pub use state::{On, Watch};
 
 use crate::engine::ToolCall;
@@ -114,6 +116,8 @@ pub struct InChat {
     /// `/skill NAME` without a question: it is for the next one.
     pub next: Option<String>,
     pub packs: Vec<Pack>,
+    /// The rules of `/learn`, as a part of the system prompt.
+    pub rules: String,
 }
 
 impl InChat {
@@ -142,9 +146,9 @@ impl InChat {
         !self.names.is_empty() || !self.used.is_empty()
     }
 
-    /// For the system prompt: the skills, and the packs that were loaded at the start.
+    /// For the system prompt: the skills, the packs that were loaded at the start, and the rules.
     pub fn prompt(&self) -> String {
-        self.packs.iter().filter(|p| p.place == Place::Start).fold(self.prompt.clone(), |s, p| s + &p.at_start())
+        self.packs.iter().filter(|p| p.place == Place::Start).fold(self.prompt.clone(), |s, p| s + &p.at_start()) + &self.rules
     }
 
     /// The skill that the user chose for a question, as a part of the prompt. From now on the tool may open its files.
@@ -340,10 +344,10 @@ pub fn holds_skill(prompt: &str) -> bool {
     prompt.contains(MARK)
 }
 
-/// Is this path in the folders of skills and packs, or the file that says what is on?
+/// Is this path in the folders of skills, packs and `/learn`, or the file that says what is on?
 pub fn is_own_path(data: &Path, p: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().ok().or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)));
-    let own: Vec<PathBuf> = ["skills", "packs", state::FILE].iter().map(|n| data.join(n)).flat_map(|p| [real(&p), Some(p)]).flatten().collect();
+    let own: Vec<PathBuf> = ["skills", "packs", crate::learn::FOLDER, state::FILE].iter().map(|n| data.join(n)).flat_map(|p| [real(&p), Some(p)]).flatten().collect();
     [Some(p.to_path_buf()), real(p)].iter().flatten().any(|p| own.iter().any(|o| p.starts_with(o)))
 }
 
@@ -351,5 +355,5 @@ pub fn is_own_path(data: &Path, p: &Path) -> bool {
 pub fn names_own_path(data: &Path, cwd: &Path, command: &str) -> bool {
     let plain: String = command.chars().filter(|c| !"\"'\\{}".contains(*c)).collect();
     let folder = cwd.starts_with(data) || plain.contains(&*data.to_string_lossy()) || ["share/kestrel", "XDG_DATA_HOME/kestrel"].iter().any(|f| plain.contains(f));
-    folder && (["skills", "packs"].iter().any(|w| plain.contains(w)) || plain.contains(['*', '?', '[']))
+    folder && (["skills", "packs", crate::learn::FOLDER].iter().any(|w| plain.contains(w)) || plain.contains(['*', '?', '[']))
 }

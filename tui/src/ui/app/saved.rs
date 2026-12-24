@@ -21,6 +21,9 @@ impl App {
         match s.undo(&cwd(), arg == "force") {
             Ok(files) => {
                 self.undo.pop();
+                if std::mem::take(&mut self.fresh_changes) {
+                    self.note_failure(crate::learn::Kind::Undo, "");
+                }
                 let files = files.join(", ");
                 // or Qwen would go on as if its changes were still there
                 if let Some(t) = self.history.last_mut() {

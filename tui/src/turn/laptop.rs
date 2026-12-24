@@ -6,7 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, skills, terminal, Config, ToolScope, TurnEvent};
+use super::{deep, lock, skills, terminal, trial, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -77,8 +77,11 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
     agent.keep_long_output();
     agent.terminals = cfg.terminals().cloned();
+    if cfg.trial.is_some() {
+        agent.leave_panel();
+    }
     // attached files and images must not allow what only the user can
-    if !cfg!(test) {
+    if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
         (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
     }
@@ -97,7 +100,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         }
     }
     chat_web |= skills::begin(cfg, prompt);
-    let watch = cfg.skills_data().map(crate::skills::Watch::new);
+    let watch = cfg.guarded_data().map(crate::skills::Watch::new);
     let low = own.to_lowercase();
     let asked = ["remember", "memor", "forget", "note that"].iter().any(|w| low.contains(w));
     let known = crate::cite::known(own, history);
@@ -110,7 +113,9 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
+        let no = trial::refused(cfg, &agent, c);
         let mut out = match (cfg.mem(), lent.mcp.as_mut()) {
+            _ if no.is_some() => no.unwrap_or_default(),
             _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
             _ if c.name == crate::skills::TOOL => {
                 let out = skills::run(cfg, c);

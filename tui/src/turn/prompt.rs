@@ -16,6 +16,9 @@ pub(super) fn tool_name(def: &json::Val) -> &str {
 /// may use. None: no tools at all.
 pub(super) fn chat_tool_defs(cfg: &Config, mcp: &[json::Val]) -> Option<json::Val> {
     let full = cfg.tools == ToolScope::Full;
+    if cfg.trial.is_some() {
+        return Some(json::Val::Arr(crate::agent::tool_defs().into_iter().filter(|d| super::trial::has_tool(tool_name(d))).collect()));
+    }
     let mut v = crate::web::tool_defs().as_arr().unwrap_or(&[]).to_vec();
     v.extend(if full { crate::agent::tool_defs() } else { crate::agent::readonly_tool_defs() });
     if cfg.terminals().is_some() {
@@ -106,7 +109,10 @@ pub(super) fn chat_system(cfg: &Config) -> String {
         cfg.work_dir().display(),
         gui,
         cfg.project,
-        cfg.own_skills().map_or(String::new(), |s| s.prompt()),
+        match &cfg.trial {
+            Some(t) => super::trial::ABOUT.to_string() + &t.rules,
+            None => cfg.own_skills().map_or(String::new(), |s| s.prompt()),
+        },
         memory
     )
 }

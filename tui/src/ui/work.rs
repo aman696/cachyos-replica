@@ -27,6 +27,7 @@ pub enum Job {
     /// A round of the goal that no message of the user starts.
     Round,
     Footprint(Box<crate::footprint::Ask>),
+    Learn(String),
 }
 
 /// What the threads beside the screen do.
@@ -69,7 +70,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         match &job {
             Job::Turn(p) => app.start_turn(p),
             Job::See(p, _) => app.start_see(p),
-            Job::Compact | Job::Handoff(_) | Job::Footprint(_) => app.start_job(),
+            Job::Compact | Job::Handoff(_) | Job::Footprint(_) | Job::Learn(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
             Job::Round => app.start_round(),
         }
@@ -90,6 +91,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             Some(Job::Handoff(d)) => self.start_handoff(app, d),
             Some(Job::Switch(m)) => self.start_switch(app, m),
             Some(Job::Footprint(a)) => self.start_footprint(app, a),
+            Some(Job::Learn(what)) => self.start_learn(app, what),
             None => {}
         }
     }
@@ -162,6 +164,11 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     fn start_footprint(&mut self, app: &App, ask: Box<crate::footprint::Ask>) {
         let (cfg, tx, c) = (app.cfg.clone(), self.tx.clone(), self.new_cancel());
         thread::spawn(move || crate::footprint::run(&cfg, *ask, &c, &tx));
+    }
+
+    fn start_learn(&mut self, app: &App, what: String) {
+        let (cfg, tx, c) = (app.cfg.clone(), self.tx.clone(), self.new_cancel());
+        thread::spawn(move || crate::learn::cycle::run(&cfg, &what, &c, &tx));
     }
 
     fn start_switch(&mut self, app: &App, want: Model) {
@@ -294,7 +301,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
     match action {
         // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
         Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) | Action::Footprint(_) | Action::Round if w.quit_after_stop => return false,
+        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) | Action::Footprint(_) | Action::Learn(_) | Action::Round if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
         // "/stop" while nothing of the user runs
         Action::Cancel if !app.busy => {
@@ -335,6 +342,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
         Action::Switch(m) => w.begin(app, Job::Switch(*m)),
         Action::Round => w.begin(app, Job::Round),
         Action::Footprint(a) => w.begin(app, Job::Footprint(a)),
+        Action::Learn(what) => w.begin(app, Job::Learn(what)),
         Action::RunTask(name) => w.catchup.run_task(app, name),
         Action::Confirm(_) | Action::None => {}
     }

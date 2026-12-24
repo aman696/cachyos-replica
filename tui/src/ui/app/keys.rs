@@ -211,6 +211,9 @@ impl App {
             if ["see", "paste-img"].iter().any(|c| cmd.eq_ignore_ascii_case(c)) {
                 return self.see(arg.trim());
             }
+            if cmd.eq_ignore_ascii_case("learn") {
+                return self.learn_command(arg.trim());
+            }
             if cmd.eq_ignore_ascii_case("skill") {
                 return self.skill_command(&text);
             }

@@ -147,6 +147,11 @@ impl Agent {
         self.panel = Some(p);
     }
 
+    /// For a run that the user does not see as part of the chat.
+    pub fn leave_panel(&mut self) {
+        self.panel = None;
+    }
+
     /// Keep long output in files, for the user's own chat.
     pub fn keep_long_output(&mut self) {
         self.spill = spill::folder();

@@ -4,6 +4,7 @@ use super::edits::{Edits, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::guard::{LoopGuard, REPEATED};
+use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::verify::{self, Did};
@@ -70,6 +71,7 @@ struct ChatTurn<'a> {
     empty: u32,
     edits: Edits,
     did: Did,
+    notice: Notice,
     /// After compacting, the lists of windows are gone from the chat: these windows have been read in full since. None: not
     /// compacted.
     read_since: Option<BTreeSet<String>>,
@@ -286,6 +288,7 @@ impl ChatTurn<'_> {
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
         };
         self.edits.note(c, &result);
+        self.notice.note(c, &result);
         super::goal::note(self.cfg, c, &result);
         let _ = self.tx.send(TurnEvent::Activity(label));
         result
@@ -350,11 +353,14 @@ pub(super) fn run_chat(
         empty: 0,
         edits: Edits::new(&wanted),
         did: Did::default(),
+        notice: Notice::default(),
         read_since: None,
     };
     let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };
     let check = may_check.then_some(prompt);
-    let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e))?;
+    let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e));
+    turn.notice.finish(cfg, text.is_ok());
+    let text = text?;
     let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
     Ok((dec, text))
 }
@@ -380,6 +386,7 @@ fn ask_until_done(
     for step in 0..=CHAT_MAX_STEPS {
         let last = step == CHAT_MAX_STEPS;
         if last {
+            turn.notice.step_limit();
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;

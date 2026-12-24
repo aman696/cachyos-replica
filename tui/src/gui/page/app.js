@@ -950,6 +950,7 @@ const mainRows = () => [
   (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
   allTools() && { name: 'Skills', keys: 'skill instructions', page: SKILLS },
   allTools() && { name: 'Packs', keys: 'pack notes subject', page: PACKS },
+  allTools() && { name: 'Learning', keys: 'learn failures rules tests mistakes', page: LEARN },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
   { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], page: COLOURS },
@@ -957,7 +958,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|clear|status|help|goal)\b/;
+const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|learn|clear|status|help|goal)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -1515,7 +1516,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); openMenu(); }
 });
 
-// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, skills, packs, tasks
+// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, skills, packs, learning, tasks
 
 /** Times of saved chats are UTC. */
 const date = t => typeof t === 'number' ? new Date(t * 1000) : new Date(t.replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
@@ -1613,6 +1614,20 @@ const PACKS = {
     return [wait(), ...hits(packs.map(one), q), ...hits([
       { name: 'New pack…', note: 'A short file with your own notes for a subject', gap: true, off: S.busy, run: newPack },
       packs.some(p => p.loaded) && { name: 'Take the packs out of this chat', off: S.busy, run: () => run('/pack off') }].filter(Boolean), q), !q && { text: 'Kept in ' + folder }];
+  },
+};
+const LEARN = {
+  find: 'Learning',
+  async rows(q) {
+    const { failures, tests, rules, problem, folder } = await get('learn');
+    const fixed = (list, row) => hits(list.map((x, i) => ({ ...row(x, i), off: true })), q);
+    return [problem && { text: problem },
+      rules.length && !q && { head: 'Rules that Qwen sees' }, ...fixed(rules, (r, i) => ({ name: `${i + 1}. ${r.text}`, note: `Test ${r.test}: ${r.before} of ${r.runs} without it, ${r.after} with it. /learn drop ${i + 1} takes it out` })),
+      tests.length && !q && { head: 'Tests: look for a rule that helps' }, ...hits(tests.map(t => ({ name: t, note: 'kestrel asks before it runs anything', off: S.busy, run: () => run('/learn try ' + t) })), q),
+      failures.length && !q && { head: 'What went wrong' }, ...fixed(failures, f => ({ name: f.text, value: `${f.count}×`, note: `last on ${f.day}` })),
+      !q && !failures.length && { text: 'Nothing went wrong lately.' },
+      !q && { text: 'A test is made of the last question: /learn test NAME FILE... -- CHECK COMMAND. A rule is kept only if a test passes more often with it and you say yes.' },
+      !q && { text: 'Kept in ' + folder }].filter(Boolean);
   },
 };
 async function newPack() {

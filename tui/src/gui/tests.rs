@@ -400,6 +400,7 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
                 c.get("schedule", &[]),
                 c.get("skills", &[]),
                 c.get("packs", &[]),
+                c.get("learn", &[]),
                 c.act(r#"{"do":"skill","name":"helper","on":true}"#),
                 c.get("run", &[("name", "2026-01-01_0000_x.md")]),
                 c.call(req("POST", "/api/upload", &[("name", "a.png")], b"x")),
@@ -497,6 +498,21 @@ fn skills_are_switched_and_packs_listed() {
         assert!(c.last().get_str("text").unwrap().contains("is loaded"));
         let v = c.get("packs", &[]);
         assert_eq!((first(&v, "packs").get_str("about"), first(&v, "packs").get("loaded")), (Some("Board"), Some(&Val::Bool(true))));
+    });
+}
+
+#[test]
+fn failures_tests_and_rules_are_listed() {
+    let cfg = laptop("learn");
+    let root = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    crate::learn::failures::add(&root, vec![crate::learn::Failure::new(crate::learn::Kind::Undo, "", "", "c"); 2]).unwrap();
+    crate::learn::cases::save(&root, &std::env::temp_dir(), "one -- true", "q", None, &|_| None).unwrap();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let (code, v) = c.get("learn", &[]);
+        assert_eq!(code, 200);
+        let first = |k: &str| v.get(k).and_then(Val::as_arr).and_then(|a| a.first()).cloned();
+        assert_eq!(first("failures").and_then(|f| f.get("count").and_then(Val::as_u64)), Some(2));
+        assert!(first("tests").and_then(|t| t.as_str().map(str::to_string)) == Some("one".into()) && first("rules").is_none());
     });
 }
 

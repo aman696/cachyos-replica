@@ -4,7 +4,7 @@
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `footprint.rs` the check of what the public can find about the user, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
-//! again, `skills.rs` skills and packs, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`.
+//! again, `skills.rs` skills and packs, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`, `learn.rs` rules from failures.
 
 mod commands;
 mod dropped;
@@ -12,6 +12,7 @@ mod edit;
 mod footprint;
 mod goal;
 mod keys;
+mod learn;
 pub use keys::is_command;
 #[cfg(test)]
 pub use keys::WHEEL_LINES;
@@ -73,6 +74,8 @@ pub enum Action {
     See(Box<crate::turn::See>),
     Switch(Box<Model>),
     Footprint(Box<crate::footprint::Ask>),
+    /// `/learn try`: the name of a test, the number of a failure, or nothing.
+    Learn(String),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
     /// The next round of the goal.
@@ -121,6 +124,8 @@ pub struct App {
     vm_pages: Vec<crate::turn::Page>,
     /// What the last turns changed, newest last.
     undo: Vec<Snapshot>,
+    /// The newest of them is from the last turn, and still there.
+    fresh_changes: bool,
     /// The names behind the numbers of the last `/resume` list.
     listed: Vec<String>,
     /// The same for `/footprint list`.
@@ -195,6 +200,7 @@ impl App {
             turn_start: 0,
             current_prompt: String::new(),
             undo: Vec::new(),
+            fresh_changes: false,
             listed: Vec::new(),
             footprints: Vec::new(),
             queue: Vec::new(),
@@ -345,6 +351,7 @@ impl App {
 
     fn begin_turn(&mut self, prompt: &str) {
         self.vm_pages.clear();
+        self.fresh_changes = false;
         self.notice = None;
         self.turn_start = self.blocks.len();
         self.current_prompt = prompt.to_string();
@@ -438,6 +445,7 @@ impl App {
             TurnEvent::Unfinished(t) => self.history.push(t),
             TurnEvent::Files(s) => {
                 self.undo.push(s);
+                self.fresh_changes = true;
                 if self.undo.len() > MAX_UNDO {
                     self.undo.remove(0);
                 }
@@ -457,6 +465,7 @@ impl App {
                 let stopped = self.blocks[start..].iter().any(|b| matches!(b, Block::Stage { state: StageState::Stopped, .. }));
                 self.end_running_stages(if stopped { StageState::Stopped } else { StageState::Done });
                 self.busy = false;
+                self.rules_changed(); // `/learn try` can have kept one
             }
             TurnEvent::Error(e) => {
                 self.close_thinking();
