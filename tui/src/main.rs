@@ -6,6 +6,7 @@
 //! - `turn/`: one turn (route → optional research VM + gate → streamed answer) reported as `TurnEvent`s
 //! - `harness/`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
 //! - `gui/`: `kestrel gui`, the same chat in a browser page
+//! - `voice/`: speech to text with whisper.cpp
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
 //! Invokes `bin/cachy-research` ONLY when a quarantined web/dark search VM actually needs to boot.
@@ -33,6 +34,7 @@ mod think;
 mod trash;
 mod undo;
 mod vision;
+mod voice;
 mod turn;
 mod agent;
 mod attach;

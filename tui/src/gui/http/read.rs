@@ -34,7 +34,7 @@ impl Head {
 }
 
 pub struct Wire<'a> {
-    stream: &'a TcpStream,
+    pub stream: &'a TcpStream,
     until: Instant,
     /// Read and not yet used. Grows with what arrives, never by what Content-Length promises.
     buf: Vec<u8>,

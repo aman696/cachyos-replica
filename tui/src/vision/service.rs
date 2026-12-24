@@ -1,4 +1,4 @@
-//! Runs a helper on an untrusted file (an image, a PDF): as a systemd service of its own without network, with a memory
+//! Runs a helper on an untrusted file (an image, a PDF) or on a recording (`voice/`): as a systemd service of its own without network, with a memory
 //! and a time limit, or as a plain child where systemd gives no such service. It never sees the NVIDIA card: no CUDA device,
 //! and no Vulkan device, or with `run_with` those of Mesa's driver for AMD only.
 //! MemoryMax does not count what the graphics chip takes from the RAM, so `run_with` also watches the free memory.
@@ -18,7 +18,7 @@ const POLL: Duration = Duration::from_millis(50);
 /// Most bytes kept of what a helper prints.
 const OUT_CAP: u64 = 256 * 1024;
 
-pub(super) struct Job<'a> {
+pub(crate) struct Job<'a> {
     pub prog: &'a Path,
     pub args: Vec<OsString>,
     pub limit: Duration,
@@ -27,7 +27,7 @@ pub(super) struct Job<'a> {
 }
 
 #[derive(Debug)]
-pub(super) struct Out {
+pub(crate) struct Out {
     pub ok: bool,
     pub out: String,
     pub err: String,
@@ -86,9 +86,9 @@ pub(super) fn run(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
 
 /// The file of the only Vulkan driver that the helper may load (the caller has checked that it is Mesa's for AMD), and
 /// what tells the free RAM.
-pub(super) type Chip<'a> = (&'a Path, fn() -> u64);
+pub(crate) type Chip<'a> = (&'a Path, fn() -> u64);
 
-pub(super) fn run_with(job: &Job, icd: Option<Chip>, cancel: &AtomicBool) -> Result<Out, String> {
+pub(crate) fn run_with(job: &Job, icd: Option<Chip>, cancel: &AtomicBool) -> Result<Out, String> {
     run_in(job, cancel, !cfg!(test) && service_works(), &[], icd)
 }
 

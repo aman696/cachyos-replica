@@ -40,6 +40,8 @@ pub struct Wire {
     cwd: String,
     /// For the greeting; may be empty.
     user: String,
+    /// Is speech to text set up? The variables for it cannot change while kestrel runs.
+    voice: bool,
     blocks: Vec<Shown>,
     /// The JSON of each key, as it was sent last.
     state: Vec<(&'static str, String)>,
@@ -163,7 +165,7 @@ impl Wire {
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_default();
         let user = escape_str(&name(&std::env::var("USER").unwrap_or_default()));
-        Wire { cwd: text(&cwd.to_string_lossy()), user, blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
+        Wire { cwd: text(&cwd.to_string_lossy()), user, voice: crate::voice::Tools::find().ready().is_ok(), blocks: Vec::new(), state: Vec::new(), busy_since: None, render }
     }
 
     fn state(&self, v: &View) -> Vec<(&'static str, String)> {
@@ -202,6 +204,7 @@ impl Wire {
             ("preview", escape_str(v.preview)),
             ("tor", tor),
             ("tor_ready", tor_ready.to_string()),
+            ("voice", self.voice.to_string()),
         ]
     }
 
@@ -368,6 +371,16 @@ pub mod tests {
     fn finished(answer: &str) -> TurnEvent {
         let route = crate::harness::RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
         TurnEvent::Finished { route, answer: answer.into() }
+    }
+
+    #[test]
+    fn the_page_learns_whether_speech_to_text_is_set_up() {
+        for set_up in [true, false] {
+            let mut b = Both::new(laptop());
+            b.wire.voice = set_up;
+            b.sync();
+            assert_eq!(b.page.state["voice"], Val::Bool(set_up));
+        }
     }
 
     #[test]

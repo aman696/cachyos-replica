@@ -3,6 +3,7 @@
 use super::app::{App, Block};
 use crate::markdown::{self, Theme};
 use crate::turn::StageState;
+use crate::voice::mic::Phase;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -163,12 +164,14 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
     } else {
         Span::styled("engine ?".to_string(), th.warn())
     };
-    let left = Line::from(vec![
+    // also in a window that is too small for the input box
+    let mic = matches!(app.voice(), Some(Phase::On { .. })).then(|| Span::styled(" ● mic on".to_string(), col(&th, Color::Red).add_modifier(Modifier::BOLD)));
+    let left = Line::from_iter(mic.into_iter().chain([
         Span::styled(" kestrel ".to_string(), th.accent().add_modifier(Modifier::BOLD)),
         Span::styled(format!(" {} · ", app.model_label()), dim()),
         engine,
         Span::styled(format!(" · {}", app.mode_label()), dim()),
-    ]);
+    ]));
     f.render_widget(Paragraph::new(left), area);
     let context = Some(app.context_label()).filter(|t| !t.is_empty()).map(|t| format!("ctx {}", t));
     let speed = app.last_usage.filter(|u| u.2 > 0.0).map(|(_, ct, secs)| format!("{:.0} tok/s", ct as f64 / secs));
@@ -179,9 +182,28 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
     }
 }
 
+/// On the edge of the input box: what `/voice` is doing.
+fn voice_title(app: &App) -> Option<(String, Style)> {
+    const BARS: usize = 8;
+    let on = col(&app.theme, Color::Red).add_modifier(Modifier::BOLD);
+    Some(match app.voice()? {
+        Phase::Opening => (" turning the microphone on… (esc to stop) ".into(), on),
+        Phase::On { secs, level } => {
+            let n = (level * BARS as f32).ceil() as usize;
+            let bars = "▮".repeat(n.min(BARS)) + &"▯".repeat(BARS.saturating_sub(n));
+            (format!(" ● microphone on {}s {} enter done · esc throw away ", secs as u32, bars), on)
+        }
+        Phase::Reading { secs } => (format!(" reading your words… {}s (esc to stop) ", secs as u32), app.theme.accent()),
+        Phase::Closing => (" closing the recording… ".into(), dim()),
+    })
+}
+
 fn input_box(app: &App, area: Rect, f: &mut Frame) {
     let th = app.theme;
-    let blk = Frame_::bordered().border_type(BorderType::Rounded).border_style(if app.busy { dim() } else { th.accent() });
+    let mut blk = Frame_::bordered().border_type(BorderType::Rounded).border_style(if app.busy { dim() } else { th.accent() });
+    if let Some((title, style)) = voice_title(app) {
+        blk = blk.title(Span::styled(title, style)).border_style(style);
+    }
     let inner = blk.inner(area);
     f.render_widget(blk, area);
     let iw = inner.width as usize;
@@ -547,6 +569,28 @@ mod tests {
         assert!(s[6].contains("Commands wait until Qwen is done") && s[7].contains("Queued (1): later") && s[9].contains("> /clear"), "{:?}", s);
         app.busy = false;
         assert!(!drawn(&mut app, 80, 12).join("\n").contains("Commands wait"));
+    }
+
+    #[test]
+    fn view_the_microphone_is_seen_while_it_is_on() {
+        use crate::voice::testutil::{installed, tools, FakeMic};
+        let f = installed("view", "x");
+        let mut app = App::new(Config { chat: true, ..Default::default() }).with_voice(FakeMic::hearing(1.0), tools(&f));
+        app.input = "a draft".into();
+        assert!(!drawn(&mut app, 80, 12).join("\n").contains("mic"));
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        while !matches!(app.voice(), Some(Phase::On { .. })) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let s = drawn(&mut app, 80, 12);
+        assert!(s[8].starts_with("╭ ● microphone on 0s ▮▮▮▮▮▮▮▮ enter done · esc throw away ─") && s[9].contains("> a draft") && s[0].starts_with(" ● mic on kestrel"), "{:?}", s);
+        assert!(drawn(&mut app, 30, 6).join("\n").contains("● microphone on"));
+        assert!(drawn(&mut app, 11, 3)[0].contains("● mic on"), "no room for the input box");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        while !app.tick_voice() {
+            assert!(!drawn(&mut app, 80, 12).join("\n").contains("microphone on"));
+        }
+        assert!(!drawn(&mut app, 80, 12).join("\n").contains("recording"));
     }
 
     #[test]

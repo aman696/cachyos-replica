@@ -98,18 +98,29 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #quiet { display: flex; align-items: center; gap: 2px; min-height: 32px; margin-top: 4px; font-size: 14px; color: var(--soft); }
 #quiet button { white-space: nowrap; }
 #quiet > button:not(.icon) { padding: 4px 8px; }
-#quiet > button:hover:not(:disabled, #send) { background: var(--tint); color: var(--ink); }
+#quiet button:hover:not(:disabled, #send) { background: var(--tint); color: var(--ink); }
 :is(#mode, #model, #think)::after { content: "▾"; content: "▾" / ""; margin-left: 5px; font-size: 11px; }
 #mode b { font-weight: 500; color: var(--ink); }
 #mode .dot { margin-right: 7px; vertical-align: 1px; }
 .dusk #mode b { color: var(--amber-ink); }
 #model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 #quiet #hint, #quiet #context.low { color: var(--accent); }
 #context { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 #quiet #stop { padding: 4px 12px; margin-left: 4px; border: 1px solid var(--edge); font-weight: 500; color: var(--ink); }
 #send { width: 32px; height: 32px; margin-left: 4px; border-radius: 9px; background: var(--fill); color: var(--on-accent); }
 #send:hover:not(:disabled) { background: color-mix(in srgb, var(--fill) 86%, #000); color: var(--on-accent); }
 #send:disabled { background: var(--tint); color: var(--soft); opacity: 1; }
+/* While it listens: this must be seen at once. */
+#speak { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 4px; font-size: 14px; }
+#speak .dot { width: 9px; height: 9px; background: var(--soft); }
+#speak[data-is=on] .dot { background: var(--red); animation: pulse 1.4s ease-in-out infinite; }
+#speak-time { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#speak-no { margin-left: auto; }
+#speak-level { flex: 1; display: flex; align-items: center; justify-content: end; gap: 2px; height: 18px; overflow: hidden; }
+#speak-level i { flex: none; width: 3px; height: 15%; border-radius: 2px; background: var(--red); forced-color-adjust: none; }
+#speak:not([data-is=on]) .dot { animation: pulse 1.4s ease-in-out infinite; }
+#speak[data-is=on] ~ #quiet #mic { color: var(--red); }
 #say { min-height: 28px; padding: 4px 14px; font-size: 13.5px; color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 #say.bad { color: var(--bad); }
 #dock > #jump { position: absolute; left: 50%; translate: -50%; bottom: calc(100% + 8px); width: auto; padding: 4px 12px; font-size: 13.5px; background: var(--raised); border: 1px solid var(--edge); border-radius: 99px; }

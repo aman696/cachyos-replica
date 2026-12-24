@@ -22,7 +22,7 @@ struct Client<'a> {
 }
 
 fn req(method: &str, path: &str, query: &[(&str, &str)], body: &[u8]) -> Request {
-    Request { method: method.into(), path: path.into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.into() }
+    Request { method: method.into(), path: path.into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.into(), ..Request::default() }
 }
 
 impl Client<'_> {

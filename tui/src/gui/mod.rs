@@ -2,6 +2,7 @@
 //!
 //! - here: the loop, which owns `App` like the one of the screen (`ui/mod.rs`) and shares its rounds (`ui/work.rs`)
 //! - `http.rs`: the two servers; `api.rs`, `data.rs`: requests; `wire.rs`: `App` as JSON; `uploads.rs`
+//! - `transcribe.rs`: what the user says as text
 //! - `tor.rs`: the Tor Browser of a throwaway VM
 //! - `artifacts.rs`: what Qwen made; `export.rs`: the chat as a file; `html.rs`: Markdown to HTML; `page/`: the page
 
@@ -12,6 +13,7 @@ mod export;
 mod html;
 mod http;
 mod tor;
+mod transcribe;
 mod uploads;
 mod wire;
 
@@ -443,6 +445,7 @@ impl Gui {
             serve_with(&self.desk, &self.calls, engine, self.catchup, stop, &|m| self.server.push(m));
             ended.store(true, Ordering::SeqCst);
         });
+        self.api.voice.end();
         self.api.uploads.close();
         self.api.tor.end();
     }

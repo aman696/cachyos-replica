@@ -100,6 +100,7 @@ function gate(title, text, cmd, retry) {
   $('gate').hidden = !title;
   $('app').inert = !!title;
   if (!title) return;
+  voice.cancel();
   closePopup();
   for (const d of [$('ask'), $('box'), $('menu')]) if (d.open) d.close('gate');
   $('gate-title').textContent = title;
@@ -756,6 +757,7 @@ function renderPerch() {
   $('mode').replaceChildren(h('i.dot'), h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
   $('place').replaceChildren(h('i.dot'), !vm() ? 'Laptop' : S.mode === 'dark' ? 'VM · Tor' : 'VM · ephemeral');
   $('attach').hidden = !allTools();
+  $('mic').hidden = !S.voice;
   $('chats').hidden = !vm() && !allTools();
   $('chats').title = vm() ? 'Saved answers' : 'Chats';
   $('chats').setAttribute('aria-label', $('chats').title);
@@ -921,6 +923,7 @@ const MORE = {
     !vm() && { name: 'Undo the last file changes', keys: 'undo', off: S.busy || !S.undo, run: () => run('/undo') },
     !vm() && { name: 'Open the last result again', keys: 'open', off: S.busy, run: () => run('/open') },
     allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
+    { name: 'Speak instead of typing', value: 'Alt+V', keys: 'voice microphone dictate', gap: !allTools(), run: speak },
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
     !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
@@ -1054,7 +1057,7 @@ async function quit() {
 }
 function help() {
   const list = o => h('dl', {}, ...Object.entries(o).flatMap(([k, t]) => [h('dt', {}, k), h('dd', {}, t)]));
-  dialog('Commands and keys', [list({ 'Menu button, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send. While Qwen works, the message waits for its turn', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up in the empty input': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
+  dialog('Commands and keys', [list({ 'Menu button, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send. While Qwen works, the message waits for its turn', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up in the empty input': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking', 'Alt+V': 'Speak instead of typing' }),
     h('p', {}, '@path puts a file into the question. @path:10-20 takes only these lines.'), h('p', {}, 'The commands of the terminal work here, too: type them whole, for example /think high.')], [], 'wide');
 }
 
@@ -1190,6 +1193,8 @@ async function submit() {
   const text = input.value.trim();
   if (sending || (!text && !files.length)) return;
   if (/^\/stop$/i.test(text)) { setInput(''); return stop(); }
+  if (voice.state !== 'off') return say('Not sent: what you say is not in the input yet.');
+  if (/^\/voice$/i.test(text)) { setInput(''); return speak(); }
   if (S.switching) return say('Send it when the model is ready. Your text stays here.');
   if (files.some(f => f.state === 'loading')) return say('A file is still on its way.');
   if (/^\/(quit|exit|q)$/i.test(text)) { setInput(''); return quit(); }
@@ -1374,6 +1379,78 @@ document.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').hidden = true; });
 document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e)) { e.preventDefault(); if (!ask.open) addFiles([...e.dataTransfer.files]); } });
 
+// Speaking instead of typing: voice.js records, kestrel writes it down, and the words go into the input. Never sent by itself.
+const voice = new Voice({
+  send: transcribe,
+  show: showVoice,
+  put: putWords,
+  fail: text => { say(text, true); if (!elsewhere()) input.focus(); },
+});
+function transcribe(wav, signal) { return api('transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal }); }
+/** The keys go to the Tor window now: nothing here may take them back. */
+function elsewhere() { return document.activeElement?.id === 'tor-screen'; }
+/** The side panel lies over the chat, so nobody would see that the microphone is open. */
+const covered = () => document.body.classList.contains('full') || (covers() && !$('panel').hidden);
+async function speak() {
+  if (voice.state === 'on') return voice.end();
+  if (voice.state !== 'off') return;
+  if (S.voice) {
+    if (covered()) { setFull(false); if (covers()) showPanel(false); }
+    if (!offline) say('');
+    closePicker();
+    input.focus();
+    return voice.start();
+  }
+  // kestrel says what is missing when it gets something to write down: here a second of nothing
+  try { await transcribe(Voice.toWav([new Float32Array(16000)])); } catch (e) { dialog('Speak instead of typing', [h('p', {}, e.message)]); }
+}
+function showVoice({ state, secs, level }) {
+  const row = $('speak'), mic = $('mic');
+  if (row.dataset.is !== state) {
+    const text = state === 'on' ? 'End the recording' : 'Speak instead of typing';
+    row.dataset.is = state;
+    row.hidden = state === 'off';
+    $('speak-text').textContent = { off: '', asking: 'Waiting for the microphone. The browser may ask you', on: 'Listening, Enter ends', writing: 'Writing it down…' }[state];
+    $('speak-level').replaceChildren(...(state === 'on' ? Array.from({ length: 24 }, () => h('i')) : []));
+    mic.replaceChildren(icon(state === 'on' ? 'square' : 'mic'));
+    mic.title = state === 'on' ? text : text + ' (Alt+V)';
+    mic.setAttribute('aria-label', text);
+    mic.disabled = state === 'asking' || state === 'writing';
+    if (state !== 'off') $('live').textContent = { asking: 'Waiting for the microphone.', on: 'Listening. Enter ends, Escape throws it away.', writing: 'Writing it down.' }[state];
+  }
+  $('speak-time').textContent = state === 'on' ? `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')} of 2:00` : '';
+  if (state !== 'on') return;
+  if (covered()) return voice.end();
+  const bars = $('speak-level');
+  bars.hidden = level === null;
+  bars.append(bars.firstChild);         // the newest at the right
+  bars.lastChild.style.height = Math.round(15 + 85 * (level || 0)) + '%';
+}
+function putWords(text) {
+  const at = input.selectionEnd, words = Voice.between(input.value.slice(0, at), input.value.slice(at), text);
+  if (!elsewhere()) input.focus();      // below an open question this does nothing
+  input.setSelectionRange(at, at);
+  // The old command, because only what it writes can be taken back with Ctrl+Z.
+  if (document.activeElement !== input || !document.execCommand('insertText', false, words)) {
+    input.setRangeText(words, at, at, 'end');
+    input.dispatchEvent(new Event('input'));
+  }
+  $('live').textContent = 'Your words are in the input: ' + text;
+}
+$('mic').onclick = speak;
+$('speak-no').onclick = () => { voice.cancel(); input.focus(); };
+document.addEventListener('focusin', () => { if (elsewhere()) { if (voice.state === 'asking') voice.cancel(); else voice.end(); } });
+// Before all other keys: Enter must not send, and Esc must not stop Qwen.
+document.addEventListener('keydown', e => {
+  if (voice.state === 'off' || e.isComposing || ask.open || $('box').open || menu.open || popupBtn || elsewhere()) return;
+  const ends = voice.state === 'on' && (e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.target === input || e.target === document.body);
+  if (e.key !== 'Escape' && !ends) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat) return;
+  if (ends) voice.end(); else { voice.cancel(); input.focus(); }
+}, true);
+
 document.addEventListener('keydown', e => {
   if (ask.open || $('box').open || !$('gate').hidden || e.target.id === 'tor-screen') return;
   if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); return menu.open ? menu.close() : openMenu(); }
@@ -1386,7 +1463,7 @@ document.addEventListener('keydown', e => {
     else if (covers() && !$('panel').hidden) showPanel(false);
     return;
   }
-  const f = e.altKey && !e.ctrlKey && !e.metaKey && { n: newChat, p: togglePanel, t: toggleThinking }[e.key.toLowerCase()];
+  const f = e.altKey && !e.ctrlKey && !e.metaKey && { n: newChat, p: togglePanel, t: toggleThinking, v: () => e.repeat || speak() }[e.key.toLowerCase()];
   if (f) { e.preventDefault(); return f(); }
   if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); openMenu(); }
 });

@@ -12,6 +12,7 @@ mod tests;
 mod write;
 
 use crate::json::{self, Val};
+use crate::voice::wav;
 use read::{Fail, Head, Wire};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,9 +36,16 @@ pub struct Request {
     pub path: String,
     pub query: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The connection, for what takes long.
+    pub client: Option<TcpStream>,
 }
 
 impl Request {
+    /// The page does not wait for the answer any more.
+    pub fn gone(&self) -> bool {
+        self.client.as_ref().is_some_and(closed)
+    }
+
     pub fn arg(&self, key: &str) -> &str {
         self.query.iter().find(|(k, _)| k == key).map_or("", |(_, v)| v)
     }
@@ -75,16 +83,20 @@ impl Pipe<'_> {
 
     /// The page has closed it. A browser sends nothing more on it.
     pub fn gone(&self) -> bool {
-        let _ = self.stream.set_read_timeout(Some(Duration::from_millis(1)));
-        match self.stream.peek(&mut [0]) {
-            Ok(n) => n == 0,
-            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted),
-        }
+        closed(self.stream)
     }
 
     /// To end it from another thread.
     pub fn other_end(&self) -> std::io::Result<TcpStream> {
         self.stream.try_clone()
+    }
+}
+
+fn closed(stream: &TcpStream) -> bool {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
+    match stream.peek(&mut [0]) {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted),
     }
 }
 
@@ -368,13 +380,18 @@ fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, guest: &Guest, a
         return if post { Err(METHOD) } else { page(&head.path).map(Out::Answer) };
     }
     let mut upload = false;
+    let sound = head.path == "/api/transcribe";
     if post {
         if origin.is_none() {
             return Err(Fail::No(403, "Origin is missing"));
         }
         let kind = head.one("content-type").unwrap_or("").split(';').next().unwrap_or("").trim();
         upload = kind.eq_ignore_ascii_case("application/octet-stream");
-        if !upload && !kind.eq_ignore_ascii_case("application/json") {
+        if sound {
+            if !kind.eq_ignore_ascii_case("audio/wav") {
+                return Err(Fail::No(415, "Content-Type must be audio/wav"));
+            }
+        } else if !upload && !kind.eq_ignore_ascii_case("application/json") {
             return Err(Fail::No(415, "Content-Type must be application/json or application/octet-stream"));
         }
     }
@@ -398,8 +415,13 @@ fn app_request(s: &Shared, side: &write::Side, wire: &mut Wire, guest: &Guest, a
         max = UPLOAD_MAX;
         _slot = Some(Slot::take(&s.uploads, UPLOADS).ok_or(Fail::No(503, "other uploads are still running, try again in a moment"))?);
     }
+    let mut client = None;
+    if sound {
+        max = wav::FILE_MAX;
+        client = wire.stream.try_clone().ok();
+    }
     let body = if post { wire.body(&head, max)? } else { Vec::new() };
-    Ok(Out::Answer(api(Request { method: head.method, path: head.path, query: head.query, body })))
+    Ok(Out::Answer(api(Request { method: head.method, path: head.path, query: head.query, body, client })))
 }
 
 fn check_host(head: &Head, side: &write::Side) -> Result<(), Fail> {
@@ -416,6 +438,7 @@ fn page(path: &str) -> Result<Response, Fail> {
         "/" => ("text/html; charset=utf-8", include_str!("page/index.html")),
         "/app.js" => ("text/javascript; charset=utf-8", include_str!("page/app.js")),
         "/screen.js" => ("text/javascript; charset=utf-8", include_str!("page/screen.js")),
+        "/voice.js" => ("text/javascript; charset=utf-8", include_str!("page/voice.js")),
         "/style.css" => ("text/css; charset=utf-8", include_str!("page/style.css")),
         "/icon.svg" => ("image/svg+xml", include_str!("page/icon.svg")),
         "/favicon.ico" => return Ok(Response { status: 204, ..Response::default() }),
@@ -460,6 +483,6 @@ fn preview_request(side: &write::Side, wire: &mut Wire, guest: &Guest, preview: 
     }
     guest.passed();
     let range = head.one("range").map(str::to_string);
-    let r = preview(Request { method: "GET".into(), path: head.path, query: head.query, body: Vec::new() });
+    let r = preview(Request { method: "GET".into(), path: head.path, query: head.query, ..Request::default() });
     Ok(write::part(r, range.as_deref()))
 }

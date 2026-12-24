@@ -156,6 +156,11 @@ impl App {
         if text.is_empty() {
             return Action::None;
         }
+        if App::wants_to_speak(&text) {
+            self.line_taken(text);
+            self.start_voice();
+            return Action::None;
+        }
         if self.busy {
             return self.submit_later(text);
         }
@@ -211,6 +216,9 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.voice_key(key) {
+            return Action::None;
+        }
         if self.confirm.is_some() {
             return self.answer_confirm(key, ctrl);
         }
@@ -234,6 +242,7 @@ impl App {
                 }
             }
             KeyCode::Char('t') if ctrl => self.show_thinking = !self.show_thinking,
+            KeyCode::Char('r') if ctrl => self.start_voice(),
             KeyCode::Char('u') if ctrl => self.set_input(String::new()),
             KeyCode::Esc => {
                 if self.busy {

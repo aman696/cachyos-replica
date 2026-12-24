@@ -4,7 +4,7 @@
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
-//! again.
+//! again, `voice.rs` speaking instead of typing.
 
 mod commands;
 mod edit;
@@ -23,6 +23,7 @@ pub(crate) mod rules;
 pub(crate) mod saved;
 pub(crate) mod schedule;
 mod see;
+mod voice;
 
 use crate::engine::{self, Model};
 use crate::clipboard::Clipboard;
@@ -138,6 +139,7 @@ pub struct App {
     asked_id: u64,
     /// The oldest turns of a resumed chat, which did not fit.
     left_out: usize,
+    voice: voice::Voice,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -190,6 +192,7 @@ impl App {
             asked: Vec::new(),
             asked_id: 0,
             left_out: 0,
+            voice: Default::default(),
             find: engine::find_model,
         }
         .with_schedule_banner()

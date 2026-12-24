@@ -6,10 +6,11 @@
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
   scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit
+         novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
   ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
 """
-import html, json, os, re, sys, threading, time
+import html, json, os, re, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -254,8 +255,9 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False}
+                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True}
         self.blocks, self.number = [], 0
+        self.hears, self.wav = "", b""
 
     def numbered(self, block):
         """A question that can be changed. The number only grows: it is no position."""
@@ -451,6 +453,10 @@ class Kestrel:
                 self.blocks += [{"k": "note", "text": "2 scheduled task updates waiting"}, {"k": "user", "text": "Flash the board"}, {"k": "step", "text": "$ make flash", "ok": False}, {"k": "error", "text": "The model stopped answering (connection reset). Send the question again."}]
             if name == "first":              # nothing was ever done here
                 self.first, self.inbox, self.tasks = True, [], []
+            if name.startswith("voice"):
+                self.hears = name[5:]
+            if name == "novoice":
+                s["voice"] = False
             if name == "limited":
                 s.update(tools="readonly", computer_use=False)
             if name == "nomodel":
@@ -680,7 +686,7 @@ DEV_JS = r"""
 const q = new URLSearchParams(location.search), $$ = s => document.querySelector(s);
 if (q.get('theme')) document.cookie = `kestrel-colours=${q.get('theme')}; path=/; samesite=strict`;
 // For tests: `const` and `let` of app.js are not on `window`.
-window.dev = () => ({ slots, listening, below: below() });
+window.dev = () => ({ slots, listening, voice, below: below() });
 // A still picture in place of the Tor window, as long as screen.js is not there.
 addEventListener('load', () => { window.startScreen ||= (canvas, key) => {
   [canvas.width, canvas.height] = [1280, 800];
@@ -699,6 +705,16 @@ const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => 
   page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));
 """
+
+
+def not_wav(b):
+    """Why this is not 16 kHz, mono, 16-bit PCM, or None. As strict as the real one: one header of 44 bytes, true lengths."""
+    if len(b) < 44 or b[:4] != b"RIFF" or b[8:16] != b"WAVEfmt " or b[36:40] != b"data":
+        return "no WAV header"
+    if struct.unpack("<IHHIIHH", b[16:36]) != (16, 1, 1, 16000, 32000, 2, 16):
+        return "not 16 kHz, mono, 16 bits"
+    if struct.unpack("<I", b[4:8])[0] != len(b) - 8 or struct.unpack("<I", b[40:44])[0] != len(b) - 44:
+        return "wrong length"
 
 
 class Base(BaseHTTPRequestHandler):
@@ -732,10 +748,12 @@ class App(Base):
             return self.answer(200, "text/html; charset=utf-8", page, **{"Cross-Origin-Resource-Policy": "same-origin"})
         if u.path == "/dev.js":
             return self.answer(200, "text/javascript", DEV_JS)
+        if u.path == "/dev/wav":             # the last sound that was written down
+            return self.answer(200, "audio/wav", K.wav)
         if u.path == "/dev/posts":           # what the page sent, for tests
             out, K.posts = K.posts, []
             return self.json(200, out)
-        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
+        kinds = {"/app.js": "text/javascript", "/screen.js": "text/javascript", "/voice.js": "text/javascript", "/style.css": "text/css", "/icon.svg": "image/svg+xml"}
         if u.path in kinds:
             return self.answer(200, kinds[u.path] + "; charset=utf-8", open(PAGE + u.path, "rb").read())
         if self.headers.get("X-Kestrel-Key") != KEY:
@@ -796,6 +814,17 @@ class App(Base):
             return self.json(401, {"error": "The key is missing or wrong."})
         if u.path == "/api/do":
             return self.json(*K.do(json.loads(body)))
+        if u.path == "/api/transcribe":
+            why = not_wav(body) if self.headers.get("Content-Type") == "audio/wav" else "not audio/wav"
+            K.wav = body
+            K.posts.append({"wav": len(body), "why": why})
+            if not K.s["voice"]:
+                return self.json(409, {"error": "Speech is not set up. Set KESTREL_WHISPER_CLI to the program whisper-cli and KESTREL_WHISPER_MODEL to a model file, then start kestrel again."})
+            time.sleep(6 if K.hears == "slow" else 0.4)
+            said = {"409": "Another recording is being written down.", "413": "too long", "415": "not a WAV", "422": "nothing was understood"}.get(K.hears)
+            if why or said:
+                return self.json(int(K.hears) if said else 415, {"error": said or why})
+            return self.json(200, {"text": "Which capacitor do I need for one kilohertz?"})
         if u.path == "/api/upload":
             name = parse_qs(u.query)["name"][0]
             K.posts.append({"upload": name, "size": len(body)})

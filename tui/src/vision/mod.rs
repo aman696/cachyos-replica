@@ -9,7 +9,7 @@
 
 mod crop;
 mod ocr;
-mod service;
+pub(crate) mod service;
 
 pub use crop::CROPS;
 pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, Seen};
@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 pub const IMAGE_CAP: u64 = 32 * 1024 * 1024;
-const GIB: u64 = 1 << 30;
+pub(crate) const GIB: u64 = 1 << 30;
 /// What must stay free beside a helper (AGENTS.md).
 const KEEP_FREE: u64 = 3 * GIB / 2;
 const CLI: &str = "llama-mtmd-cli";
@@ -49,14 +49,18 @@ const RADV: [&str; 2] = ["/usr/share/vulkan/icd.d/radeon_icd.x86_64.json", "/usr
 
 /// The graphics chip of the processor: its name for llama.cpp, and the file that names Mesa's AMD driver.
 #[derive(Clone, Debug, PartialEq)]
-struct Vulkan {
-    device: String,
-    icd: PathBuf,
+pub(crate) struct Vulkan {
+    pub device: String,
+    pub icd: PathBuf,
 }
 
 impl Vulkan {
+    pub fn from_env() -> Result<Option<Vulkan>, String> {
+        Vulkan::wanted(&std::env::var("KESTREL_VISION_DEVICE").unwrap_or_default(), var("KESTREL_VISION_VK_ICD"))
+    }
+
     /// None: the CPU. An error is told when an image is read; never does another device take its place.
-    fn wanted(device: &str, icd: Option<PathBuf>) -> Result<Option<Vulkan>, String> {
+    pub fn wanted(device: &str, icd: Option<PathBuf>) -> Result<Option<Vulkan>, String> {
         let name = device.trim().to_lowercase();
         let number = match name.as_str() {
             "" | "cpu" | "none" => return Ok(None),
@@ -95,7 +99,6 @@ pub struct Tools {
 
 impl Tools {
     pub fn find() -> Tools {
-        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         let dir = var("KESTREL_MODELS_DIR").unwrap_or_else(|| "/mnt/shared/AI/models".into());
         let model = |keys: [&str; 2], files: [&str; 2], what, page| Model {
             file: var(keys[0]).unwrap_or_else(|| dir.join(files[0])),
@@ -104,8 +107,8 @@ impl Tools {
             page,
         };
         Tools {
-            cli: var("KESTREL_VISION_CLI").map_or_else(|| crate::web::on_path(CLI), |p| Some(p).filter(|p| p.is_absolute() && p.is_file())),
-            vulkan: Vulkan::wanted(&std::env::var("KESTREL_VISION_DEVICE").unwrap_or_default(), var("KESTREL_VISION_VK_ICD")),
+            cli: program("KESTREL_VISION_CLI", CLI),
+            vulkan: Vulkan::from_env(),
             pdftoppm: crate::web::on_path("pdftoppm"),
             vision: model(
                 ["KESTREL_VISION_MODEL", "KESTREL_VISION_MMPROJ"],
@@ -135,12 +138,7 @@ impl Tools {
     }
 
     fn has_room(&self, need: u64) -> Result<(), String> {
-        let free = (self.free)();
-        if free < need + KEEP_FREE {
-            let gib = |b: u64| b as f64 / GIB as f64;
-            return Err(format!("not enough free RAM for the image model: {:.1} GiB free, {:.1} GiB needed. Close something and try again", gib(free), gib(need + KEEP_FREE)));
-        }
-        Ok(())
+        has_room((self.free)(), need, "image")
     }
 
     /// Let the model `m` answer `prompt` about `image`. `max`: (tokens the image may take, tokens of the answer).
@@ -171,10 +169,7 @@ impl Tools {
         let job = Job { prog: cli, args, limit, mem: need + GIB };
         let out = run_with(&job, vulkan.as_ref().map(|v| (v.icd.as_path(), self.free)), cancel)?;
         if !out.ok {
-            let log = sanitize::clean(&out.err);
-            let why = log.lines().rev().map(str::trim).filter(|l| !l.is_empty());
-            let line = why.clone().find(|l| ["rror", "ailed", "nable"].iter().any(|w| l.contains(w))).or(why.clone().next()).unwrap_or("no reason given");
-            return Err(format!("{} failed: {}", CLI, line.chars().take(200).collect::<String>()));
+            return Err(format!("{} failed: {}", CLI, reason(&out.err)));
         }
         Ok(without_loop(sanitize::clean(&out.out).trim()).chars().take(TEXT_MAX).collect())
     }
@@ -193,6 +188,33 @@ impl Tools {
             t => Ok(t),
         }
     }
+}
+
+/// A path from our environment.
+pub(crate) fn var(k: &str) -> Option<PathBuf> {
+    std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The program that the variable `k` names with its full path, or without the variable the one on PATH.
+pub(crate) fn program(k: &str, name: &str) -> Option<PathBuf> {
+    var(k).map_or_else(|| crate::web::on_path(name), |p| Some(p).filter(|p| p.is_absolute() && p.is_file()))
+}
+
+/// `need` bytes, and what must stay free beside them.
+pub(crate) fn has_room(free: u64, need: u64, what: &str) -> Result<(), String> {
+    if free < need + KEEP_FREE {
+        let gib = |b: u64| b as f64 / GIB as f64;
+        return Err(format!("not enough free RAM for the {} model: {:.1} GiB free, {:.1} GiB needed. Close something and try again", what, gib(free), gib(need + KEEP_FREE)));
+    }
+    Ok(())
+}
+
+/// The line of a helper's log that says most about why it failed.
+pub(crate) fn reason(log: &str) -> String {
+    let log = sanitize::clean(log);
+    let why = log.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    let line = why.clone().find(|l| ["rror", "ailed", "nable"].iter().any(|w| l.contains(w))).or(why.clone().next()).unwrap_or("no reason given");
+    line.chars().take(200).collect()
 }
 
 /// A model can get stuck at the end of its answer: the same line again and again, or lines with the same words and other
@@ -275,14 +297,14 @@ fn check_image(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn mem_available() -> u64 {
+pub(crate) fn mem_available() -> u64 {
     let t = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kib = t.lines().find_map(|l| l.strip_prefix("MemAvailable:")).and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
     kib.unwrap_or(0) * 1024
 }
 
 /// A folder that only the user can open; removed with everything in it when this is dropped.
-pub struct Temp(PathBuf);
+pub struct Temp(pub(crate) PathBuf);
 
 impl Temp {
     pub fn new() -> Result<Temp, String> {
@@ -294,7 +316,7 @@ impl Temp {
         Ok(Temp(d))
     }
 
-    fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    pub fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
         let p = self.0.join(name);
         let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p);
         f.and_then(|mut f| f.write_all(data)).map_err(|e| format!("{}: {}", p.display(), e))?;
