@@ -250,7 +250,9 @@ r = subprocess.run([sys.executable, '-I', '-B', str(here / 'kestrel-watch'), '--
 check('runs as a program', r.returncode == 0 and 'not read yet' in r.stdout and os.access(here / 'kestrel-watch', os.X_OK), r.stderr)
 # SIGTERM while kestrel works: kestrel is told to stop, nothing is marked as seen
 kestrel('hang'); d = fresh(ONE); (tmp / 'web.json').write_text(json.dumps(web))
-srv.shutdown(); serving.join()   # no fork with threads
+srv.shutdown(); serving.join()
+for t in threading.enumerate():   # no fork with threads: a request may still be ending
+    if t is not threading.current_thread(): t.join(10)
 pid = os.fork()
 if pid == 0:
     with open(os.devnull, 'w') as null:

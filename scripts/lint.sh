@@ -21,6 +21,8 @@ rust=""
 if cargo clippy --version >/dev/null 2>&1; then
   rust=" + clippy"
   cargo clippy -q --offline --manifest-path tui/Cargo.toml --all-targets -- -D warnings || fail=1
+else
+  echo "SKIP  clippy: cargo clippy is not installed"; rust=", clippy skipped"
 fi
 [ "$fail" = 0 ] && echo "LINT: PASS (ruff + ${#py[@]} extensionless python script(s), shellcheck on ${#sh[@]} shell file(s)$rust)" || echo "LINT: FAIL"
 exit "$fail"
