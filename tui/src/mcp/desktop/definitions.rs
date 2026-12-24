@@ -55,7 +55,7 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
         "activate_window" => ("Bring a window to the front.", vec![WINDOW], vec![]),
         "click" => ("Click a button or another element by its name. The result says what was clicked and what changed.", vec![WINDOW, TARGET], vec![NTH]),
         "set_value" => (
-            "Replace the whole content of a text field, or set a slider.",
+            "Replace the whole content of a field. Also picks an entry of a combo box by its name (no click before), and sets a slider or number, a date (YYYY-MM-DD) or a time (HH:MM).",
             vec![WINDOW, TARGET, ("value", "string", "The new content.")],
             vec![NTH, THEN],
         ),

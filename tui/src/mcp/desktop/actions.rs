@@ -1,10 +1,10 @@
 //! The changing tools. Two rules: an element is never guessed, and nothing that may have happened is done a second time.
 
-use super::super::screen::pick;
+use super::super::screen::{pick, Item};
 use super::super::tools::{clip, result_text, text};
 use super::super::Mcp;
 use super::definitions::needs;
-use super::reading::{LATE, SETTLE};
+use super::reading::{Reading, LATE, SETTLE};
 use super::{failed, raw_text, Args, Batch, Fault, CLICK_OCR};
 use crate::json::{self, Val};
 use std::collections::BTreeMap;
@@ -68,8 +68,8 @@ fn confirmed(reply: &Val) -> bool {
 
 /// The element Qwen means.
 pub(super) struct Target {
-    name: String,
-    nth: Option<u64>,
+    pub(super) name: String,
+    pub(super) nth: Option<u64>,
     /// One field of a form after the other: then the last reading will do for a web page, too.
     next_field: bool,
 }
@@ -86,6 +86,13 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// The arguments of a call on this element.
+    pub(super) fn put_in(&self, at: At) -> Send {
+        let mut send = at.args();
+        self.put(&mut send);
+        send
+    }
+
     fn put(&self, send: &mut Send) {
         send.insert("element_index".into(), Val::Num(self.index as f64));
         send.insert("snapshot_id".into(), self.snapshot.clone());
@@ -154,13 +161,24 @@ impl Mcp {
         // Some: the text was pasted, and what to say about the clipboard
         let mut pasted = None;
         let mut boxed = None;
+        let mut filled_here = None;
         let sent = match &target {
             Some(t) if tool == CLICK_OCR => {
                 let (reply, title) = self.click_box(at, &t.name, t.nth, tree, cancel)?;
                 boxed = Some(title);
                 Ok((reply, None))
             }
-            Some(t) => self.on_element(at, tool, t, &send, tree, cancel).map(|(r, f)| (r, Some(f))),
+            Some(t) => {
+                let what = send.get("value").or(send.get("text")).and_then(Val::as_str).filter(|_| matches!(tool, "set_value" | "type_text")).map(str::to_string);
+                match what.map_or(Ok(None), |v| self.fill(at, t, &v, cancel))? {
+                    // a key after it is for the window: the element's own action would open the list again
+                    Some(done) => {
+                        filled_here = Some(done);
+                        Ok((Val::Null, None))
+                    }
+                    None => self.on_element(at, tool, t, &send, tree, cancel).map(|(r, f)| (r, Some(f))),
+                }
+            }
             None => match self.paste(at, tool, &send, None, cancel)? {
                 Some(p) => {
                     pasted = Some(p.lost);
@@ -189,10 +207,14 @@ impl Mcp {
             Err(e) => return Err(e.into()),
         };
         done += pasted.unwrap_or_default();
+        let ordinary = filled_here.is_none();
+        if let Some(how) = filled_here {
+            done = how;
+        }
         self.did(at, target.is_none() || tool == CLICK_OCR);
         if let Some(b) = &mut self.desk.batch {
             // (the program itself confirms no paste)
-            b.filled = fills && target.is_some() && pasted.is_none() && confirmed(&reply);
+            b.filled = fills && target.is_some() && pasted.is_none() && ordinary && confirmed(&reply);
         }
         if let Some(t) = args.word("value").or(args.word("text")) {
             self.desk.typed = Some((id, t));
@@ -346,7 +368,11 @@ impl Mcp {
         if tool == "type_text" && !item.editable {
             return Err(format!("{} is not a field for text, so nothing was done", item.title()));
         }
-        Ok(Found { title: item.title(), index: item.index, snapshot: last.snapshot.clone(), primary: item.primary.clone(), editable: item.editable, focused: item.focused, web: last.web })
+        Ok(self.found(last, item))
+    }
+
+    pub(super) fn found(&self, last: &Reading, item: &Item) -> Found {
+        Found { title: item.title(), index: item.index, snapshot: last.snapshot.clone(), primary: item.primary.clone(), editable: item.editable, focused: item.focused, web: last.web }
     }
 
     /// Give a field of a web page the focus, with its own action.

@@ -26,6 +26,8 @@ const ANCESTOR: &str = "clickancestor";
 /// Elements that are made to be clicked, whatever actions the program reports.
 const CLICKABLE: [&str; 12] =
     ["button", "push button", "link", "tab", "page tab", "menu item", "check box", "radio button", "combo box", "list item", "tree item", "toggle button"];
+/// Elements that often are only the frame of the link that does the work.
+const AROUND_LINK: [&str; 5] = ["tab", "page tab", "menu item", "list item", "tree item"];
 /// Elements with a value that is set and not typed.
 const SLIDES: [&str; 4] = ["slider", "spin button", "spinbutton", "dial"];
 /// The states a line can show in parentheses.
@@ -38,8 +40,51 @@ fn plain(s: &str, n: usize) -> String {
     clip(&s.replace(hidden, ""), n)
 }
 
+/// Fields that take no text as they are: `desktop/fill.rs` knows how to set them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Kind {
+    #[default]
+    Other,
+    /// A drop-down list without a text field.
+    Choice,
+    Number,
+    Date,
+    /// `half`: with AM and PM.
+    Time { half: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Range {
+    pub(super) now: f64,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) step: f64,
+}
+
+/// The entries of a list, as programs call them.
+const ENTRIES: [&str; 5] = ["menu item", "list item", "option", "check menu item", "radio menu item"];
+
+fn kind_of(kind: &str, editable: bool, node: &Val, range: Option<Range>) -> Kind {
+    // each part of such a field is an object of its own in the text
+    let raw = node.get("text").and_then(|t| t.get_str("content")).unwrap_or("");
+    let (parts, colons) = (raw.matches('\u{fffc}').count(), raw.matches(':').count());
+    match kind {
+        "combo box" if !editable => Kind::Choice,
+        "slider" | "dial" | "spin button" | "spinbutton" if range.is_some() || (kind.starts_with("spin") && (editable || !raw.is_empty())) => Kind::Number,
+        "date editor" if parts >= 3 => Kind::Date,
+        "time editor" | "panel" if editable && parts >= 2 && colons == 1 && !raw.contains(char::is_alphanumeric) => Kind::Time { half: parts > 2 },
+        _ => Kind::Other,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Item {
+    /// The number of the element around it.
+    pub(super) parent: Option<u64>,
+    pub(super) kind: Kind,
+    pub(super) range: Option<Range>,
+    /// What is written in it, if that is no secret.
+    content: String,
     /// Number in the snapshot this list was made from; only good together with that snapshot.
     pub(super) index: u64,
     role: String,
@@ -64,6 +109,33 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub(super) fn is_entry(&self) -> bool {
+        ENTRIES.contains(&self.role.to_lowercase().as_str()) && !self.name.is_empty()
+    }
+
+    /// `low`: in small letters.
+    pub(super) fn is_called(&self, low: &str) -> bool {
+        self.name.trim().to_lowercase() == low
+    }
+
+    pub(super) fn starts_like(&self, low: &str) -> bool {
+        self.name.trim().to_lowercase().starts_with(low)
+    }
+
+    /// A number that is typed and not moved.
+    pub(super) fn is_typed(&self) -> bool {
+        self.kind == Kind::Number && (self.editable || self.range.is_none())
+    }
+
+    pub(super) fn written(&self) -> &str {
+        self.content.trim()
+    }
+
+    /// The number in it: what is written counts, because that is what a page sees.
+    pub(super) fn number(&self) -> Option<f64> {
+        if self.is_typed() { self.content.trim().parse().ok() } else { self.range.map(|r| r.now) }
+    }
+
     /// How the model and the user see it: `button "3"`.
     pub(super) fn title(&self) -> String {
         format!("{} {}", self.role, self.label)
@@ -145,7 +217,11 @@ fn worth(acts: bool, primary: Option<&str>) -> u8 {
 pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let num = |v: &Val, k: &str| v.get(k).and_then(Val::as_u64);
     let nodes: BTreeMap<u64, &Val> = tree.iter().filter_map(|n| Some((num(n, "index")?, n))).collect();
-    let name_of = |n: &Val| plain(n.get_str("name").unwrap_or(""), NAME_CAP);
+    // the bullet of a list is no part of a name
+    let name_of = |n: &Val| {
+        let name = plain(n.get_str("name").unwrap_or(""), NAME_CAP);
+        name.strip_prefix("• ").map_or(name.clone(), |n| n.trim_start().to_string())
+    };
     let mut out: Vec<Item> = Vec::new();
     let mut shown: BTreeMap<u64, usize> = BTreeMap::new();
     let mut unnamed: BTreeMap<String, usize> = BTreeMap::new();
@@ -158,6 +234,10 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let (primary, own) = actions(node, clickable);
         // a bullet of a page is a list item without a name: that is text
         let bullet = name.is_empty() && matches!(kind.as_str(), "list item" | "tree item");
+        let range = node.get("value").and_then(|v| {
+            let f = |k: &str| v.get(k).and_then(Val::as_f64);
+            Some(Range { now: f("current").or(v.as_f64())?, min: f("minimum").unwrap_or(0.0), max: f("maximum").unwrap_or(0.0), step: f("minimum_increment").unwrap_or(0.0) })
+        });
         // often without a name and without an action: `set_value` moves it
         let slides = SLIDES.contains(&kind.as_str()) && node.get("value").is_some_and(|v| !matches!(v, Val::Null));
         let acts = own || (clickable && !bullet) || slides;
@@ -176,6 +256,11 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             let better = worth(acts, primary.as_deref()) > worth(out[at].acts, out[at].primary.as_deref());
             if editable == out[at].editable || better == editable {
                 if !better {
+                    // the page listens on the link in a tab or an entry, and a click on it reaches what is around it, too
+                    if kind == "link" && primary.is_some() && AROUND_LINK.contains(&out[at].role.to_lowercase().as_str()) {
+                        (out[at].index, out[at].primary) = (index, primary);
+                        shown.insert(index, at);
+                    }
                     continue;
                 }
                 instead = Some(at);
@@ -233,10 +318,16 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             detail += &format!(": \"{}\"", content);
         }
         if let Some(v) = node.get("value").filter(|v| !secret && !matches!(v, Val::Null)) {
-            detail += &format!(" value {}", clip(&v.to_json(), 80));
+            // (what a field for a number says is its text already)
+            match range {
+                Some(r) if r.min < r.max => detail += &format!(" value {} ({} to {})", r.now, r.min, r.max),
+                _ => detail += &format!(" value {}", clip(&v.to_json(), 80)),
+            }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let mut item = Item { index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let kind = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
+        let content = if secret { String::new() } else { content };
+        let mut item = Item { parent: num(node, "parent_index"), kind, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {

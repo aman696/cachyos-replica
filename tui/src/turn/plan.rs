@@ -110,10 +110,10 @@ fn risky_button(target: &str) -> bool {
     risky(target) || risky(&sanitize::clean(&target.replace(unseen, "")))
 }
 
-/// `button #1`: an element that only has a number in the list.
+/// `button #1`: an element that only has a number in the list. In quotes it is a name, as in `page tab "Tab #3"`.
 fn unnamed(c: &ToolCall) -> bool {
     let target = json::parse(&c.arguments).ok().and_then(|a| a.get_str("target").map(str::to_string)).unwrap_or_default();
-    target.split_whitespace().any(|w| w.strip_prefix('#').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())))
+    target.split('"').step_by(2).flat_map(str::split_whitespace).any(|w| w.strip_prefix('#').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 /// Shift+Delete, in any spelling.
@@ -410,6 +410,8 @@ mod tests {
         assert_eq!(p.check_shown(&c, Some("files"), Some("button #1 Back".into())), Verdict::Go);
         assert_eq!(p.check_shown(&c, Some("files"), None), Verdict::Ask(RISKY), "nobody knows what it does");
         assert_eq!(p.check_shown(&call("click", r#"{"target":"Back"}"#), Some("files"), None), Verdict::Go);
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"page tab \"Tab #3\""}"#), Some("files"), None), Verdict::Go, "a name with a number");
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"button #3 \"x\""}"#), Some("files"), None), Verdict::Ask(RISKY));
         for (key, v) in [("shift+Delete", Verdict::Ask(RISKY)), ("Shift + Del", Verdict::Ask(RISKY)), ("Delete", Verdict::Go), ("ctrl+c", Verdict::Go)] {
             assert_eq!(p.check(&call("press_key", &format!(r#"{{"key":"{}"}}"#, key)), Some("files")), v, "{}", key);
         }

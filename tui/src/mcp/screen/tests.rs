@@ -466,3 +466,16 @@ fn a_slider_without_a_name_and_a_field_for_several_lines_are_shown() {
     assert_eq!(lines, ["slider #1 value 0", "entry #1 (several lines): \"\"", "entry #2: \"\""]);
     assert_eq!(pick(&list, "slider #1", None, true).unwrap().index, 1);
 }
+
+/// Tabs of many web pages: the outer element has an action that does nothing, only the link in it switches.
+#[test]
+fn a_click_on_a_tab_goes_to_the_link_in_it() {
+    let t = tree(r#"[{"index":1,"role":"page tab","name":"Tab 3","actions":["switch"],"states":["selected","sensitive"]},
+        {"index":2,"parent_index":1,"role":"link","name":"Tab 3","actions":["jump"],"states":["sensitive"]},
+        {"index":3,"role":"button","name":"Go","actions":["press"],"states":["sensitive"]},
+        {"index":4,"parent_index":3,"role":"link","name":"Go","actions":["jump"],"states":["sensitive"]}]"#);
+    assert_eq!(t.iter().map(Item::line).collect::<Vec<_>>(), ["page tab \"Tab 3\" (selected)", "button \"Go\""]);
+    let tab = pick(&t, "Tab 3", None, true).unwrap();
+    assert_eq!((tab.index, tab.primary.as_deref()), (2, Some("jump")));
+    assert_eq!(pick(&t, "Go", None, true).unwrap().index, 3);
+}

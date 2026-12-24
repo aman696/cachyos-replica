@@ -118,7 +118,11 @@ impl Mcp {
         let nth = args.get("nth").and_then(whole);
         // as the action reads it: a number is a name, too
         let target = args.get("target").map(|t| t.as_str().map_or_else(|| t.to_json(), str::to_string))?;
-        let mut both: Vec<String> = [false, true].iter().filter_map(|edit| super::super::screen::pick(&last.items, &target, nth, *edit).ok()).map(|i| i.meaning()).collect();
+        let mut both: Vec<String> = [false, true].iter().filter_map(|edit| super::super::screen::pick(&last.items, &target, nth, *edit).ok()).map(|i| {
+            // an entry of a list does something when it is picked, like a button
+            let picked = args.get("value").or(args.get("text")).and_then(Val::as_str).filter(|_| i.kind == super::super::screen::Kind::Choice);
+            picked.map_or(i.meaning(), |p| format!("{} {}", i.meaning(), p))
+        }).collect();
         both.dedup();
         (!both.is_empty()).then(|| both.join(" "))
     }

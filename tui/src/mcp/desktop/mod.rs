@@ -4,6 +4,7 @@
 //!
 //! - `definitions`: what Qwen is offered
 //! - `actions`: the changing tools
+//! - `fill`: values for lists, sliders, numbers, dates and times
 //! - `paste`: long text by the clipboard
 //! - `reading`: what is in a window
 //! - `delta`: a window that is read again gives only what is different
@@ -15,6 +16,7 @@ mod actions;
 mod definitions;
 mod delta;
 mod eyes;
+mod fill;
 mod ocr;
 mod paste;
 mod reading;
