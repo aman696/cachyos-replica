@@ -17,7 +17,7 @@ mod wire;
 use crate::json::escape_str;
 use crate::model::Switcher;
 use crate::turn::{Config, ToolScope};
-use crate::ui::app::{Action, App};
+use crate::ui::app::{is_command, Action, App};
 use crate::ui::{act, CatchUp, Work, FRAME};
 use api::{refuse, status, Api, Ask, Call, Refused, Reply, Told};
 use artifacts::Artifacts;
@@ -141,6 +141,15 @@ impl Desk {
             Ask::Config => Told::Config(Box::new(app.cfg.clone())),
             Ask::Status => Told::Text(app.status()),
             Ask::Send(text) => {
+                if App::wants_to_stop(&text) {
+                    return Ok((Told::Done, act(app, Action::Cancel, w)));
+                }
+                if app.busy && app.switching.is_none() {
+                    // what would refuse it later refuses it now
+                    let res = app.queue_from_page(&text);
+                    let code = if !is_command(&text) && app.names_a_file(&text).is_some() { 403 } else { 409 };
+                    return res.map(|()| (Told::Done, false)).map_err(status(code));
+                }
                 // leaving works while a model starts, as on the screen
                 if app.switching.is_none() || !App::wants_to_quit(&text) {
                     self.idle()?;
@@ -163,6 +172,11 @@ impl Desk {
                 } else {
                     w.catchup.stop_by_user(app);
                 }
+                Told::Done
+            }
+            Ask::Unqueue(id) => app.unqueue(id).map(|_| Told::Done).map_err(status(409))?,
+            Ask::ClearQueue => {
+                app.clear_queue();
                 Told::Done
             }
             Ask::Confirm { id, yes } => app.answer_question(id, yes).map(|()| Told::Done).map_err(status(409))?,

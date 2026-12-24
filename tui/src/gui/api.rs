@@ -38,6 +38,9 @@ pub enum Ask {
     Send(String),
     See { path: PathBuf, name: String, question: String },
     Stop,
+    /// A message that waits, by its number.
+    Unqueue(u64),
+    ClearQueue,
     Confirm { id: u64, yes: bool },
     Resume(String),
     New,
@@ -139,6 +142,8 @@ impl Api {
                 Ask::See { path, name, question: v.get_str("question").unwrap_or("").into() }
             }
             "stop" => Ask::Stop,
+            "unqueue" => Ask::Unqueue(v.get("id").and_then(Val::as_u64).ok_or(Refused(400, "\"id\" is needed".into()))?),
+            "clear_queue" => Ask::ClearQueue,
             "confirm" => match (v.get("id").and_then(Val::as_u64), v.get("yes").and_then(Val::as_bool)) {
                 (Some(id), Some(yes)) => Ask::Confirm { id, yes },
                 _ => return refuse(400, "\"id\" and \"yes\" are needed"),

@@ -109,8 +109,17 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #send:disabled { background: var(--tint); color: var(--soft); opacity: 1; }
 #say { min-height: 28px; padding: 4px 14px; font-size: 13.5px; color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 #say.bad { color: var(--bad); }
-#jump { position: absolute; left: 50%; translate: -50%; bottom: calc(100% + 34px); padding: 4px 12px; font-size: 13.5px; background: var(--raised); border: 1px solid var(--edge); border-radius: 99px; }
+#dock > #jump { position: absolute; left: 50%; translate: -50%; bottom: calc(100% + 8px); width: auto; padding: 4px 12px; font-size: 13.5px; background: var(--raised); border: 1px solid var(--edge); border-radius: 99px; }
 #jump:hover { background: var(--tint); }
+/* Messages that wait until Qwen is done, in their order. */
+#queue { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 0; padding: 2px 0 8px; list-style: none; font-size: 14px; }
+#queue:empty { display: none; }
+#queue li { display: flex; align-items: center; min-width: 0; max-width: min(100%, 21rem); border: 1px solid var(--hair); border-radius: 8px; background: var(--raised); }
+#queue .waiting { min-width: 0; padding: 3px 2px 3px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+#queue .waiting:hover { color: var(--ink); }
+#queue .icon { width: 28px; height: 28px; }
+#queue .icon svg { width: 14px; height: 14px; }
+#queue button:focus-visible { outline-offset: -2px; }
 #files { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 #files:empty { display: none; }
 .file { display: flex; align-items: center; gap: 8px; padding: 3px 3px 3px 8px; font-size: 14px; max-width: 100%; border: 1px solid var(--hair); border-radius: 8px; }

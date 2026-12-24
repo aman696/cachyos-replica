@@ -1,5 +1,6 @@
 //! What runs beside the front end, the screen or the browser page: one worker thread per turn or switch of the model, and
-//! the scheduled tasks. Both front ends go through the same rounds.
+//! the scheduled tasks. Both front ends go through the same rounds, which also start the messages that wait in the queue
+//! (`app/queue.rs`).
 
 use super::app::{Action, App};
 use super::catchup::CatchUp;
@@ -185,6 +186,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         let mut r = Round::default();
         // Asked before the events are read: then its last status lines come first.
         let switched = self.switched();
+        let mut ended_well = false;
         while let Ok(mut ev) = self.rx.try_recv() {
             let ends = matches!(ev, TurnEvent::Finished { .. } | TurnEvent::Idle | TurnEvent::Error(_));
             match &mut ev {
@@ -195,7 +197,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             app.apply(ev);
             r.changed = true;
             if ends {
-                self.cancel = None;
+                // A stop can come too late, and the turn still ends well: then nothing starts, either. Without a flag it is
+                // the end of nothing that runs.
+                ended_well = self.cancel.take().is_some_and(|c| !c.load(Ordering::SeqCst));
                 if self.quit_after_stop {
                     r.leave = true;
                     return r;
@@ -211,10 +215,25 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
                 return r;
             }
         }
+        if ended_well {
+            self.start_queued(app);
+        }
+        // before the scheduled tasks get the engine
+        if !app.busy {
+            app.give_back();
+        }
         let idle = !app.busy && !self.quit_after_stop;
         r.changed |= self.catchup.tick(app, idle);
         self.start_waiting(app);
         r
+    }
+
+    /// The next message that waits. One that needs no turn, such as "save this as NAME", is done at once.
+    fn start_queued(&mut self, app: &mut App) {
+        while let Some(text) = app.next_queued() {
+            let action = app.send_queued(text);
+            act(app, action, self);
+        }
     }
 
     /// However the loop ended: nothing of the engine may still be going on.
@@ -251,6 +270,12 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
         Action::Quit if w.quit_after_stop && !app.busy => return true,
         Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
+        // "/stop" while nothing of the user runs
+        Action::Cancel if !app.busy => {
+            if !w.catchup.stop_by_user(app) {
+                app.meta("Nothing is running.");
+            }
+        }
         Action::Cancel => {
             if !w.drop_waiting(app) {
                 w.stop();
@@ -286,4 +311,158 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
         Action::Confirm(_) | Action::None => {}
     }
     app.quit && !app.busy && !w.catchup.running()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::app::Block;
+    use super::*;
+    use crate::harness::{RouteDecision, Turn};
+    use crate::model::testutil::Fake;
+    use crate::turn::Config;
+
+    /// A turn as `begin` leaves it, but without a worker: the test says how it ends.
+    fn with_turn(cfg: Config, queued: &[&str], test: impl FnOnce(&mut App, &mut Work<Fake>)) {
+        let engine = Mutex::new(Fake::new("qwen"));
+        // each turn that starts here ends at once with an error
+        let mut app = App::for_tests(Config { no_model: true, ..cfg });
+        app.start_turn("first");
+        queued.iter().for_each(|t| app.queue(t).unwrap());
+        thread::scope(|sc| {
+            let mut w = Work::new(sc, &engine, CatchUp::new(None));
+            w.new_cancel();
+            test(&mut app, &mut w);
+        });
+    }
+    fn laptop() -> Config {
+        Config { chat: true, ..Default::default() }
+    }
+    fn finished() -> TurnEvent {
+        let route = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: String::new() };
+        TurnEvent::Finished { route, answer: "done".into() }
+    }
+    fn asked(app: &App) -> Vec<&str> {
+        app.blocks.iter().filter_map(|b| if let Block::User(t) = b { Some(t.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_oldest_message_starts_after_a_good_end() {
+        for end in [finished(), TurnEvent::Idle] {
+            with_turn(laptop(), &["one", "two"], |app, w| {
+                w.tx.send(end).unwrap();
+                w.round(app);
+                assert!(app.busy && asked(app) == ["first", "one"] && app.queued()[0].text == "two");
+                assert_eq!(app.input_hist, ["one"]);
+            });
+        }
+    }
+
+    #[test]
+    fn nothing_starts_after_a_stop_or_an_error() {
+        with_turn(laptop(), &["one"], |app, w| {
+            w.tx.send(TurnEvent::Error("engine gone".into())).unwrap();
+            w.round(app);
+            assert!(!app.busy && asked(app) == ["first"] && app.input == "one" && app.queued().is_empty());
+        });
+        // the answer was ready before the stop reached the worker
+        with_turn(laptop(), &["one"], |app, w| {
+            act(app, Action::Cancel, w);
+            assert!(app.queued().is_empty() && app.input == "one");
+            app.queue("sent after the stop").unwrap();
+            w.tx.send(finished()).unwrap();
+            w.round(app);
+            assert!(!app.busy && asked(app) == ["first"] && app.queued().is_empty());
+            assert_eq!(app.input_hist, ["sent after the stop"], "not lost");
+        });
+        // before the job has started
+        with_turn(laptop(), &["one"], |app, w| {
+            w.cancel = None;
+            w.waiting = Some(Job::Turn("first".into()));
+            act(app, Action::Cancel, w);
+            w.round(app);
+            assert!(!app.busy && app.queued().is_empty() && app.input == "one" && asked(app) == ["first"]);
+        });
+    }
+
+    #[test]
+    fn a_late_end_of_an_old_turn_starts_nothing() {
+        with_turn(laptop(), &["one"], |app, w| {
+            w.cancel = None; // its end has been seen
+            w.tx.send(finished()).unwrap();
+            w.round(app);
+            assert!(!app.busy && asked(app) == ["first"] && app.input == "one");
+        });
+    }
+
+    #[test]
+    fn nothing_starts_while_a_question_is_open_or_kestrel_ends() {
+        with_turn(laptop(), &["y"], |app, w| {
+            let (tx, rx) = mpsc::channel();
+            w.tx.send(TurnEvent::Confirm("run it?".into(), tx)).unwrap();
+            w.round(app);
+            assert!(app.queued().len() == 1 && rx.try_recv().is_err());
+            w.tx.send(finished()).unwrap();
+            w.round(app);
+            assert!(!app.busy && app.confirm.is_some() && rx.try_recv().is_err() && app.queued().is_empty() && asked(app) == ["first"]);
+        });
+        with_turn(laptop(), &["one"], |app, w| {
+            act(app, Action::Quit, w);
+            assert!(app.queued().is_empty());
+            w.tx.send(finished()).unwrap();
+            assert!(w.round(app).leave && !app.busy && asked(app) == ["first"]);
+        });
+    }
+
+    #[test]
+    fn saving_by_words_waits_for_the_answer_and_lets_the_next_message_start() {
+        let d = std::env::temp_dir().join(format!("kestrel-queue-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cfg = Config { memory: Some(crate::memory::Memory::open(d.clone())), ..Default::default() };
+        with_turn(cfg, &["save this as notes", "go on", "last"], |app, w| {
+            app.history.push(Turn { user: "q".into(), assistant: "an older answer".into() });
+            w.tx.send(finished()).unwrap();
+            w.round(app);
+            assert!(app.busy && asked(app) == ["first", "save this as notes", "go on"] && app.queued().len() == 1, "{:?}", app.blocks);
+            let saved = crate::memory::Memory::of_vm(app.cfg.memory.as_ref().unwrap()).show_dossier("notes").unwrap();
+            assert!(saved.contains("done") && !saved.contains("older"), "the answer that has just ended: {}", saved);
+        });
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_message_waits_for_compacting_too() {
+        let summary = "The user builds a rover, and the motor pin is 17. It does not turn.";
+        for (reply, starts) in [(summary, true), ("no", false)] {
+            let port = engine::testutil::mock_server(vec![vec![(engine::testutil::sse_delta(None, Some(reply)), 0), ("data: [DONE]\n\n".into(), 0)]]);
+            with_turn(Config { port, model: "m".into(), ..laptop() }, &[], |app, w| {
+                app.busy = false;
+                app.cfg.no_model = false;
+                app.history = vec![Turn { user: "q".into(), assistant: "a".into() }; 5];
+                act(app, Action::Compact, w);
+                app.queue("and now?").unwrap();
+                app.cfg.no_model = true;
+                while app.busy && !app.queued().is_empty() {
+                    w.round(app);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!((app.busy, asked(app).len(), app.input.is_empty()), (starts, 1 + usize::from(starts), starts), "{:?}", app.blocks);
+            });
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_comes_before_the_scheduled_tasks() {
+        let d = std::env::temp_dir().join(format!("kestrel-queue-tasks-{}", std::process::id()));
+        let cfg = Config { memory: Some(crate::memory::Memory::open(d)), ..laptop() };
+        for (queued, tasks) in [(vec![], true), (vec!["one"], false)] {
+            with_turn(cfg.clone(), &queued, |app, w| {
+                app.cfg.no_model = false; // else no task ever runs
+                w.catchup = CatchUp::of(&app.cfg);
+                w.tx.send(finished()).unwrap();
+                w.round(app);
+                assert_eq!((w.catchup.running(), app.busy), (tasks, !tasks));
+                w.end();
+            });
+        }
+    }
 }

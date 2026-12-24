@@ -54,7 +54,7 @@ setTheme(kept('colours') || 'dark');
 
 // ---------------------------------------------------------------- server
 
-const S = { artifacts: [] };      // the state of kestrel, as it was last told
+const S = { artifacts: [], queued: [] };  // the state of kestrel, as it was last told
 let key = sessionStorage.getItem('key');
 let ended = false;
 
@@ -132,7 +132,8 @@ async function listen() {
   const mine = listening = new AbortController();
   for (let tries = 0; !ended && listening === mine;) {
     try {
-      const r = await fetch('/api/events', { headers: { 'X-Kestrel-Key': key }, signal: mine.signal });
+      // no-store here, too: Firefox lets a second tab wait for the end of the same request of the first one
+      const r = await fetch('/api/events', { headers: { 'X-Kestrel-Key': key }, signal: mine.signal, cache: 'no-store' });
       if (r.status === 401) {
         sessionStorage.removeItem('key');
         return noKey('The key is not right, it may be from an earlier start.');
@@ -190,9 +191,11 @@ function onMessage(m) {
     if ($('app').hidden) { $('app').hidden = false; input.focus(); }
     if (offline) { offline = false; say(''); }
   }
+  const { queued, mode } = S;
   Object.assign(S, changed);
   if ('busy_secs' in changed || changed.busy) busyFrom = Date.now() - (S.busy_secs || 0) * 1000;
   if (blocks) setBlocks(0, blocks);
+  lookAtQueue(queued, mode);
   render(changed, !!blocks);
 }
 
@@ -206,6 +209,7 @@ function render(changed, first) {
   document.body.classList.toggle('limited', !allTools());
   layout();
   renderPerch();
+  if (first || 'queued' in changed) renderQueue();
   if (first || 'confirm' in changed) renderConfirm();
   if (first || 'artifacts' in changed || 'mode' in changed || 'tor' in changed || 'tor_ready' in changed) { renderPanel(); openWanted(); showTor(); }
   fitShelf();
@@ -641,7 +645,7 @@ function renderPerch() {
   bird.classList.toggle('leans', !!S.confirm);
   bird.classList.toggle('ruffled', error);
   document.body.classList.toggle('busy', on);
-  input.placeholder = on ? '' : 'Ask, or / for everything';
+  input.placeholder = S.switching ? '' : on ? 'Write the next message' : 'Ask, or / for everything';
   $('stop').hidden = !on;
   $('stop').textContent = S.switching ? 'Cancel' : 'Stop';
   fit();
@@ -655,7 +659,7 @@ function renderPerch() {
   tick();
   busyTimer = setInterval(tick, 1000);
 }
-$('stop').onclick = () => act({ do: 'stop' });
+$('stop').onclick = stop;
 $('hint').onclick = () => hintDoes?.();
 $('bird').onclick = () => openMenu();
 $('mode').onclick = () => openMenu(WHERE);
@@ -900,7 +904,7 @@ async function quit() {
 }
 function help() {
   const list = o => h('dl', {}, ...Object.entries(o).flatMap(([k, t]) => [h('dt', {}, k), h('dd', {}, t)]));
-  dialog('Commands and keys', [list({ 'Menu button, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up in the empty input': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
+  dialog('Commands and keys', [list({ 'Menu button, Ctrl+K, /': 'The menu. Type there to find anything, also old chats', Enter: 'Send. While Qwen works, the message waits for its turn', 'Shift+Enter, Alt+Enter': 'New line', Esc: 'Stop, or go back', 'Up in the empty input': 'Earlier questions', 'PgUp, PgDn': 'Scroll', 'Alt+N': 'New chat', 'Alt+P': 'Side panel', 'Alt+T': 'Show or hide thinking' }),
     h('p', {}, '@path puts a file into the question. @path:10-20 takes only these lines.'), h('p', {}, 'The commands of the terminal work here, too: type them whole, for example /think high.')], [], 'wide');
 }
 
@@ -1004,8 +1008,11 @@ let back = -1;                    // place in the earlier questions
 let sending = false;
 
 function fit() {
-  $('send').hidden = !!S.busy;
-  $('send').disabled = !(input.value.trim() || files.length);
+  const send = $('send'), word = S.busy ? 'Queue' : 'Send';
+  send.disabled = !(input.value.trim() || files.length);
+  send.hidden = !!S.switching || !!S.busy && send.disabled;     // beside Stop only when there is something to send
+  send.title = S.busy ? word : 'Send (Enter)';
+  send.setAttribute('aria-label', word);
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, innerHeight * 0.35) + 'px';
 }
@@ -1032,13 +1039,15 @@ $('perch').addEventListener('submit', e => { e.preventDefault(); submit(); });
 async function submit() {
   const text = input.value.trim();
   if (sending || (!text && !files.length)) return;
-  if (S.busy) return say(S.switching ? 'Send it when the model is ready. Your text stays here.' : 'Qwen is still working. Your text stays here.');
+  if (/^\/stop$/i.test(text)) { setInput(''); return stop(); }
+  if (S.switching) return say('Send it when the model is ready. Your text stays here.');
   if (files.some(f => f.state === 'loading')) return say('A file is still on its way.');
   if (/^\/(quit|exit|q)$/i.test(text)) { setInput(''); return quit(); }
   const pic = files.find(f => f.image), rest = files.filter(f => !f.image).map(f => f.token).join(' ');
   if (pic && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   const laptop = S.mode === 'chat';  // before a /mode changes it
+  const waits = !!S.busy;            // then kestrel queues it, and the reader stays where they are
   sending = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
@@ -1050,8 +1059,7 @@ async function submit() {
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];
     showFiles();
-    follow = true;
-    toBottom();
+    if (waits) $('live').textContent = 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
     say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
@@ -1072,6 +1080,80 @@ input.addEventListener('keydown', e => {
     back = to;
   } else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); scroller.scrollBy({ top: scroller.clientHeight * (e.key === 'PageUp' ? -0.85 : 0.85) }); }
 });
+
+// ---------------------------------------------------------------- messages that wait while Qwen works
+
+const taking = new Set();         // ids that were taken out by a click, here or in another tab
+let stopping = false;             // Stop was pressed here, and the turn has not ended yet
+let held = [];                    // what left the queue in this turn without a start: to give back when it ends
+let newestAsk = 0;                // id of the last user block when the queue was looked at
+
+function stop() { stopping = true; takeOver(); act({ do: 'stop' }); }
+
+/** kestrel empties the queue at Stop, before the turn ends, or together with an error: these texts come back into the input. */
+function lookAtQueue(old, mode) {
+  let gone = old.filter(q => !taking.has(q.id) && !S.queued.some(n => n.id === q.id));
+  const all = gone.length, asks = slots.filter(s => s.b.k === 'user');
+  for (const s of asks) if (s.id > newestAsk) {         // this one started
+    const i = gone.findIndex(q => q.text.trim() === s.b.text.trim());
+    if (i >= 0) gone.splice(i, 1);
+  }
+  newestAsk = asks.at(-1)?.id || 0;
+  // One that needs no answer ("save this as NAME") goes in the moment the next one starts, and leaves no user block.
+  if (S.busy) { if (gone.length === all && !S.queued.length) held.push(...gone); return; }
+  const last = slots.at(-1)?.b, failed = last?.k === 'error' || last?.state === 'failed';
+  if (!failed && !stopping && !held.length) gone = [];
+  const lost = [...held, ...gone];
+  if (lost.length && lastUsed && mode === S.mode) {
+    giveBack(lost.map(q => q.text));
+    say(lost.length > 1 ? 'The waiting messages are in the input again.' : 'The waiting message is in the input again.');
+  }
+  stopping = false;
+  held = [];
+}
+/** Before what is typed there, and the cursor stays at its place in that. */
+function giveBack(texts) {
+  const end = input.value.length - input.selectionEnd;
+  closePicker();
+  back = -1;
+  input.value = [...texts, input.value].filter(t => t.trim()).join('\n\n');
+  input.setSelectionRange(input.value.length - end, input.value.length - end);
+  fit();
+  keepDraft(input.value);
+}
+async function takeOut(q, edit) {
+  if (taking.has(q.id)) return;
+  taking.add(q.id);
+  const ok = await act({ do: 'unqueue', id: q.id });
+  if (!ok) return taking.delete(q.id);
+  tabs.postMessage(q.id);
+  if (edit) { giveBack([q.text]); input.focus(); }
+}
+
+function renderQueue() {
+  const list = $('queue'), old = [...list.children], had = old.findIndex(c => c.contains(document.activeElement));
+  list.replaceChildren(...S.queued.map(q => old.find(c => c.q.id === q.id) || Object.assign(h('li', {},
+    h('button.waiting', { title: 'Edit this message', onclick: () => takeOut(q, true) }, q.text.slice(0, 300)),
+    iconBtn('close', 'Remove from the queue', () => takeOut(q))), { q })));
+  if (had < 0 || list.contains(document.activeElement)) return;
+  // Removed by its button: on to the next one. Gone by itself: not to a button that would now mean another message.
+  const next = taking.has(old[had].q.id) && list.children[Math.min(had, list.children.length - 1)];
+  (next ? next.lastChild : input).focus();
+}
+
+// With kestrel open in several tabs only the one used last gets the texts back, or they would be sent twice. A number is
+// the id of a message that was taken out there.
+let lastUsed = true;
+const tabs = new BroadcastChannel('kestrel');
+tabs.onmessage = e => {
+  if (typeof e.data !== 'number') { lastUsed = e.data === 'closed'; return; }
+  taking.add(e.data);
+  held = held.filter(q => q.id !== e.data);
+};
+function takeOver() { lastUsed = true; tabs.postMessage('used'); }
+addEventListener('focus', takeOver);
+addEventListener('pagehide', () => { if (lastUsed) tabs.postMessage('closed'); });
+if (!document.hidden) takeOver();
 
 let picks = [], picked = 0, pickNo = 0, pickSpan = null;
 async function pick() {
@@ -1148,7 +1230,7 @@ document.addEventListener('keydown', e => {
   if (menu.open) return;
   if (e.key === 'Escape') {
     if (popupBtn) { const b = popupBtn; closePopup(); b.focus(); }
-    else if (S.busy) act({ do: 'stop' });
+    else if (S.busy) stop();
     else if (document.body.classList.contains('full')) setFull(false);
     else if (covers() && !$('panel').hidden) showPanel(false);
     return;

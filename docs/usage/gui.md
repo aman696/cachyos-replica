@@ -15,6 +15,7 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 
 - **Click Menu at the top right, press Ctrl+K or type `/` in the empty input** for the menu: chats, where Qwen works, model, thinking, research, notes, dossiers, tasks, side panel, colours, status, quit. Type there to search everything, also old chats. Esc goes back.
 - In the input card: where Qwen works, the model and the thinking (a click changes each), the paper clip for files, Send or Stop.
+- **You can write on while Qwen works.** Enter puts the message into a queue of at most 5; they stand above the input and start one after the other. Click one to change it (it goes back into the input), or × to remove it. After Stop or an error nothing starts by itself: the waiting texts are put back into the input. Commands and pictures cannot wait.
 - At the top: the button for the chats, the name of the chat, where Qwen works, the menu, light or dark (sun or moon). Dark is the default; the menu (Colours) can also follow the system.
 - The chats stand at the left by date. In a window under 1200 px, or with too little room beside the side panel, the button at the top left opens them as a page instead. In a wide window it folds the column away and brings it back.
 - VM modes: chats are not saved. **Save** under the last answer keeps that answer; the saved ones stand at the left and in the menu under Saved.
@@ -53,4 +54,4 @@ Attach files with `@path` as on the screen, or put them into the page. Uploads a
 | No browser opens | `xdg-open` is missing or failed: open the printed address yourself |
 | "This page has no key" | The address was used before, is older than 2 minutes, or kestrel was started again: press Enter in the terminal for a new one |
 | "kestrel has stopped" | It was ended: start `kestrel gui` again |
-| "Qwen is still working" | One question at a time: wait, or stop it |
+| "Qwen is still working" | Commands, pictures and a new chat cannot wait in the queue: wait, or stop it |

@@ -26,6 +26,7 @@ impl App {
 
     /// The caller starts the worker.
     pub fn start_switch(&mut self, want: &Model) {
+        self.give_back();
         self.start_job();
         self.switching = Some(want.name.clone());
         self.switch_stage(format!("Switching to {}", want.name), StageState::Running);

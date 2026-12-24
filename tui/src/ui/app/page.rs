@@ -43,8 +43,22 @@ impl App {
         }
     }
 
+    /// The same while Qwen works: the message waits for its turn.
+    pub fn queue_from_page(&mut self, text: &str) -> Result<(), String> {
+        self.set_input(String::new());
+        self.on_paste(text);
+        let text = std::mem::take(&mut self.input);
+        self.set_input(String::new());
+        self.queue_line(&text)
+    }
+
     pub fn wants_to_quit(text: &str) -> bool {
         matches!(text.trim(), "/quit" | "/exit" | "/q")
+    }
+
+    /// `/stop` does what Esc does, at once, whatever runs.
+    pub fn wants_to_stop(text: &str) -> bool {
+        text.trim().eq_ignore_ascii_case("/stop")
     }
 
     /// `/see` with an uploaded image; the chat shows its name and not the path of the copy.

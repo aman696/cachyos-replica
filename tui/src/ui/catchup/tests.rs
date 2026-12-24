@@ -213,11 +213,10 @@ fn a_prompt_goes_first_and_the_task_comes_again() {
     let app = screen(&w, Config { port, ..cfg("yield") }, |k, _| {
         w.wait_runs(1);
         say(k, "hello?");
-        say(k, "second"); // stays in the input line while the first one waits
+        say(k, "second"); // waits in the queue and goes by itself
         thread::sleep(Duration::from_millis(80));
         assert!(asked.lock().unwrap().is_empty(), "one slot: not before the task has ended");
         w.wait_records(2);
-        press(k, KeyCode::Enter); // now it goes, too
         until(|| asked.lock().unwrap().len() == 2);
         thread::sleep(Duration::from_millis(100));
     });

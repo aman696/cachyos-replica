@@ -124,8 +124,8 @@ fn an_answer_streams_to_the_page() {
         assert_eq!(ok(c.send("hi\r\n\x1b[31mthere")), OK);
         c.catch_up();
         assert_eq!((c.page.texts("user"), c.page.state["busy"].as_bool()), (vec!["hi\nthere"], Some(true)), "before the reply");
-        let busy = c.send("more");
-        assert!(busy.0 == 409 && error(&busy).contains("still working"), "{:?}", busy);
+        let busy = c.send("/status");
+        assert!(busy.0 == 409 && error(&busy).contains("Commands wait"), "{:?}", busy);
         assert_eq!(c.act(r#"{"do":"new"}"#).0, 409);
         c.until("a part", |p| p.texts("answer") == ["…"]);
         c.until_idle();
@@ -143,6 +143,72 @@ fn an_answer_streams_to_the_page() {
     assert!(rest.len() < 5 + (t0.elapsed().as_millis() / 85) as usize);
 }
 
+fn waiting(p: &Page) -> Vec<(u64, String)> {
+    let list = p.state["queued"].as_arr().unwrap();
+    list.iter().map(|q| (q.get("id").unwrap().as_u64().unwrap(), q.get_str("text").unwrap().to_string())).collect()
+}
+
+#[test]
+fn messages_wait_while_qwen_works_and_start_in_order() {
+    let (port, log) = mock_server_log(vec![reply(&["one"; 5], 100), reply(&["two"], 0), reply(&["three"], 0)]);
+    let (desk, ..) = session(Config { port, ..laptop("queue") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        c.send("first");
+        c.catch_up();
+        assert!(waiting(&c.page).is_empty(), "the key is always there");
+        for t in ["second\r\n\x1b[31mline", "/usr/lib/foo.py: error", "3", "4", "5"] {
+            assert_eq!(ok(c.send(t)), OK, "{}", t);
+        }
+        let full = c.send("6");
+        assert!(full.0 == 409 && error(&full).contains("5 messages"), "{:?}", full);
+        assert_eq!((c.send("/think high").0, c.send("/quit").0, c.act(r#"{"do":"new"}"#).0), (409, 409, 409));
+        c.catch_up();
+        assert_eq!(waiting(&c.page)[..2], [(1, "second\nline".into()), (2, "/usr/lib/foo.py: error".into())]);
+        assert_eq!(c.page.texts("user"), ["first"]);
+        assert_eq!(ok(c.act(r#"{"do":"unqueue","id":3}"#)), OK);
+        assert_eq!((c.act(r#"{"do":"unqueue","id":3}"#).0, c.act(r#"{"do":"unqueue","id":99}"#).0, c.act(r#"{"do":"unqueue"}"#).0), (409, 409, 400));
+        c.act(r#"{"do":"unqueue","id":4}"#);
+        c.act(r#"{"do":"unqueue","id":5}"#);
+        c.until("all answers", |p| p.texts("answer") == ["oneoneoneoneone", "two", "three"] && p.state["busy"] == Val::Bool(false));
+        assert_eq!(c.page.texts("user"), ["first", "second\nline", "/usr/lib/foo.py: error"]);
+        assert!(waiting(&c.page).is_empty());
+    });
+    assert_eq!((log.lock().unwrap().len(), desk.app.history.len()), (3, 3));
+    assert_eq!(desk.app.input_hist, ["first", "second\nline", "/usr/lib/foo.py: error"]);
+}
+
+#[test]
+fn stopping_and_clearing_empty_the_queue() {
+    for how in [r#"{"do":"stop"}"#, r#"{"do":"send","text":" /stop "}"#, r#"{"do":"clear_queue"}"#] {
+        let (port, log) = mock_server_log(vec![reply(&["a"; 10], 100), reply(&["never"], 0)]);
+        let (desk, ..) = session(Config { port, ..laptop("queuestop") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+            c.send("count");
+            c.until("a part", |p| p.texts("answer") == ["…"]);
+            c.send("next");
+            c.send("and next");
+            assert_eq!(ok(c.act(how)), OK);
+            c.catch_up();
+            assert!(waiting(&c.page).is_empty(), "{}", how);
+            c.until_idle();
+            thread::sleep(FRAME * 4);
+            c.catch_up();
+            assert_eq!((c.page.texts("user"), c.page.texts("error").len()), (vec!["count"], usize::from(how != r#"{"do":"clear_queue"}"#)));
+        });
+        assert!(log.lock().unwrap().len() == 1 && desk.app.input.is_empty(), "the page gives the text back, not the server");
+    }
+}
+
+#[test]
+fn a_file_of_the_laptop_does_not_wait_for_a_vm_mode() {
+    session(Config { chat: false, ..laptop("queuevm") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        lock(c.desk).app.start_turn("q");
+        let no = c.send("what is in @Cargo.toml");
+        assert!(no.0 == 403 && error(&no).contains("Not sent: @Cargo.toml"), "{:?}", no);
+        assert_eq!(ok(c.send("and what else?")), OK);
+        assert_eq!(lock(c.desk).app.queued().len(), 1);
+        lock(c.desk).app.apply(TurnEvent::Error("x".into()));
+    });
+}
+
 #[test]
 fn slash_commands_work_as_typed() {
     session(laptop("slash"), Fake::new("qwen"), &AtomicBool::new(false), |c| {
@@ -151,6 +217,9 @@ fn slash_commands_work_as_typed() {
         c.catch_up();
         assert_eq!(c.page.state["think"].as_str(), Some("high"));
         assert!(c.last().get_str("k") == Some("error") && c.last().get_str("text").unwrap().contains("Unknown command"));
+        assert_eq!(ok(c.send("/stop")), OK);
+        c.catch_up();
+        assert_eq!(c.last().get_str("text"), Some("Nothing is running."));
         assert_eq!(ok(c.send("/model miro")), OK);
         c.until("the model", |p| p.state["model"].as_str() == Some("miro") && p.state["switching"] == Val::Null);
         let (s, v) = c.get("status", &[]);
@@ -182,7 +251,7 @@ fn a_question_is_answered_by_number_and_not_too_early() {
         };
         let answer = |c: &Client, id: u64, yes: bool| c.act(&format!(r#"{{"do":"confirm","id":{},"yes":{}}}"#, id, yes)).0;
         let first = ask(c, 1);
-        assert_eq!((answer(c, 1, true), c.send("y").0), (409, 409));
+        assert_eq!((answer(c, 1, true), c.send("y").0), (409, 200), "a message waits and is no answer");
         assert!(first.try_recv().is_err());
         thread::sleep(Duration::from_millis(750));
         assert_eq!((answer(c, 0, true), answer(c, 1, true), answer(c, 1, true)), (409, 200, 409));

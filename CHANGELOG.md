@@ -6,6 +6,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ## [Unreleased] — target 1.1.0
 
+### Added
+- kestrel: a message sent while Qwen works waits in a queue (at most 5) and starts by itself when the answer is done. After a stop or an error nothing starts: the messages go back into the input. In the terminal, Up on an empty line takes the newest one back; in `kestrel gui` each has a button to change or remove it. `/stop` works like Esc.
+
 ### Changed
 - `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark (the default) and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.

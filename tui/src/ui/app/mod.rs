@@ -2,18 +2,20 @@
 //!
 //! Here: the state and what turn events do to it. `keys.rs` keyboard, `edit.rs` cursor, `paste.rs` pasted text,
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
-//! the one that switches the model, `picker.rs` the list of files for `@path`, `rules.rs` what a command needs of the mode, `page.rs`
-//! what only the page of `kestrel gui` does.
+//! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
+//! what a command needs of the mode, `page.rs` what only the page of `kestrel gui` does.
 
 mod commands;
 mod edit;
 mod keys;
+pub use keys::is_command;
 #[cfg(test)]
 pub use keys::WHEEL_LINES;
 mod model;
 mod page;
 mod paste;
 mod picker;
+mod queue;
 pub(crate) mod rules;
 pub(crate) mod saved;
 pub(crate) mod schedule;
@@ -103,6 +105,11 @@ pub struct App {
     undo: Vec<Snapshot>,
     /// The names behind the numbers of the last `/resume` list.
     listed: Vec<String>,
+    /// Sent while Qwen was working, the oldest first: `queue.rs`.
+    queue: Vec<queue::Queued>,
+    queue_id: u64,
+    /// Why Enter did not take the line while Qwen works. No block: that would cut the running answer in two.
+    pub notice: Option<String>,
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
     pub clipboard: Clipboard,
@@ -154,6 +161,9 @@ impl App {
             current_prompt: String::new(),
             undo: Vec::new(),
             listed: Vec::new(),
+            queue: Vec::new(),
+            queue_id: 0,
+            notice: None,
             switching: None,
             clipboard: Clipboard::default(),
             picker: Default::default(),
@@ -198,6 +208,7 @@ impl App {
 
     /// Esc/quit/signal while busy: answer a pending approval with "no" (unblocks the worker) and show feedback.
     pub fn begin_stop(&mut self) {
+        self.give_back();
         if self.switching.is_some() {
             return self.cancel_switch();
         }
@@ -253,6 +264,7 @@ impl App {
     pub fn start_turn(&mut self, prompt: &str) {
         self.push(Block::User(prompt.to_string()));
         self.vm_pages.clear();
+        self.notice = None;
         self.turn_start = self.blocks.len();
         self.current_prompt = prompt.to_string();
         self.busy = true;
@@ -347,6 +359,10 @@ impl App {
             TurnEvent::Note(t) => self.meta(t),
             TurnEvent::Pages(p) => self.vm_pages.extend(p), // and Round::pages
             TurnEvent::Idle => {
+                let start = self.turn_start.min(self.blocks.len());
+                if self.blocks[start..].iter().any(|b| matches!(b, Block::Stage { state: StageState::Failed, .. })) {
+                    self.give_back(); // such as a summary that Qwen could not write
+                }
                 self.end_running_stages(StageState::Done);
                 self.busy = false;
             }
@@ -355,6 +371,7 @@ impl App {
                 self.end_running_stages(if e == "stopped" { StageState::Stopped } else { StageState::Failed });
                 self.busy = false;
                 self.confirm = None;
+                self.give_back();
                 self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e }));
             }
         }

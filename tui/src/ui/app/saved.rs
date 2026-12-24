@@ -62,6 +62,7 @@ impl App {
     /// The caller has checked the mode and the tools.
     pub(super) fn resume_named(&mut self, name: &str) -> Result<(), String> {
         let (turns, left_out) = self.cfg.memory.as_mut().ok_or("There is no memory folder to resume from.")?.resume(name)?;
+        self.give_back();
         self.undo.clear();
         self.listed.clear();
         self.clear_blocks();

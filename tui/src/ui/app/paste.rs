@@ -18,6 +18,7 @@ impl App {
         self.input.insert_str(self.cursor, &text[..n]);
         self.cursor += n;
         self.hidx = None;
+        self.notice = None;
         self.update_picker(false);
         if self.confirm.is_some() {
             self.confirm_t0 = Instant::now(); // like a key that is no answer
@@ -52,8 +53,9 @@ mod tests {
         assert_eq!(enter(&mut a), Action::Submit("why one\n\ttwo\nthree\nred: é?".into()));
         // a draft while Qwen works
         a.start_turn("q");
-        a.on_paste("next\n");
-        assert_eq!((enter(&mut a), a.input.as_str()), (Action::None, "next\n"));
+        a.on_paste("next\n\tline\n");
+        assert_eq!((enter(&mut a), a.input.as_str()), (Action::None, ""));
+        assert_eq!(a.queued()[0].text, "next\n\tline");
     }
 
     #[test]
@@ -68,6 +70,20 @@ mod tests {
         // the y of a paste in a terminal that sends plain keys, or one typed right behind it, does not count either
         assert_eq!(a.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)), Action::None);
         assert!(a.confirm.is_some());
+    }
+
+    #[test]
+    fn a_long_paste_is_queued_in_full() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        let text = "one line of a log\n".repeat(5000) + "END";
+        a.on_paste(&text);
+        assert_eq!((enter(&mut a), a.input.as_str()), (Action::None, ""));
+        assert_eq!(a.queued()[0].text, text);
+        // a path is a message here, too
+        a.on_paste("/tmp: No space left\non device");
+        enter(&mut a);
+        assert_eq!(a.queued()[1].text, "/tmp: No space left\non device");
     }
 
     #[test]

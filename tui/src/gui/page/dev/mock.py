@@ -5,7 +5,7 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty first long made work confirm plan vm dark error switch nomodel limited many stopped
+  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped
   ui:    model mode think depth more slash files side notes tasks panel code pages page full   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow" choose the script, see `play`.
 """
@@ -242,6 +242,7 @@ class Kestrel:
 
     def reset(self):
         self.job = getattr(self, "job", 0) + 1       # an older script stops when it sees another number
+        self.queue_id = getattr(self, "queue_id", 0)
         self.content, self.confirm_t0, self.reply = {}, 0, None
         self.tasks = [{"name": "kicad-news", "when": "every day at 08:00", "state": "next run tomorrow 08:00", "tools": "web", "paused": False},
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
@@ -252,7 +253,7 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True}
+                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": []}
         self.blocks = []
 
     # ---- to the page
@@ -320,7 +321,33 @@ class Kestrel:
             self.play(job, text.lower())
         except InterruptedError:
             return
-        self.set(busy=False, busy_secs=0.0, turns=self.s["turns"] + 1, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
+        done = dict(turns=self.s["turns"] + 1, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
+        with self.lock:
+            if self.job != job:
+                return
+            failed, waiting = self.blocks[-1]["k"] == "error", self.s["queued"]
+            if waiting and not failed and "refuse" in waiting[0]["text"]:      # at its turn, not when it was queued
+                self.put({"k": "error", "text": "Not sent: this file may not be read."})
+                self.set(busy=False, busy_secs=0.0, queued=[], **done)
+            elif waiting and not failed:     # the next one starts, and the page never sees a pause
+                self.set(**done)
+                self.begin(waiting[0]["text"])
+                self.set(queued=waiting[1:])
+            else:
+                self.set(busy=False, busy_secs=0.0, queued=[], **done)
+
+    def end_stop(self, job):
+        """The turn ends a moment after Stop. With "late" in the question it was done already and ends well."""
+        with self.lock:
+            if self.job != job:
+                return
+            late = "late" in next((b["text"] for b in reversed(self.blocks) if b["k"] == "user"), "")
+            self.put({"k": "answer", "html": "<p>Done.</p>", "md": "Done."} if late else {"k": "error", "text": "Stopped."})
+            self.set(busy=False, busy_secs=0.0, switching=None, queued=[])
+
+    def queue(self, text):
+        self.queue_id += 1
+        self.set(queued=[*self.s["queued"], {"id": self.queue_id, "text": text}])
 
     def think(self, job, text, secs):
         self.put({"k": "thinking", "text": "", "secs": None})
@@ -418,6 +445,10 @@ class Kestrel:
                 self.confirm_t0 = time.time()
                 s.update(busy=True, busy_secs=8.0, confirm={"id": 7, "text": ASK if name == "confirm" else PLAN}, mode="chat" if name == "confirm" else "dark")
                 self.blocks += [{"k": "user", "text": "Commit it and push"}, {"k": "step", "text": "$ git status", "ok": True}]
+            if name == "queue":
+                self.begin("What does a slow capacitor do to the corner?")
+                for t in ("And with 10 nF?", "Put these values into src/filter.py, run the tests and tell me which of them fail and why", "Then:\n- make a drawing\n- commit it"):
+                    self.queue(t)
             if name == "many":
                 for i in range(40):
                     self.finished(f"Question {i + 1}: what about the corner at {i + 1} kHz?", LONG if i % 4 == 0 else f"At {i + 1} kHz use `C = {round(100 / (i + 1), 1)} nF`.", *work[:3])
@@ -431,8 +462,17 @@ class Kestrel:
         self.posts.append(o)
         if d == "send":
             t = o["text"].strip()
+            if s["switching"]:
+                return 409, {"error": f"The model {s['switching']} is still starting. Send it when it is ready, or stop first."}
+            if s["busy"] and t.startswith("/"):
+                return 409, {"error": "Commands work when Qwen is done. Wait for the answer, or stop it first."}
             if s["busy"]:
-                return 409, {"error": "Qwen is still working. Stop it first, or wait."}
+                if "@/etc/" in t:
+                    return 403, {"error": "This file may not be read."}
+                if len(s["queued"]) >= 5:
+                    return 409, {"error": "5 messages are waiting already. Wait for the answer, or remove one of them."}
+                self.queue(t)
+                return 200, {"ok": True}
             if t == "fail":
                 return 400, {"error": "This was refused on purpose."}
             if not t.startswith("/"):
@@ -467,9 +507,15 @@ class Kestrel:
             self.begin(o["question"] or "What is in this image?")
         elif d == "stop":
             self.job += 1
+            self.set(confirm=None, queued=[])
             if s["busy"]:
-                self.put({"k": "note", "text": "Stopped."})
-            self.set(busy=False, busy_secs=0.0, switching=None, confirm=None)
+                threading.Timer(0.4, self.end_stop, (self.job,)).start()
+        elif d == "unqueue":
+            if all(q["id"] != o["id"] for q in s["queued"]):
+                return 409, {"error": "This message is not waiting any more."}
+            self.set(queued=[q for q in s["queued"] if q["id"] != o["id"]])
+        elif d == "clear_queue":
+            self.set(queued=[])
         elif d == "confirm":
             if not s["confirm"] or s["confirm"]["id"] != o["id"]:
                 return 409, {"error": "That question is gone."}
@@ -533,7 +579,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, turns=0, undo=0, busy=False, context=None, speed=None)
+        self.set(artifacts=[], tor=None, turns=0, undo=0, busy=False, queued=[], context=None, speed=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"

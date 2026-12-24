@@ -1,4 +1,4 @@
-//! kestrel screen layout (ratatui): header, transcript, input box, hint line, confirm popup.
+//! kestrel screen layout (ratatui): header, transcript, waiting messages, input box, hint line, confirm popup.
 
 use super::app::{App, Block};
 use crate::markdown::{self, Theme};
@@ -186,7 +186,9 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
     if app.input.is_empty() {
         let ph = if app.switching.is_some() {
             "switching the model… type on, send it afterwards (esc to go back)"
-        } else if app.busy { "working… (esc to stop)" } else { "ask anything…" };
+        } else if app.busy && !app.queued().is_empty() {
+            "working… (↑ takes the last message back, esc to stop)"
+        } else if app.busy { "working… enter queues a message (esc to stop)" } else { "ask anything…" };
         f.render_widget(Paragraph::new(Line::from(vec![Span::styled("> ".to_string(), th.accent()), Span::styled(ph.to_string(), dim())])), inner);
         if app.confirm.is_none() && inner.width > 2 {
             f.set_cursor_position((inner.x + 2, inner.y));
@@ -212,6 +214,23 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
         let y = inner.y + (crow - first) as u16;
         f.set_cursor_position((x, y));
     }
+}
+
+/// Right above the input box, in at most `room` lines: why Enter did not take the line, and the messages that wait.
+fn waiting(app: &App, width: u16, room: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    if let Some(why) = app.notice.as_ref().filter(|_| app.busy) {
+        out.extend(markdown::wrap_plain(why, "  ", "  ", app.theme.warn(), app.theme.warn(), width));
+    }
+    if let Some(oldest) = app.queued().first() {
+        let first = oldest.text.lines().next().unwrap_or("");
+        let text = format!("  Queued ({}): {}", app.queued().len(), crate::sanitize::clean(first).replace('\t', " "));
+        let w = width as usize;
+        let shown = if text.width() > w { truncate(&text, w.saturating_sub(1)) + "…" } else { text };
+        out.push(Line::from(Span::styled(shown, app.theme.accent())));
+    }
+    out.truncate(room);
+    out
 }
 
 /// The files for `@path`, right above the input box.
@@ -293,9 +312,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
     let in_rows = app.input.split('\n').count().clamp(1, 5) as u16;
-    let [top, body, inp, foot] = Layout::vertical([
+    // the chat keeps a line of its own
+    let above = waiting(app, area.width, area.height.saturating_sub(in_rows + 5) as usize);
+    let [top, body, wait, inp, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
+        Constraint::Length(above.len() as u16),
         Constraint::Length(in_rows + 2),
         Constraint::Length(1),
     ])
@@ -315,6 +337,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     };
     let shown: Vec<Line> = lines.into_iter().skip(start).take(vh).collect();
     f.render_widget(Paragraph::new(shown), body);
+    f.render_widget(Paragraph::new(above), wait);
     input_box(app, inp, f);
     file_list(app, inp, f);
     hint(app, foot, f);
@@ -419,6 +442,85 @@ mod tests {
         (app.busy, app.switching, app.cfg.no_model) = (false, None, true);
         let s = show(&mut app);
         assert!(s.contains("no model · /model starts one") && !s.contains("offline ✓"), "{}", s);
+    }
+
+    fn drawn(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        screen(&t).lines().map(|l| l.trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn view_waiting_messages_stand_above_the_input() {
+        let mut app = App::new(Config::default());
+        for i in 0..60 {
+            app.blocks.push(Block::Meta(format!("line {}", i)));
+        }
+        app.start_turn("q");
+        let s = drawn(&mut app, 60, 20);
+        assert!(!s.join("\n").contains("Queued") && s[17].contains("enter queues"), "{:?}", s);
+        let (view_h, max_top) = (app.view_h, app.max_top);
+        app.queue("first\u{1b}[2J one\tx\nits second line").unwrap();
+        app.queue("another").unwrap();
+        let s = drawn(&mut app, 60, 20);
+        assert_eq!(s[15], "  Queued (2): first one x");
+        assert!(s[16].starts_with('╭') && s[17].contains("↑ takes the last message back"), "{:?}", s);
+        assert_eq!((app.view_h, app.max_top), (view_h - 1, max_top + 1), "the chat has a line less");
+        assert!(s[13].contains("› q"), "its end is still seen: {:?}", s);
+        app.clear_queue();
+        drawn(&mut app, 60, 20);
+        assert_eq!((app.view_h, app.max_top), (view_h, max_top));
+    }
+
+    #[test]
+    fn view_waiting_messages_are_cut_to_the_width() {
+        let mut app = App::new(Config::default());
+        app.start_turn("q");
+        app.queue(&"日本".repeat(50)).unwrap();
+        for w in [12, 20, 21, 40, 41] {
+            let mut t = Terminal::new(TestBackend::new(w, 12)).unwrap();
+            t.draw(|f| draw(f, &mut app)).unwrap();
+            let line = waiting(&app, w, 9).remove(0).to_string();
+            assert!(line.ends_with('…') && (w as usize - 1..=w as usize).contains(&line.width()), "{} {:?}", w, line);
+            assert!(screen(&t).contains('…'), "{}", screen(&t));
+        }
+        app.clear_queue();
+        app.queue("123456").unwrap();
+        assert_eq!(waiting(&app, 20, 9)[0].to_string(), "  Queued (1): 123456", "it just fits");
+    }
+
+    #[test]
+    fn view_waiting_messages_in_a_small_terminal() {
+        let mut app = App::new(Config::default());
+        app.start_turn("q");
+        app.queue("later").unwrap();
+        app.input = "a\nb\nc\nd\ne\nf".into();
+        app.notice = Some("why not ".repeat(20));
+        for h in 1..16 {
+            for w in [1, 11, 12, 30] {
+                drawn(&mut app, w, h);
+            }
+        }
+        (app.input, app.notice) = (String::new(), None);
+        for (h, seen) in [(5, false), (6, false), (7, true)] {
+            let s = drawn(&mut app, 30, h);
+            assert_eq!(s.iter().any(|l| l.contains("Queued (1): later")), seen, "{} {:?}", h, s);
+            assert!(s[h as usize - 3].contains("> ") && s[h as usize - 2].starts_with('╰'), "the input line is whole: {:?}", s);
+        }
+        assert_eq!(app.view_h, 1);
+    }
+
+    #[test]
+    fn view_why_a_line_was_not_queued() {
+        let mut app = App::new(Config::default());
+        app.start_turn("q");
+        app.queue("later").unwrap();
+        app.input = "/clear".into();
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let s = drawn(&mut app, 80, 12);
+        assert!(s[6].contains("Commands wait until Qwen is done") && s[7].contains("Queued (1): later") && s[9].contains("> /clear"), "{:?}", s);
+        app.busy = false;
+        assert!(!drawn(&mut app, 80, 12).join("\n").contains("Commands wait"));
     }
 
     #[test]

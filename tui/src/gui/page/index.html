@@ -46,9 +46,10 @@
     <div id="scroll" tabindex="-1"><div id="log"></div></div>
     <h1 id="greeting"></h1>
     <div id="dock">
+      <button id="jump" type="button" hidden>Go to the newest</button>
       <p id="doing"></p>
+      <ul id="queue" aria-label="Waiting messages"></ul>
       <form id="perch">
-        <button id="jump" type="button" hidden>Go to the newest</button>
         <div id="picker" role="listbox" hidden></div>
         <div id="files"></div>
         <div id="branch"><textarea id="input" rows="1" aria-label="Message" aria-autocomplete="list" aria-controls="picker" autocomplete="off" spellcheck="true"></textarea></div>

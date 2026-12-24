@@ -1,6 +1,7 @@
-//! Keyboard input: editing the input line, history, scrolling, approvals, and sending prompts or slash commands.
+//! Keyboard input: editing the input line, history, scrolling, approvals, and sending prompts or slash commands. While
+//! Qwen works, Enter puts a message into the queue (`queue.rs`).
 
-use super::{edit, Action, App, Block};
+use super::{edit, saved, Action, App, Block};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
@@ -8,6 +9,16 @@ use std::time::Instant;
 pub(super) const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
 pub const WHEEL_LINES: usize = 3;
+
+/// The name and the rest of a slash command. "/usr/lib/foo.py: error" is a pasted path and no command.
+fn command(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    Some(rest.split_once(char::is_whitespace).unwrap_or((rest, ""))).filter(|(cmd, _)| !cmd.contains(['/', '.', ':']))
+}
+
+pub fn is_command(text: &str) -> bool {
+    command(text).is_some()
+}
 
 impl App {
     pub(super) fn set_input(&mut self, s: String) {
@@ -84,24 +95,75 @@ impl App {
         Action::Confirm(yes)
     }
 
+    /// The line was taken: into the history, and an empty input line.
+    fn line_taken(&mut self, text: String) {
+        self.input_hist.push(text);
+        if self.input_hist.len() > 100 {
+            self.input_hist.remove(0);
+        }
+        self.hidx = None;
+        self.set_input(String::new());
+    }
+
+    /// Why this message may not go to Qwen: it names a file with @, and this chat may not have files.
+    pub fn names_a_file(&self, text: &str) -> Option<String> {
+        let f = (!self.may_attach()).then(|| crate::attach::first(text, &saved::cwd())).flatten()?;
+        Some(format!("Not sent: @{} is a file on this laptop, and files can be attached only in laptop mode with all tools (/mode chat). Take out the @ to send only its name.", crate::sanitize::clean(&f)))
+    }
+
+    /// A message for after the present turn, with the checks of one that is sent now. Err: not queued, the caller keeps
+    /// the text.
+    pub(super) fn queue_line(&mut self, text: &str) -> Result<(), String> {
+        if is_command(text) {
+            return Err("Commands wait until Qwen is done. Esc or /stop stops it.".into());
+        }
+        match self.names_a_file(text) {
+            Some(why) => Err(why),
+            None => self.queue(text),
+        }
+    }
+
+    /// Enter while Qwen works. What is refused stays in the input line.
+    fn submit_later(&mut self, text: String) -> Action {
+        if App::wants_to_stop(&text) {
+            self.line_taken(text);
+            return Action::Cancel;
+        }
+        if self.switching.is_none() {
+            match self.queue_line(&text) {
+                Ok(()) => self.line_taken(text),
+                Err(why) => self.notice = Some(why),
+            }
+        }
+        Action::None
+    }
+
+    /// Up on an empty line: the message queued last comes back to be changed. False: nothing waits.
+    fn take_back(&mut self) -> bool {
+        let Some(id) = self.queued().last().filter(|_| self.busy && self.input.is_empty()).map(|q| q.id) else { return false };
+        let Ok(text) = self.unqueue(id) else { return false };
+        self.hidx = None;
+        self.set_input(text);
+        true
+    }
+
     /// Enter: send the prompt, or run a slash command.
     pub(super) fn submit(&mut self) -> Action {
         let text = self.input.trim().to_string();
         if self.switching.is_some() && App::wants_to_quit(&text) {
             return Action::Quit;
         }
-        if text.is_empty() || self.busy {
+        if text.is_empty() {
             return Action::None;
         }
-        self.input_hist.push(text.clone());
-        if self.input_hist.len() > 100 {
-            self.input_hist.remove(0);
+        if self.busy {
+            return self.submit_later(text);
         }
-        self.hidx = None;
-        self.set_input(String::new());
-        // "/usr/lib/foo.py: error" is a pasted path and no command
-        let command = text.strip_prefix('/').map(|rest| rest.split_once(char::is_whitespace).unwrap_or((rest, "")));
-        if let Some((cmd, arg)) = command.filter(|(cmd, _)| !cmd.contains(['/', '.', ':'])) {
+        self.line_taken(text.clone());
+        if App::wants_to_stop(&text) {
+            return Action::Cancel;
+        }
+        if let Some((cmd, arg)) = command(&text) {
             if cmd.eq_ignore_ascii_case("open") && self.cfg.chat {
                 return Action::OpenLast;
             }
@@ -123,8 +185,8 @@ impl App {
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
         }
-        if let Some(f) = (!self.may_attach()).then_some(&text).and_then(|t| crate::attach::first(t, &super::saved::cwd())) {
-            self.push(Block::Error(format!("Not sent: @{} is a file on this laptop, and files can be attached only in laptop mode with all tools (/mode chat). Take out the @ to send only its name.", crate::sanitize::clean(&f))));
+        if let Some(why) = self.names_a_file(&text) {
+            self.push(Block::Error(why));
             self.input_hist.pop();
             self.set_input(text);
             return Action::None;
@@ -152,6 +214,7 @@ impl App {
         if self.confirm.is_some() {
             return self.answer_confirm(key, ctrl);
         }
+        self.notice = None;
         if self.picker_key(key) {
             return Action::None;
         }
@@ -195,7 +258,7 @@ impl App {
                 }
             }
             KeyCode::Up => {
-                if !self.by_line(edit::line_up) {
+                if !self.take_back() && !self.by_line(edit::line_up) {
                     self.older();
                 }
             }
@@ -294,6 +357,119 @@ mod tests {
         a.set_input("/open".into());
         assert_eq!(a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::None);
         assert!(matches!(a.blocks.last(), Some(Block::Error(_))));
+    }
+
+    fn send(a: &mut App, text: &str) -> Action {
+        a.set_input(text.into());
+        a.on_key(key(KeyCode::Enter))
+    }
+    fn waiting(a: &App) -> Vec<&str> {
+        a.queued().iter().map(|q| q.text.as_str()).collect()
+    }
+
+    #[test]
+    fn enter_queues_while_qwen_works() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        let blocks = a.blocks.len();
+        for i in 1..=5 {
+            assert_eq!(send(&mut a, &format!(" message {} ", i)), Action::None);
+            assert!(a.input.is_empty() && a.notice.is_none());
+        }
+        assert_eq!(waiting(&a), ["message 1", "message 2", "message 3", "message 4", "message 5"]);
+        assert_eq!(a.input_hist.last().unwrap(), "message 5");
+        // full: the text stays, and the reason shows until the next key
+        assert_eq!((send(&mut a, "one more"), a.input.as_str()), (Action::None, "one more"));
+        assert!(a.queued().len() == 5 && a.input_hist.len() == 5 && a.notice.as_ref().unwrap().contains("waiting already"));
+        a.on_key(key(KeyCode::Char('!')));
+        assert!(a.notice.is_none());
+        assert_eq!(a.blocks.len(), blocks, "the running answer is not cut in two");
+        assert_eq!(send(&mut a, "  "), Action::None);
+        assert_eq!(a.queued().len(), 5);
+    }
+
+    #[test]
+    fn commands_wait_and_stop_does_not() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        for text in ["/mode chat", "/clear", "/", "/quit"] {
+            assert_eq!((send(&mut a, text), a.input.as_str()), (Action::None, text));
+            assert!(a.notice.take().is_some_and(|n| n.contains("Commands wait")), "{}", text);
+        }
+        assert!(a.queued().is_empty() && a.input_hist.is_empty() && !a.cfg.chat && !a.quit);
+        assert_eq!((send(&mut a, "/STOP "), a.input.as_str()), (Action::Cancel, ""));
+        send(&mut a, "save this as x");
+        assert_eq!(waiting(&a), ["save this as x"], "also in a VM mode: it saves the answer that is being written");
+        a.busy = false;
+        assert_eq!(send(&mut a, "/stop"), Action::Cancel, "a scheduled task can still run");
+    }
+
+    #[test]
+    fn nothing_is_queued_while_the_model_is_switched() {
+        let mut a = App::for_tests(Config { chat: true, ..Default::default() });
+        a.start_switch(&crate::model::testutil::find("miro").unwrap());
+        assert_eq!((send(&mut a, "hello"), a.input.as_str()), (Action::None, "hello"));
+        assert!(a.queued().is_empty());
+        assert_eq!(send(&mut a, "/stop"), Action::Cancel);
+    }
+
+    #[test]
+    fn a_file_is_refused_before_it_waits() {
+        // tests run in tui/
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        send(&mut a, "what is @Cargo.toml");
+        assert!(a.queued().is_empty() && a.input == "what is @Cargo.toml" && a.notice.as_ref().unwrap().contains("@Cargo.toml is a file"));
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.start_turn("q");
+        send(&mut a, "what is @Cargo.toml");
+        assert_eq!(waiting(&a), ["what is @Cargo.toml"]);
+    }
+
+    #[test]
+    fn an_open_question_gets_the_keys_and_no_queued_message() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        send(&mut a, "y");
+        a.set_input("yes".into());
+        a.apply(TurnEvent::Confirm("click Pay".into(), tx));
+        a.confirm_t0 = Instant::now() - CONFIRM_PAUSE;
+        a.on_key(key(KeyCode::Up));
+        assert!(a.confirm.is_some() && rx.try_recv().is_err() && a.input == "yes");
+        assert_eq!(a.on_key(key(KeyCode::Enter)), Action::Confirm(false), "Enter means no");
+        assert_eq!((rx.try_recv(), a.input.as_str(), waiting(&a)), (Ok(false), "yes", vec!["y"]));
+    }
+
+    #[test]
+    fn up_takes_the_newest_one_back() {
+        let mut a = App::new(Config::default());
+        a.start_turn("q");
+        send(&mut a, "first");
+        send(&mut a, "second\nline");
+        a.on_key(key(KeyCode::Up));
+        assert_eq!((shown(&a).as_str(), waiting(&a)), ("second\nline|", vec!["first"]));
+        // not on a line with text: there it is the history
+        a.set_input("draft".into());
+        a.on_key(key(KeyCode::Up));
+        assert_eq!((a.input.as_str(), waiting(&a)), ("second\nline", vec!["first"]));
+        a.set_input(String::new());
+        a.on_key(key(KeyCode::Up));
+        assert!(a.input == "first" && a.queued().is_empty());
+        a.set_input(String::new());
+        a.on_key(key(KeyCode::Up));
+        assert_eq!(a.input, "second\nline", "nothing waits: the history");
+    }
+
+    #[test]
+    fn esc_and_ctrl_c_stop_with_messages_waiting() {
+        for k in [key(KeyCode::Esc), with(KeyCode::Char('c'), KeyModifiers::CONTROL)] {
+            let mut a = App::new(Config::default());
+            a.start_turn("q");
+            send(&mut a, "next");
+            a.set_input("draft".into());
+            assert_eq!((a.on_key(k), a.input.as_str()), (Action::Cancel, "draft"));
+        }
     }
 
     fn with(code: KeyCode, m: KeyModifiers) -> KeyEvent {
