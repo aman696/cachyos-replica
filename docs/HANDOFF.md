@@ -219,7 +219,9 @@ MiroThinker in `script` or `hybrid` mode.
 PaddleOCR-VL on a scanned page 8.6 s, on the CPU 18.2 s, same text; Qwen3-VL on a small circuit 5.1 s and 6.9 s. The RTX
 4060 stayed at 3 MiB. Datasheet pages (TI uA741, National Audio Handbook 1977, AMD 1988; one run each, 2026-12-24): RapidOCR read 63 of 64 numbers of
 an 8086 timing table in 2 s, PaddleOCR-VL 8 of 64 in 14 s; it is better only at formulas. A stamp across a table hides numbers
-from RapidOCR (30 of 35). Both large models got stuck and repeated themselves once in 8 pages. Open: handwriting and photos.
+from RapidOCR (30 of 35). Both large models got stuck and repeated themselves once in 8 pages. Tables keep
+their columns since then: 89 of 92 cells right on that page, 55 of 58 numbers on an unseen one, all misses under the stamp. Open:
+Qwen looks for a number under a stamp for minutes instead of giving up; handwriting and photos.
 
 **Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
 is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.

@@ -27,8 +27,7 @@ const LONG_SIDE: u32 = 1754;
 /// Hindi 0.75.
 const SURE: f64 = 0.95;
 
-const TABLES: &str = "this reader can lose or invent numbers in tables: take those from ocr: \"text\"";
-const VALUES: &str = "in a crowded drawing parts and values can be wrong: compare them with ocr: \"text\"";
+const BOTH: &str = "both readings are above, there is no better one: do not read this page again. What both miss is not readable; tell the user";
 
 /// What reads an image; Qwen chooses by what is on the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,11 +167,18 @@ impl Tools {
     /// What this reader sees in one image, and what Qwen has to know about that. A model that is not installed is replaced
     /// by the fast reader, and Qwen is told.
     fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<&'static str>), String> {
-        match reader {
-            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => return self.describe(image, "What does it show?", cancel).map(|t| (t, Some(VALUES))),
-            Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => return self.large(image, cancel).map(|t| (t, Some(TABLES))),
+        let slow = match reader {
+            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => Some(self.describe(image, "What does it show?", cancel)?),
+            Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => Some(self.large(image, cancel)?),
             Reader::Text if self.light.is_none() => return self.large(image, cancel).map(|t| (t, None)),
-            _ => {}
+            _ => None,
+        };
+        if let Some(slow) = slow {
+            // the large models lose and invent numbers: the fast reading comes with theirs, so that Qwen need not ask for it
+            return Ok(match self.light.is_some().then(|| self.fast(image, cancel)) {
+                Some(Ok((fast, _))) => (format!("(fast reader; take numbers and tables from here)\n{}\n\n(slow reader; formulas, scripts and what a drawing shows; its numbers can be wrong)\n{}", fast, slow), Some(BOTH)),
+                _ => (slow, None),
+            });
         }
         let (text, sure) = self.fast(image, cancel)?;
         let note = match reader {
@@ -418,7 +424,10 @@ mod tests {
         let get = |t: &Tools, r| read(Some(t), &p, Some(r), None, Some(1), &GO, NONE).unwrap();
         assert!(get(&t, Reader::Text).contains("fast text\n\n--- end") && f.read("runs").is_empty());
         assert!(get(&t, Reader::Careful).contains("frac") && f.read("prompt") == "OCR:");
-        assert!(get(&t, Reader::Picture).contains("frac") && f.read("prompt").contains("What does it show?"));
+        let r = get(&t, Reader::Picture);
+        assert!(r.contains("frac") && f.read("prompt").contains("What does it show?"));
+        // the numbers of the fast one come along
+        assert!(r.find("fast text") < r.find("frac") && r.contains("do not read this page again"), "{}", r);
         // the slow ones read one page unless more are asked for
         for (r, last) in [(Reader::Text, 3), (Reader::Careful, 1), (Reader::Picture, 1)] {
             assert!(read(Some(&t), &p, Some(r), Some(1), None, &GO, NONE).unwrap().starts_with(&format!("[OCR of page 1 to {}.", last)));

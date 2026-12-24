@@ -1,7 +1,7 @@
 """The text in one picture, on stdout, with RapidOCR (small models on the CPU, no GPU, no network).
 
 kestrel runs this in RapidOCR's own Python as a helper without network: `python -I -c THIS PICTURE`. The library gives
-pieces of text with their places; here they become lines, column by column, and code keeps its indentation.
+pieces of text with their places; here they become lines, column by column; code keeps its indentation, and tables get | between their cells.
 """
 import logging
 import os
@@ -33,6 +33,44 @@ def gutter(pieces, high):
     return None
 
 
+def columns(block, wide):
+    """The columns of some rows: (left, right) of each strip that several rows use. A heading over two columns, or one
+    long cell, does not join them."""
+    use = {}
+    for row in block:
+        for x in {x for p in row for x in range(int(p[0] / wide), int(p[2] / wide) + 1)}:
+            use[x] = use.get(x, 0) + 1
+    out = []
+    for x in sorted(x for x, n in use.items() if n >= max(2, len(block) * 0.2)):
+        if out and x - out[-1][1] <= 1:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return [(a * wide, (b + 1) * wide) for a, b in out]
+
+
+def cells(row, cols):
+    """One line of a table. An empty cell stays visible: else the next number would seem to belong to its column."""
+    out = [[] for _ in cols]
+    for p in row:
+        shared = [min(p[2], c[1]) - max(p[0], c[0]) for c in cols]
+        out[shared.index(max(shared))].append(p[4])
+    return " | ".join(" ".join(c) for c in out)
+
+
+def tables(lines):
+    """Where the tables are, as (first, end): at least 4 rows, most with 3 pieces or more."""
+    out, first = [], None
+    full = [i for i, r in enumerate(lines) if len(r) > 2]
+    for i, n in enumerate(full):
+        first = n if first is None else first
+        if i + 1 == len(full) or full[i + 1] - n > 2:
+            if n - first > 2:
+                out.append((first, n + 1))
+            first = None
+    return out
+
+
 def text(pieces):
     if not pieces:
         return []
@@ -42,8 +80,15 @@ def text(pieces):
         return text([p for p in pieces if p[0] < cut]) + [""] + text([p for p in pieces if p[0] >= cut])
     wide = statistics.median((p[2] - p[0]) / max(len(p[4]), 1) for p in pieces) or 1
     start = min(p[0] for p in pieces)
-    out = []
-    for row in rows(pieces):
+    out, lines, grid = [], rows(pieces), {}
+    for first, end in tables(lines):
+        cols = columns(lines[first:end], wide)
+        if len(cols) > 2:
+            grid.update({i: cols for i in range(first, end)})
+    for i, row in enumerate(lines):
+        if i in grid:
+            out.append(cells(row, grid[i]))
+            continue
         line, end = " " * min(round((row[0][0] - start) / wide), 24), row[0][0]
         for p in row:
             if p is not row[0]:

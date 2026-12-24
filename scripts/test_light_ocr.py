@@ -33,4 +33,11 @@ same(left + right, [p[4] for p in left] + [""] + [p[4] for p in right])
 # a table stays in rows
 table = [piece(x, 20 * i, f"{c}{i}") for i in range(5) for x, c in ((0, "a"), (200, "b"))]
 same(table, [f"a{i}    b{i}" for i in range(5)])
+# an empty cell stays, and a heading over two columns does not join them
+table = [piece(210, 0, "8086 or 8088"), piece(0, 0, "Name"), piece(400, 0, "Unit")]
+for i, (a, b) in enumerate((("10", "110"), ("10", ""), ("", "80"), ("59", "")), 1):
+    table += [piece(x, 20 * i, w) for x, w in ((0, f"T{i}"), (200, a), (300, b), (400, "ns")) if w]
+got = light.text(table)
+assert got[1:] == ["T1 | 10 | 110 | ns", "T2 | 10 |  | ns", "T3 |  | 80 | ns", "T4 | 59 |  | ns"], got
+checks += 1
 print("\n".join("PASS layout" for _ in range(checks)))
