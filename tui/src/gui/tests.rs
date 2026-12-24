@@ -197,7 +197,7 @@ fn a_question_is_edited_and_an_answer_made_again() {
     });
     std::fs::remove_file(&file).unwrap();
     let log = log.lock().unwrap();
-    assert!(log[2].contains("old words") && !log[2].contains("second"));
+    assert!(log[2].contains("old words") && !log[2].contains("second"), "{:?}", log);
     assert!(log[3].contains("new words") && !log[3].contains("old words"));
     assert!(log[4].contains("FIRST") && !log[4].contains("sum up"));
     assert_eq!(desk.app.history.len(), 1);
