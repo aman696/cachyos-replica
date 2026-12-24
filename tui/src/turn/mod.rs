@@ -15,6 +15,7 @@ mod prompt;
 mod research;
 mod restricted;
 mod see;
+mod skills;
 mod steps;
 mod terminal;
 #[cfg(test)]
@@ -100,6 +101,8 @@ pub struct Config {
     /// project::context, read once per chat: a changed prompt start would make the engine read everything again.
     /// Used in laptop mode only.
     pub project: String,
+    /// The skills and packs of the present chat. Use `own_skills()`.
+    pub skills: crate::skills::InChat,
     /// Laptop mode only: offer the GUI tools of `computer-use-linux` (mcp.rs).
     pub computer_use: bool,
     /// Is it on in laptop mode? `computer_use` follows the mode, this stays.
@@ -138,8 +141,19 @@ impl Config {
         self.chat && matches!(self.tools, ToolScope::Full | ToolScope::Readonly)
     }
 
-    /// The project notes as they are now.
+    /// Where skills and packs are, if this session may use them: in laptop mode with all tools only. A run that nobody
+    /// watches never has all tools.
+    pub fn skills_data(&self) -> Option<&std::path::Path> {
+        self.mem().filter(|_| self.tools == ToolScope::Full && self.force_net.is_none()).map(|m| m.folder())
+    }
+
+    pub fn own_skills(&self) -> Option<&crate::skills::InChat> {
+        self.skills_data().map(|_| &self.skills)
+    }
+
+    /// The project notes, and the skills that are on, as they are now. For a new chat: it has no packs yet.
     pub fn load_project(&mut self) {
+        self.skills = self.skills_data().map(crate::skills::InChat::new).unwrap_or_default();
         self.project = if self.wants_project() { crate::project::context(&std::env::current_dir().unwrap_or_default()) } else { String::new() };
     }
 

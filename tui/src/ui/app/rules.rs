@@ -66,6 +66,12 @@ pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
 }
 
+/// `/skills`, `/skill` and `/pack`: the data folder that holds them.
+pub fn skills(cfg: &Config, cmd: &str) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, cmd)?;
+    cfg.skills_data().map(|d| d.to_path_buf()).ok_or("There is no data folder for skills.".into())
+}
+
 /// `/terminals`, and the terminals in `kestrel gui`.
 pub fn terminals(cfg: &Config) -> Result<&Terminals, String> {
     laptop_with_all_tools(cfg, "terminals")?;

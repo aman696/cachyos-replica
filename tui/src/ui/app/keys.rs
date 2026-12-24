@@ -211,6 +211,9 @@ impl App {
             if ["see", "paste-img"].iter().any(|c| cmd.eq_ignore_ascii_case(c)) {
                 return self.see(arg.trim());
             }
+            if cmd.eq_ignore_ascii_case("skill") {
+                return self.skill_command(&text);
+            }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
         }
@@ -223,7 +226,7 @@ impl App {
         if !self.cfg.chat && self.save_by_words(&text).is_some() {
             return Action::None;
         }
-        Action::Submit(text)
+        Action::Submit(self.with_next_skill(text))
     }
 
     /// The mouse wheel moves the chat, or a long question. Without this, terminals send Up and Down for it.

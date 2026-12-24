@@ -7,6 +7,7 @@
 //! - `harness/`: router prompt, dossier loader, citation synthesis, `cachy-research` runner
 //! - `goal/`: `/goal`, an objective that Qwen works on in rounds
 //! - `gui/`: `kestrel gui`, the same chat in a browser page
+//! - `skills/`: skills (instructions for special tasks) and packs (the user's notes for a subject)
 //! - `voice/`: speech to text with whisper.cpp
 //! - `ui/`: ratatui screen (`app/` state, `view.rs` layout); `markdown.rs`; `sanitize.rs`
 //!
@@ -27,6 +28,7 @@ mod memory;
 mod model;
 mod compact;
 mod sanitize;
+mod skills;
 mod cite;
 mod files;
 mod goal;

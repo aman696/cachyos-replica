@@ -948,6 +948,8 @@ const mainRows = () => [
   { name: 'Research', value: cap(S.profile), keys: 'profile', page: RESEARCH },
   allTools() && { name: 'Notes', keys: 'memory', gap: true, page: NOTES },
   (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
+  allTools() && { name: 'Skills', keys: 'skill instructions', page: SKILLS },
+  allTools() && { name: 'Packs', keys: 'pack notes subject', page: PACKS },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
   { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], page: COLOURS },
@@ -955,7 +957,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
+const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|clear|status|help|goal)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -1513,7 +1515,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); openMenu(); }
 });
 
-// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, tasks
+// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, skills, packs, tasks
 
 /** Times of saved chats are UTC. */
 const date = t => typeof t === 'number' ? new Date(t * 1000) : new Date(t.replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
@@ -1591,6 +1593,32 @@ const DOSSIERS = {
       !dossiers.length && { text: vm() ? 'Nothing saved yet.' : 'No dossiers yet. A dossier is an answer kept with its sources.' }];
   },
 };
+const SKILLS = {
+  find: 'Skills',
+  async rows(q) {
+    const { skills, broken, problem, folder } = await get('skills');
+    const one = k => ({ name: k.name, value: k.state, on: k.state === 'on', note: `${k.about} (${k.size}, ${k.folder})`, off: S.busy, keep: true,
+      run: async () => { if (await act({ do: 'skill', name: k.name, on: k.state !== 'on' })) fillMenu(at); } });
+    return [wait(), problem && { text: problem }, ...hits(skills.map(one), q),
+      ...hits(broken.map(b => ({ name: b.name, note: 'Cannot be used: ' + b.why, off: true })), q),
+      !q && { text: skills.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'Instructions for special tasks. Copy the folder of a skill, or a whole repository of them, to the folder below.' },
+      !q && { text: 'Kept in ' + folder }];
+  },
+};
+const PACKS = {
+  find: 'Packs',
+  async rows(q) {
+    const { packs, folder } = await get('packs');
+    const one = p => ({ name: p.name, value: p.loaded ? 'loaded' : '', on: p.loaded, note: `${p.about}, about ${p.tokens} tokens`, off: S.busy || p.loaded, run: () => run('/pack ' + p.name) });
+    return [wait(), ...hits(packs.map(one), q), ...hits([
+      { name: 'New pack…', note: 'A short file with your own notes for a subject', gap: true, off: S.busy, run: newPack },
+      packs.some(p => p.loaded) && { name: 'Take the packs out of this chat', off: S.busy, run: () => run('/pack off') }].filter(Boolean), q), !q && { text: 'Kept in ' + folder }];
+  },
+};
+async function newPack() {
+  const name = await question('New pack', 'kestrel makes a short file for you to fill in.', 'Make it', { ask: 'Name, for example esp32', need: true });
+  if (name) run('/pack new ' + name);
+}
 const TASKS = {
   find: 'Tasks',
   async rows(q) {

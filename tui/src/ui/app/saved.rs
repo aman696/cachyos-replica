@@ -86,6 +86,7 @@ impl App {
         }
         self.history = turns;
         self.load_goal();
+        self.load_packs();
         Ok(())
     }
 

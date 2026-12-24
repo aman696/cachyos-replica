@@ -121,6 +121,7 @@ fn default_config() -> Config {
         profile: None,
         think: Default::default(),
         project: String::new(),
+        skills: Default::default(),
         force_net: None,
         prompt: Vec::new(),
         port: engine::DEFAULT_PORT,

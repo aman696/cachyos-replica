@@ -7,6 +7,7 @@
 
 use super::{keys, paste, saved, App, Block};
 use crate::harness::Turn;
+use crate::skills::packs::Place;
 use crate::turn::Past;
 
 #[derive(Debug)]
@@ -110,7 +111,11 @@ impl App {
         if text.len() > paste::MAX_DRAFT {
             return Err(format!("The question is too long: a message can have at most {} KB.", paste::MAX_DRAFT / 1000));
         }
-        if keys::command(&text).is_some() || (!self.cfg.chat && saved::asked_to_save(&text).is_some()) {
+        let skill = crate::skills::command(&text).filter(|(_, q)| !q.is_empty());
+        if let Some((name, _)) = skill {
+            self.may_choose(name)?;
+        }
+        if (skill.is_none() && keys::command(&text).is_some()) || (!self.cfg.chat && saved::asked_to_save(&text).is_some()) {
             return Err("This is a command and no question. Send it as a new message.".into());
         }
         if self.cfg.no_model {
@@ -152,6 +157,11 @@ impl App {
         self.step_diff = None;
         self.clear_queue();
         self.goal_after_cut(goal);
+        self.current_prompt.clear();
+        self.packs_after_cut(Place::Next);
+        // the line in the file can be cut off
+        self.packs_saved = self.cfg.mem().and_then(|m| m.saved_packs()).map_or("[]".into(), |v| v.to_json());
+        self.save_packs();
         Ok(())
     }
 }

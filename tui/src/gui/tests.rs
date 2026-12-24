@@ -398,6 +398,9 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
                 c.get("files", &[("q", "Cargo")]),
                 c.get("chats", &[]),
                 c.get("schedule", &[]),
+                c.get("skills", &[]),
+                c.get("packs", &[]),
+                c.act(r#"{"do":"skill","name":"helper","on":true}"#),
                 c.get("run", &[("name", "2026-01-01_0000_x.md")]),
                 c.call(req("POST", "/api/upload", &[("name", "a.png")], b"x")),
                 c.act(&format!(r#"{{"do":"resume","name":"{}"}}"#, old)),
@@ -471,6 +474,30 @@ fn the_chat_is_exported_in_laptop_mode_only() {
             assert!(no.0 == 403 && error(&no).contains("--tools"), "{:?}", no);
         });
     }
+}
+
+#[test]
+fn skills_are_switched_and_packs_listed() {
+    let cfg = laptop("skills");
+    let root = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    for (at, text) in [("skills/helper/SKILL.md", "---\nname: helper\ndescription: Helps.\n---\nx\n"), ("skills/bad/x", ""), ("packs/board.md", "# Board\nPin 17.")] {
+        std::fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+        std::fs::write(root.join(at), text).unwrap();
+    }
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let first = |v: &(u16, Val), k: &str| v.1.get(k).and_then(Val::as_arr).and_then(|a| a.first()).cloned().unwrap_or_else(|| panic!("{}: {:?}", k, v));
+        let v = c.get("skills", &[]);
+        assert_eq!((first(&v, "skills").get_str("name"), first(&v, "skills").get_str("state")), (Some("helper"), Some("off")));
+        assert_eq!(first(&v, "broken").get_str("name"), Some("bad"));
+        assert_eq!(c.act(r#"{"do":"skill","name":"helper","on":true}"#).0, 200);
+        assert_eq!(first(&c.get("skills", &[]), "skills").get_str("state"), Some("on"));
+        assert_eq!((c.act(r#"{"do":"skill","name":"nope","on":true}"#).0, c.act(r#"{"do":"skill","name":"helper"}"#).0), (404, 400));
+        c.send("/pack board");
+        c.catch_up();
+        assert!(c.last().get_str("text").unwrap().contains("is loaded"));
+        let v = c.get("packs", &[]);
+        assert_eq!((first(&v, "packs").get_str("about"), first(&v, "packs").get("loaded")), (Some("Board"), Some(&Val::Bool(true))));
+    });
 }
 
 #[test]

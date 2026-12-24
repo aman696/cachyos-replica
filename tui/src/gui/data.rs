@@ -5,8 +5,8 @@ use super::http::Request;
 use super::html;
 use crate::json::Val;
 use crate::sanitize::clean;
-use crate::ui::app::{rules, saved, schedule as tasks};
-use crate::{attach, engine, memory, schedule};
+use crate::ui::app::{rules, saved, schedule as tasks, skills as skills_cmd};
+use crate::{attach, engine, memory, schedule, skills};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -152,6 +152,26 @@ impl Api {
                 let run = |r: schedule::RunSummary| obj([("file", s(&r.file)), ("time", Val::Num(r.time as f64)), ("name", s(&r.name))]);
                 // a mistake in schedules.toml is for the user to repair
                 obj([("tasks", list(schedule::list(&root).map_err(status(409))?, one)), ("inbox", list(schedule::inbox_unread(&root), run))])
+            }
+            "skills" => {
+                let data = rules::skills(&self.config()?, "skills").map_err(status(403))?;
+                let l = skills::list(&data);
+                let one = |(k, st): (skills::Skill, skills::State)| {
+                    obj([("name", s(&k.name)), ("about", s(&k.description)), ("state", s(st.name())), ("size", s(&skills_cmd::size(k.bytes))), ("folder", s(&k.source))])
+                };
+                obj([
+                    ("skills", list(l.skills, one)),
+                    ("broken", list(l.broken, |(at, why)| obj([("name", s(&at)), ("why", s(&why))]))),
+                    ("problem", l.problem.map_or(Val::Null, |p| s(&p))),
+                    ("folder", s(&skills::folder(&data).to_string_lossy())),
+                ])
+            }
+            "packs" => {
+                let cfg = self.config()?;
+                let data = rules::skills(&cfg, "pack").map_err(status(403))?;
+                let loaded = |n: &str| cfg.skills.packs.iter().any(|p| p.name == n);
+                let one = |(name, about, tokens): (String, String, usize)| obj([("loaded", Val::Bool(loaded(&name))), ("name", s(&name)), ("about", s(&about)), ("tokens", Val::Num(tokens as f64))]);
+                obj([("packs", list(skills::packs::list(&data), one)), ("folder", s(&data.join("packs").to_string_lossy()))])
             }
             "run" => {
                 let root = rules::schedule_root(&self.config()?).map_err(status(403))?;

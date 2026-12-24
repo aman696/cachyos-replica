@@ -219,6 +219,9 @@ fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'stati
     if prompt.split_whitespace().next() == Some("/goal") {
         return Err("/goal works on the full screen and in kestrel gui only, where you see its rounds and can stop them.".into());
     }
+    if prompt.split_whitespace().next().is_some_and(|w| ["/skill", "/skills", "/pack"].contains(&w)) {
+        return Err("skills and packs are chosen on the full screen and in kestrel gui only. Skills that are on work here, too.".into());
+    }
     let (tx, rx) = mpsc::channel();
     let before = history.clone();
     let (cancel, done) = (AtomicBool::new(false), AtomicBool::new(false));

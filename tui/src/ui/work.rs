@@ -119,6 +119,11 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     }
 
     fn start_turn(&mut self, app: &mut App, prompt: String) {
+        // a round of a goal has no words of the user
+        let along = match if prompt == crate::goal::GO_ON { Ok(String::new()) } else { app.along(&prompt) } {
+            Ok(a) => a,
+            Err(e) => return app.apply(TurnEvent::Error(e)), // such as a skill that has just been removed
+        };
         let (cfg, hist, tx, c) = (app.cfg.clone(), app.history.clone(), self.tx.clone(), self.new_cancel());
         if let (Some(n), false) = (engine::battery_note(), cfg!(test)) {
             app.apply(TurnEvent::Activity(n.into()));
@@ -131,6 +136,10 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
                 let _ = tx.send(TurnEvent::Attached(full.clone()));
                 full
             });
+            let prompt = if along.is_empty() { prompt } else { prompt + &along };
+            if !along.is_empty() {
+                let _ = tx.send(TurnEvent::Attached(prompt.clone()));
+            }
             turn::execute_turn(&cfg, &prompt, &hist, &c, &tx)
         });
     }

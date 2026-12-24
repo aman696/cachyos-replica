@@ -17,7 +17,7 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
-pub use private::{is_private_call, is_private_path};
+pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
 #[cfg(test)]
 pub(crate) use spill::crops;
 pub use spill::{clean_up, forget_crops};
