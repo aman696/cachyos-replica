@@ -30,6 +30,8 @@ pub(super) struct Reading {
     pub(super) window: u64,
     pub(super) snapshot: Val,
     pub(super) items: Vec<Item>,
+    /// Width and height of the window in the units of its elements.
+    pub(super) size: Option<(f64, f64)>,
     at: Instant,
     /// A web page: there the action "activate" of a field only gives it the focus.
     pub(super) web: bool,
@@ -138,7 +140,7 @@ impl Mcp {
         let web = tree.iter().filter_map(|n| n.get("actions").and_then(Val::as_arr)).flatten();
         let web = web.filter_map(|a| a.as_str().or_else(|| a.get_str("name"))).any(|a| matches!(a, "clickAncestor" | "jump"));
         let snapshot = state.get("snapshot_id").cloned().unwrap_or(Val::Null);
-        Ok(Reading { window: id, snapshot, items: items(tree), at: Instant::now(), web, touched: false, stale: false })
+        Ok(Reading { window: id, snapshot, items: items(tree), size: super::super::screen::window_size(tree), at: Instant::now(), web, touched: false, stale: false })
     }
 
     /// Tell what is different in the window since before the action, or since before the first one of a batch. `tree`:

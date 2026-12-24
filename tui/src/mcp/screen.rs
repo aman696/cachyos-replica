@@ -83,6 +83,8 @@ fn kind_of(kind: &str, editable: bool, node: &Val, range: Option<Range>) -> Kind
 pub(super) struct Item {
     /// The number of the element around it.
     pub(super) parent: Option<u64>,
+    /// Its place in the window.
+    pub(super) bounds: Option<[f64; 4]>,
     pub(super) kind: Kind,
     pub(super) range: Option<Range>,
     /// What is written in it, if that is no secret.
@@ -111,6 +113,11 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// Can it take a click that is meant for something else?
+    pub(super) fn acts(&self) -> bool {
+        self.acts || self.editable
+    }
+
     pub(super) fn is_entry(&self) -> bool {
         ENTRIES.contains(&self.role.to_lowercase().as_str()) && !self.name.is_empty()
     }
@@ -213,6 +220,19 @@ fn worth(acts: bool, primary: Option<&str>) -> u8 {
         Some(_) => 2,
         None => acts.into(),
     }
+}
+
+/// `[x, y, width, height]` from the corner of the window, if it can be seen.
+fn bounds(node: &Val) -> Option<[f64; 4]> {
+    let b = node.get("bounds")?;
+    let f = |k: &str| b.get(k).and_then(Val::as_f64);
+    Some([f("x")?, f("y")?, f("width")?, f("height")?]).filter(|b| b[2] >= 1.0 && b[3] >= 1.0)
+}
+
+/// None if the window does not say where it begins: then no place in it is known.
+pub(super) fn window_size(tree: &[Val]) -> Option<(f64, f64)> {
+    let is_window = |n: &&Val| n.get_str("role").is_some_and(|r| matches!(r.to_lowercase().as_str(), "frame" | "window" | "dialog"));
+    bounds(tree.iter().find(is_window)?).filter(|b| b[0] == 0.0 && b[1] == 0.0).map(|b| (b[2], b[3]))
 }
 
 /// The program lists all elements of one level before the next one. As a person reads: what is in an element comes right
@@ -383,7 +403,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
         let kind = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
         let content = if secret { String::new() } else { content };
-        let mut item = Item { parent: num(node, "parent_index"), kind, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let mut item = Item { parent: num(node, "parent_index"), bounds: bounds(node), kind, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {

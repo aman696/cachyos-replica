@@ -6,6 +6,7 @@
 //! - `actions`: the changing tools
 //! - `fill`: values for lists, sliders, numbers, dates and times
 //! - `paste`: long text by the clipboard
+//! - `pointer`: a mouse, where Hyprland lets kestrel have one
 //! - `reading`: what is in a window
 //! - `delta`: a window that is read again gives only what is different
 //! - `ocr`: what a picture of a window says, for one that offers no text, and clicks on it
@@ -19,6 +20,7 @@ mod eyes;
 mod fill;
 mod ocr;
 mod paste;
+pub mod pointer;
 mod reading;
 #[cfg(test)]
 mod tests;

@@ -1,11 +1,13 @@
 //! `read_screen_ocr`: the text of a window that offers none to programs, read from a picture of its place on the screen.
 //! Only where Hyprland says that the window is visible there. The pieces of text get numbers, and `click_ocr` can click one
-//! of them: the only click by position there is. Every other target comes from `reading`. The picture shows whatever is on
+//! of them. An element without an action for a click is clicked at its place, too. Every target comes from `reading`; Qwen never
+//! gives a position. The picture shows whatever is on
 //! the screen at that place, so its text always counts as web text (`turn/consent.rs`).
 
 use super::super::tools::{clip, obj, text};
 use super::super::Mcp;
 use super::actions::{At, No};
+use super::pointer::{self, Missed};
 use super::{failed, keep_raw, raw_text, Fault};
 use crate::json::{self, Val};
 use crate::vision::{Area, Piece, ScreenOcr, ScreenRead};
@@ -65,6 +67,17 @@ fn monitor_area(m: &Val) -> Option<(Area, f64)> {
     }
     let units = |pixels: i64| (pixels as f64 / scale).round() as i64;
     Some((Area { x: number(m, "x")?, y: number(m, "y")?, w: units(w), h: units(h) }, scale))
+}
+
+fn holds(a: &Area, point: (f64, f64)) -> bool {
+    (a.x as f64..=(a.x + a.w) as f64).contains(&point.0) && (a.y as f64..=(a.y + a.h) as f64).contains(&point.1)
+}
+
+/// The smallest box around all monitors.
+fn whole_desktop(monitors: &[Val]) -> Option<Area> {
+    let all: Vec<Area> = monitors.iter().map(|m| monitor_area(m).map(|a| a.0)).collect::<Option<_>>()?;
+    let (x, y) = (all.iter().map(|a| a.x).min()?, all.iter().map(|a| a.y).min()?);
+    Some(Area { x, y, w: all.iter().map(|a| a.x + a.w).max()? - x, h: all.iter().map(|a| a.y + a.h).max()? - y })
 }
 
 /// Can this window be on the screen now? `monitors`: all of them.
@@ -263,31 +276,94 @@ impl Mcp {
         self.box_text(args).map(|t| format!("{} {}", t, as_letters(&t)))
     }
 
+    /// Press the left button at a point of the desktop, for a window that was just looked at.
+    fn press(&mut self, at: At, place: &Place, point: (f64, f64), cancel: &AtomicBool) -> Result<(), Fault> {
+        let screen = self.desk.screen.clone().ok_or("unknown tool")?;
+        let monitors = screen.list("monitors", cancel)?;
+        let all = json::parse(&monitors).ok().and_then(|v| whole_desktop(v.as_arr()?)).ok_or("it is not known how large the desktop is, so nothing was clicked")?;
+        let point = (point.0.round() as i64, point.1.round() as i64);
+        let owner = (place.app.as_str(), place.pid);
+        // the last look before the button goes down: the pointer, the lock, the window and what lies above it
+        let there = || {
+            let now = json::parse(&screen.list("cursorpos", cancel)?).ok().and_then(|v| Some((number(&v, "x")?, number(&v, "y")?)));
+            if !now.is_some_and(|n| (n.0 - point.0).abs() <= 1 && (n.1 - point.1).abs() <= 1) {
+                return Err("the mouse did not get to the right place".to_string());
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return Err("stopped by user".into());
+            }
+            let now = Place::now(&screen, at.id, owner, cancel)?;
+            if now.area != place.area || now.under.iter().any(|a| holds(a, (point.0 as f64, point.1 as f64))) { Err("the windows changed".into()) } else { Ok(()) }
+        };
+        pointer::click(point, all, there).map_err(|e| match e {
+            Missed::NotPressed(why) => Fault::Mine(format!("nothing was clicked: {}", why)),
+            Missed::Unknown(why) => Fault::Mine(format!("it is not known whether the click got through ({}). Look at the window before you go on", why)),
+        })
+    }
+
+    /// Click an element that has no action for it, at the place where the program says it is.
+    pub(super) fn click_place(&mut self, at: At, index: u64, title: &str, cancel: &AtomicBool) -> Result<(), No> {
+        let nothing = |why: &str| No::NotDone(format!("{} has no action for a click, and {}, so nothing was clicked", title, why));
+        let last = self.desk.last.as_ref().ok_or_else(|| nothing("the window was not read"))?;
+        let k = last.items.iter().position(|i| i.index == index);
+        let (k, b) = k.and_then(|k| Some((k, last.items[k].bounds?))).ok_or_else(|| nothing("its place is not known"))?;
+        let middle = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        let size = last.size.ok_or_else(|| nothing("its place is not known"))?;
+        // what comes later in the window lies above it, unless it is a part of it
+        let within = |i: &[f64; 4]| i[0] >= b[0] && i[1] >= b[1] && i[0] + i[2] <= b[0] + b[2] && i[1] + i[3] <= b[1] + b[3];
+        let covers = |i: &[f64; 4]| (i[0]..i[0] + i[2]).contains(&middle.0) && (i[1]..i[1] + i[3]).contains(&middle.1);
+        if let Some(over) = last.items[k + 1..].iter().find(|i| i.acts() && i.bounds.is_some_and(|i| covers(&i) && !within(&i))) {
+            return Err(nothing(&format!("{} lies above it", over.title())));
+        }
+        let ((), place) = self.picture(at.server, at.id, cancel, |_, _, _| Ok(())).map_err(|e| nothing(&e.text()))?;
+        // one unit of the window on the desktop
+        let by = (place.area.w as f64 / size.0, place.area.h as f64 / size.1);
+        if place.cut || (by.0 - by.1).abs() > 0.01 * by.0 {
+            return Err(nothing("the window is not all on the screen or has another size than it says"));
+        }
+        let point = (place.area.x as f64 + middle.0 * by.0, place.area.y as f64 + middle.1 * by.1);
+        if !holds(&place.area, point) {
+            return Err(nothing("it is not in the visible part of the window. Scroll to it first"));
+        }
+        if place.under.iter().any(|a| holds(a, point)) {
+            return Err(nothing("another window may lie above it"));
+        }
+        self.press(at, &place, point, cancel).map_err(No::Other)
+    }
+
     /// Click the middle of a box. A position is only a number, so right before it the place must look as it did when it was
     /// read, and no other window may lie above it. Returns the answer and what was clicked.
     pub(super) fn click_box(&mut self, at: At, target: &str, nth: Option<u64>, tree: bool, cancel: &AtomicBool) -> Result<(Val, String), Fault> {
         let (boxes, i, piece) = self.box_of(at.id, target, nth)?;
         let (piece, title, place, middle) = (piece.clone(), format!("[{}] \"{}\"", i + 1, label(piece)), boxes.place.clone(), boxes.middle(piece));
         let again = |why: &str| Fault::Mine(format!("{}, so nothing was clicked. Call read_screen_ocr again and take the box from there", why));
-        // the program counts in pixels of its own pictures: it says how large one of this window is
-        let ask = obj([("window_id", Val::Num(at.id as f64)), ("max_width", Val::Num(32.0)), ("max_height", Val::Num(32.0)), ("format", text("jpeg"))]);
-        let res = self.request(at.server, "screenshot", ask, cancel)?;
-        let said = json::parse(&raw_text(&res)).ok().filter(|v| !failed(&res) && v.get("cropped_to_window").and_then(Val::as_bool) == Some(true));
-        let size = |k: &str| said.as_ref().and_then(|v| v.get(k)).and_then(Val::as_f64);
-        let (w, h) = (place.area.w as f64, place.area.h as f64);
-        let by = size("coordinate_width").map(|cw| cw / w).filter(|by| *by > 0.0 && size("coordinate_height").is_some_and(|ch| (ch - h * by).abs() <= 2.0 + by));
-        let by = by.ok_or("it is not known how computer-use-linux counts positions in this window, so nothing was clicked. Use press_key, or ask the user to click")?;
+        let pointer = self.desk.screen.as_ref().is_some_and(|s| s.pointer);
+        let by = if pointer {
+            1.0
+        } else {
+            // the program counts in pixels of its own pictures: it says how large one of this window is
+            let ask = obj([("window_id", Val::Num(at.id as f64)), ("max_width", Val::Num(32.0)), ("max_height", Val::Num(32.0)), ("format", text("jpeg"))]);
+            let res = self.request(at.server, "screenshot", ask, cancel)?;
+            let said = json::parse(&raw_text(&res)).ok().filter(|v| !failed(&res) && v.get("cropped_to_window").and_then(Val::as_bool) == Some(true));
+            let size = |k: &str| said.as_ref().and_then(|v| v.get(k)).and_then(Val::as_f64);
+            let (w, h) = (place.area.w as f64, place.area.h as f64);
+            let by = size("coordinate_width").map(|cw| cw / w).filter(|by| *by > 0.0 && size("coordinate_height").is_some_and(|ch| (ch - h * by).abs() <= 2.0 + by));
+            by.ok_or("it is not known how computer-use-linux counts positions in this window, so nothing was clicked. Use press_key, or ask the user to click")?
+        };
         let (now, place_now) = self.picture(at.server, at.id, cancel, |screen, place, same| screen.again(place.area, place.scale, same, cancel))?;
         if place_now.area != place.area || place_now.scale != place.scale {
             return Err(again("the window moved or has another size since it was read"));
         }
         let point = (place.area.x as f64 + middle.0, place.area.y as f64 + middle.1);
-        let inside = |a: &Area| (a.x as f64..=(a.x + a.w) as f64).contains(&point.0) && (a.y as f64..=(a.y + a.h) as f64).contains(&point.1);
-        if place_now.under.iter().any(inside) {
+        if place_now.under.iter().any(|a| holds(a, point)) {
             return Err("another window may lie above this place, so nothing was clicked. Ask the user to move it, or use press_key".into());
         }
         if !self.desk.boxes.as_ref().is_some_and(|b| b.read.still_there(&now, &piece)) {
             return Err(again(&format!("the window does not look as it did when {} was read", title)));
+        }
+        if pointer {
+            self.press(at, &place_now, point, cancel).map_err(|e| e.map(|e| format!("{}. Use press_key, or ask the user to click", e)))?;
+            return Ok((Val::Null, title));
         }
         let mut send = at.args();
         send.extend([("x", middle.0 * by), ("y", middle.1 * by)].map(|(k, v)| (k.to_string(), Val::Num(v.round()))));

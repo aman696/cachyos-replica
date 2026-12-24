@@ -998,7 +998,7 @@ fn a_field_that_does_not_do_it_is_no_success() {
 #[test]
 #[ignore = "needs a desktop"]
 fn live_steps() {
-    let (mut m, p) = Mcp::with_specs(vec![preset("computer-use-linux".into())], LIMITS, &AtomicBool::new(false));
+    let (mut m, p) = Mcp::with_screen(vec![preset("computer-use-linux".into())], LIMITS, crate::vision::ScreenOcr::live(), &AtomicBool::new(false));
     assert!(p.is_empty(), "{:?}", p);
     let title = std::env::var("KESTREL_LIVE_WINDOW").unwrap();
     let mut id = None;
@@ -1016,7 +1016,7 @@ fn live_steps() {
     for l in std::env::var("KESTREL_LIVE_STEPS").unwrap().lines().filter(|l| !l.trim().is_empty()) {
         let (tool, args) = l.split_once('\t').unwrap();
         let t = Instant::now();
-        let out = call(&mut m, tool, &format!(r#"{{"window_id":{},{}}}"#, id, args)).1;
+        let out = call(&mut m, tool, &format!(r#"{{"window_id":{}{}{}}}"#, id, if args.is_empty() { "" } else { "," }, args)).1;
         println!("== {} {}  {} ms\n{}", tool, args, t.elapsed().as_millis(), out);
     }
 }

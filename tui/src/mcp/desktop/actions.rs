@@ -332,6 +332,10 @@ impl Mcp {
                 fresh = true;
                 continue;
             }
+            if remote == "click" && self.desk.screen.as_ref().is_some_and(|s| s.pointer) {
+                self.click_place(at, found.index, &found.title, cancel)?;
+                return Ok((Val::Null, found));
+            }
             let mut args = send.clone();
             found.put(&mut args);
             if remote == "perform_action" && !args.contains_key("action") {
