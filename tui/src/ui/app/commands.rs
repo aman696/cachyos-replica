@@ -277,6 +277,21 @@ mod tests {
     }
 
     #[test]
+    fn a_new_chat_removes_the_crops_of_the_old_one() {
+        let mut a = app(false, true, "crops");
+        let d = crate::agent::crops().unwrap();
+        for c in ["/clear", "/mode auto"] {
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.png"), "x").unwrap();
+            enter(&mut a, "/status");
+            assert!(d.join("a.png").exists());
+            enter(&mut a, c);
+            assert!(!d.exists(), "{}", c);
+        }
+        let _ = std::fs::remove_dir(d.parent().unwrap());
+    }
+
+    #[test]
     fn no_command_lifts_the_limits_of_tools() {
         for tools in [ToolScope::Web, ToolScope::Readonly, ToolScope::None] {
             let mut a = App::for_tests(Config { tools, ..app(false, true, "limits").cfg });

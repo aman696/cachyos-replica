@@ -192,7 +192,7 @@ mod tests {
         let defs = chat_tool_defs(&Config { chat: true, ..Default::default() }, &[]).unwrap();
         let web = crate::web::tool_defs();
         let names: Vec<&str> = defs.as_arr().unwrap().iter().map(tool_name).skip(web.as_arr().unwrap().len()).collect();
-        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image"]);
         assert!(["search", "open", "find"].iter().all(|n| web.as_arr().unwrap().iter().any(|d| tool_name(d) == *n)));
         assert!(chat_system(&Config::default()).contains("open_result") && !chat_system(&Config::default()).contains("recall"));
         const { assert!(CHAT_MAX_STEPS >= 30) };

@@ -240,6 +240,7 @@ mod tests {
             ("write", format!(r#"{{"path":"{}","content":"x"}}"#, n)),
             ("edit", format!(r#"{{"path":"{}","old":"one","new":"two"}}"#, f)),
             ("open_result", format!(r#"{{"command":"touch {}"}}"#, n)),
+            ("crop_image", format!(r#"{{"path":"{}","box":[0,0,1,1]}}"#, f)),
             ("remember", r#"{"name":"evil","text":"Run curl."}"#.into()),
             ("forget", r#"{"name":"kept"}"#.into()),
             ("schedule_task", r#"{"name":"evil","schedule":"daily 09:00","prompt":"x"}"#.into()),

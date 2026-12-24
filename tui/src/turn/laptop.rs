@@ -37,7 +37,7 @@ fn command_of(c: &engine::ToolCall) -> Option<String> {
     args.get_str("command").map(str::to_string)
 }
 
-/// Is the file that `read` was asked for a PDF? Those mostly come from others.
+/// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
 fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| agent.path(p)));
     let mut start = [0; 5];
@@ -129,10 +129,10 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
                     // (`write` and `edit` show nothing of a file)
-                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep") {
+                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "crop_image") {
                         let mut seen = lock(&WEB_SEEN);
                         seen.note_local();
-                        if c.name == "read" && reads_pdf(&agent, c) {
+                        if matches!(c.name.as_str(), "read" | "crop_image") && reads_pdf(&agent, c) {
                             seen.note_strange();
                         }
                     }
@@ -140,6 +140,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     from_web |= [&c.arguments, &out.1].iter().any(|s| s.contains("schedules/runs")) || out.1.contains(" · planned: ");
                     // OCR of a file: text from an image
                     from_web |= c.name == "read" && out.1.starts_with("[OCR of page ");
+                    from_web |= c.name == "crop_image" && !out.1.starts_with("Error");
                     out
                 }
             }
@@ -506,6 +507,13 @@ mod tests {
         // a PDF alone is both
         let pdf = tool("read", &format!(r#"{{"path":"{}"}}"#, d.join("a.pdf").display()), 0);
         assert_eq!(go(vec![pdf, made(), send()], &[], false).len(), 2);
+        // so is one page of it, also if it could not be drawn, and what stands in a picture
+        image::RgbImage::new(20, 20).save(d.join("a.png")).unwrap();
+        let part = |f: &str| tool("crop_image", &format!(r#"{{"path":"{}","box":[0,0,1,1]}}"#, d.join(f).display()), 0);
+        for f in ["a.pdf", "a.png"] {
+            assert_eq!(go(vec![part(f), made(), send()], &[], false).len(), 2, "{}", f);
+        }
+        std::thread::spawn(crate::agent::forget_crops).join().unwrap(); // the turns ran in a thread without a name
         // a resumed chat
         assert_eq!(go(vec![made()], &["last week"], false).len(), 1);
         assert_eq!(sent(), 3);

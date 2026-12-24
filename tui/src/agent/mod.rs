@@ -1,4 +1,4 @@
-//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`. Full auto: Qwen runs them without asking
+//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`. Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 mod command_rules;
@@ -15,7 +15,9 @@ mod spill;
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
 pub use private::{is_private_call, is_private_path};
-pub use spill::clean_up;
+#[cfg(test)]
+pub(crate) use spill::crops;
+pub use spill::{clean_up, forget_crops};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::opener::{self, Panel, Target};
@@ -50,7 +52,8 @@ fn tool_defs_as(by_hash: bool) -> Vec<Val> {
  {"type":"function","function":{"name":"grep","description":"Search the text of files with a regular expression (ripgrep). Returns file:line:text. Skips what git ignores.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"file or folder; default: the working directory"},"glob":{"type":"string","description":"only these files, e.g. *.rs"},"case_insensitive":{"type":"boolean"}},"required":["pattern"]}}},
  {"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content (parent folders are created).","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
  {"type":"function","function":{"name":"edit","description":"Replace one exact piece of text in a file. 'old' must appear exactly once; include enough context.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}}},
- {"type":"function","function":{"name":"open_result","description":"Show finished work on the user's screen. Give ONE of: 'path' = a file made in this session (page, image, document; opens in its default app) or a folder with index.html (served locally, opens in the browser; use this when the page loads other files); 'command' = a program with its own window, or a server together with 'url' (http://127.0.0.1:PORT/...), which opens when the server answers. Commands run in the foreground (no &), without a terminal, and stop when kestrel exits. Call it again to restart after a change. If it fails you get the output.","parameters":{"type":"object","properties":{"path":{"type":"string"},"command":{"type":"string"},"url":{"type":"string"}}}}}
+ {"type":"function","function":{"name":"open_result","description":"Show finished work on the user's screen. Give ONE of: 'path' = a file made in this session (page, image, document; opens in its default app) or a folder with index.html (served locally, opens in the browser; use this when the page loads other files); 'command' = a program with its own window, or a server together with 'url' (http://127.0.0.1:PORT/...), which opens when the server answers. Commands run in the foreground (no &), without a terminal, and stop when kestrel exits. Call it again to restart after a change. If it fails you get the output.","parameters":{"type":"object","properties":{"path":{"type":"string"},"command":{"type":"string"},"url":{"type":"string"}}}}},
+ {"type":"function","function":{"name":"crop_image","description":"Zoom into one part of a picture or a PDF page: cuts it out, enlarges it and reads its text. For dense schematics, plots, and small or hidden table cells, instead of reading whole pages again. Returns the path of the new picture; read (with ocr) and crop_image take it, too.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"a PNG, JPEG, GIF, BMP or PDF file"},"page":{"type":"integer","description":"page of a PDF; default 1"},"box":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"[x1, y1, x2, y2] as fractions from 0.0 to 1.0 of the width and height, counted from the top left: [0.5, 0.0, 1.0, 0.5] is the top right quarter"},"scale":{"type":"number","description":"how much larger; default 2, at most 4"},"ocr":{"type":"boolean","description":"read the text in it; default true"}},"required":["path","box"]}}}
 ]"#,
     )
     .expect("static tool defs");
@@ -81,7 +84,7 @@ pub fn is_readonly_tool(name: &str) -> bool {
 }
 
 pub fn is_agent_tool(name: &str) -> bool {
-    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result")
+    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result" | "crop_image")
 }
 
 pub struct Agent {
@@ -140,6 +143,11 @@ impl Agent {
     /// Keep long output in files, for the user's own chat.
     pub fn keep_long_output(&mut self) {
         self.spill = spill::folder();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_output_in(&mut self, dir: PathBuf) {
+        self.spill = Some(dir);
     }
 
     pub(crate) fn path(&self, p: &str) -> PathBuf {
@@ -235,6 +243,13 @@ impl Agent {
                 Ok(t) => (opener::label(&t), opener::OPENER.lock().unwrap().open(&t, cancel)),
                 Err(e) => ("▶ open".to_string(), Err(e)),
             },
+            "crop_image" => match s("path").filter(|p| !p.trim().is_empty()) {
+                None => ("▤ crop_image (no path)".to_string(), Err("crop_image needs a \"path\"".into())),
+                Some(p) => {
+                    let dir = self.spill.as_ref().map(|d| d.join(crate::vision::CROPS));
+                    (format!("▤ crop_image {}", short(&p, 70)), self.seen.crop(self.ocr.as_ref(), &self.path(&p), &args, dir.as_deref(), cancel))
+                }
+            },
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
         match res {
@@ -262,11 +277,11 @@ mod tests {
     #[test]
     fn defs_list_the_tools() {
         let names: Vec<String> = tool_defs().iter().map(|d| d.get("function").unwrap().get_str("name").unwrap().to_string()).collect();
-        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result"]);
+        assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image"]);
         // ocr is slow and heavy: only with the user there
         let text = |v: Vec<Val>| Val::Arr(v).to_json();
         assert!(text(tool_defs()).contains("\"ocr\"") && !text(readonly_tool_defs()).contains("ocr"));
-        assert!(is_agent_tool("bash") && is_agent_tool("open_result") && !is_agent_tool("search"));
+        assert!(is_agent_tool("bash") && is_agent_tool("open_result") && is_agent_tool("crop_image") && !is_agent_tool("search"));
     }
 
     #[test]
@@ -274,7 +289,7 @@ mod tests {
         let defs = readonly_tool_defs();
         let names: Vec<&str> = defs.iter().map(|d| d.get("function").unwrap().get_str("name").unwrap()).collect();
         assert_eq!(names, ["read", "glob", "grep"]);
-        for t in ["bash", "write", "edit", "open_result", "remember", ""] {
+        for t in ["bash", "write", "edit", "open_result", "crop_image", "remember", ""] {
             assert!(!is_readonly_tool(t), "{}", t);
         }
     }

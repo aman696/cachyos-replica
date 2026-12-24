@@ -351,8 +351,13 @@ mod tests {
     fn other_tools_and_bad_arguments() {
         let h = home("other", &[".ssh/config", "work/a"]);
         let w = h.join("work");
-        for t in ["bash", "write", "edit", "open_result"] {
+        for t in ["bash", "write", "edit", "open_result", "crop_image"] {
             assert!(check(&h, &w, t, "{}"), "{}", t);
+        }
+        // a picture is no exception, whatever its path is
+        symlink(h.join(".ssh/config"), w.join("link.png")).unwrap();
+        for p in ["a", "link.png", "../.ssh/config"] {
+            assert!(check(&h, &w, "crop_image", &format!(r#"{{"path":"{}","box":[0,0,1,1]}}"#, p)), "{}", p);
         }
         assert!(!check(&h, &w, "search", "{}") && !check(&h, &w, "recall", "{}"));
         assert!(!check(&h, &w, "read", "{}") && !check(&h, &w, "read", "no json") && check(&h, &h, "grep", "no json"));

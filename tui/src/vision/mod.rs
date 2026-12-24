@@ -7,9 +7,11 @@
 //! helper gets Mesa's AMD driver as the only Vulkan driver (`KESTREL_VISION_VK_ICD`), and no CUDA device.
 //! What stands in an image is untrusted, like a web page.
 
+mod crop;
 mod ocr;
 mod service;
 
+pub use crop::CROPS;
 pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, Seen};
 
 use crate::sanitize;
@@ -244,23 +246,33 @@ pub fn is_image(data: &[u8]) -> bool {
 
 /// An image file, checked and copied into `tmp`: a comma in a name would split it into two for the program.
 pub fn copy_image(path: &Path, tmp: &Temp) -> Result<PathBuf, String> {
+    put_image(&read_file(path)?, tmp).map_err(|e| format!("{}: {}", path.display(), e))
+}
+
+/// The bytes of a regular file (or what a link leads to), at most one more than `put_image` takes.
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     let err = |e: std::io::Error| format!("{}: {}", path.display(), e);
     if !path.metadata().map_err(err)?.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
     }
     let mut data = Vec::new();
     fs::File::open(path).map_err(err)?.take(IMAGE_CAP + 1).read_to_end(&mut data).map_err(err)?;
-    put_image(&data, tmp).map_err(|e| format!("{}: {}", path.display(), e))
+    Ok(data)
 }
 
 pub fn put_image(data: &[u8], tmp: &Temp) -> Result<PathBuf, String> {
+    check_image(data)?;
+    tmp.write("image", data)
+}
+
+fn check_image(data: &[u8]) -> Result<(), String> {
     if data.len() as u64 > IMAGE_CAP {
         return Err(format!("the image is too large (limit {} MiB)", IMAGE_CAP >> 20));
     }
     if !is_image(data) {
         return Err("not an image that can be read (PNG, JPEG, GIF or BMP)".into());
     }
-    tmp.write("image", data)
+    Ok(())
 }
 
 fn mem_available() -> u64 {

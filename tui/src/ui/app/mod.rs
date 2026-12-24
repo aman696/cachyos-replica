@@ -213,6 +213,7 @@ impl App {
     /// The blocks that come now belong to a new chat.
     fn begin_chat(&mut self) {
         self.chat_no += 1;
+        crate::agent::forget_crops();
         self.asked.clear();
         self.left_out = 0;
         (self.last_usage, self.first_prompt) = (None, None);

@@ -48,7 +48,7 @@ const SHORT_NOTE: &str = "Otherwise reply with a short correction only, at most 
 const FILES: &str = " Files were written in this turn and stay as they are: name the ones that still have the error.";
 
 /// Tools whose results are the user's own.
-const LOCAL: &[&str] = &["read", "grep", "glob", "ls", "open_result", "remember", "recall", "forget"];
+const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "ls", "open_result", "remember", "recall", "forget"];
 
 /// What the tools of this turn did, as far as a check needs it.
 #[derive(Default)]
@@ -489,6 +489,9 @@ mod tests {
             d.note(&call(tool, args), "x");
             assert!(d.web, "{}", tool);
         }
+        let mut d = Did::default();
+        d.note(&call("crop_image", r#"{"path":"a.png"}"#), "x");
+        assert!(!d.web, "the user's own file, like read");
         let llama = Config { engine: crate::engine::Model { start: crate::engine::Start::LlamaServer { script: "x.sh".into(), file: None }, ..Default::default() }, ..cfg() };
         assert!(!may_check(&llama, &[]));
     }

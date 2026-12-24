@@ -75,7 +75,7 @@ impl LoopGuard {
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "glob" | "grep" | "recall" | READ_OCR) || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "recall" | READ_OCR) || (c.name == "wait_for" && !self.seen.contains_key(&key));
         if !looks && (c.name == "bash" || !result.starts_with("Error")) {
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
@@ -128,6 +128,8 @@ mod tests {
         g.note(&ocr, "text 2");
         g.note(&ocr, "text 2");
         assert!(g.blocks(&ocr));
+        g.note(&call("crop_image", r#"{"path":"a.png"}"#), "Crop saved as x");
+        assert!(g.blocks(&bash), "a part of a picture is only a look, too");
     }
 
     #[test]
