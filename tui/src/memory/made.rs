@@ -2,7 +2,8 @@
 //!
 //! Each turn in a chat file lists what `write` made new, with a mark of its content, and later changes by `write` or `edit`
 //! to such a file. It is a key of its own (`files`), which search, recall and Qwen never get. A file that was there before,
-//! or that somebody else has changed, is never on offer: when in doubt it stays.
+//! or that somebody else has changed, is never on offer: when in doubt it stays. One exception: what
+//! `bash` moved or removed before `write` made a file of that name counts as not there.
 
 use super::chats::{title, turn_lines};
 use super::secrets::redact;
@@ -143,7 +144,11 @@ impl Memory {
         for e in fs::read_dir(self.root.join("chats")).ok()? {
             let e = e.ok()?;
             if e.file_name() != own.as_str() && e.path().extension().is_some_and(|x| x == "jsonl") {
-                v.extend(listed(&fs::read(e.path()).ok()?).into_keys());
+                let data = fs::read(e.path()).ok()?;
+                // a chat without turns is what an edited first question left: nobody can open or delete it
+                if turn_lines(&data).next().is_some() {
+                    v.extend(listed(&data).into_keys());
+                }
             }
         }
         Some(v)
@@ -253,6 +258,18 @@ mod tests {
         fs::write(d.join("other/a.txt"), "text").unwrap();
         symlink(d.join("other"), d.join("sub")).unwrap();
         assert_eq!(why(&m), "its folder leads somewhere else now");
+    }
+
+    #[test]
+    fn a_chat_without_turns_claims_no_files() {
+        let (m, d) = (mem("madeorphan"), dir("orphan"));
+        let w = write(&d.join("a.txt"), "text");
+        m.save_turn_with("q", "a", &[], std::slice::from_ref(&w)).unwrap();
+        let line = format!("{{\"files\":{}}}\n", list_json(&[(w.path.to_str().unwrap().to_string(), w.now.clone())].into()));
+        fs::write(m.root.join("chats/2020-01-01-000000.jsonl"), &line).unwrap();
+        assert_eq!(why(&m), "", "it was left by an edited first question");
+        fs::write(m.root.join("chats/2020-01-01-000000.jsonl"), format!("{{\"user\":\"q\",\"assistant\":\"a\"}}\n{}", line)).unwrap();
+        assert_eq!(why(&m), "another chat made it, too");
     }
 
     #[test]

@@ -8,6 +8,9 @@ use std::path::Path;
 
 const USAGE: &str = "Usage: /schedule, /schedule inbox, /schedule open NUMBER, /schedule pause|resume|delete|run NAME";
 
+/// The line above a result.
+pub const RESULT: &str = "Result of a scheduled task";
+
 impl App {
     /// For App::new: one line when results of scheduled tasks are waiting.
     pub(super) fn with_schedule_banner(mut self) -> Self {
@@ -59,10 +62,10 @@ impl App {
         }
     }
 
-    /// Web text: it goes on the screen only, never into `history`, so Qwen does not get it and no mark is needed.
+    /// Web text: it goes on the screen only (so the export leaves out what follows RESULT), never into `history`, so Qwen does not get it and no mark is needed.
     fn put_run(&mut self, root: &Path, file: &str) -> Result<(), String> {
         let text = schedule::show_run(root, file)?;
-        self.meta(format!("Result of a scheduled task ({}). Qwen does not see it here; to talk about it, ask Qwen to read the last result of the task.", sanitize::clean(file)));
+        self.meta(format!("{} ({}). Qwen does not see it here; to talk about it, ask Qwen to read the last result of the task.", RESULT, sanitize::clean(file)));
         self.push(Block::Answer(sanitize::clean(&text)));
         Ok(())
     }

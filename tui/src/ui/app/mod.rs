@@ -12,6 +12,7 @@ mod keys;
 pub use keys::is_command;
 #[cfg(test)]
 pub use keys::WHEEL_LINES;
+pub use schedule::RESULT;
 mod model;
 mod page;
 mod paste;
@@ -97,6 +98,8 @@ pub struct App {
     pub show_thinking: bool,
     /// Tokens of the last request and of its reply, and the seconds of writing. None: not counted since the chat changed.
     pub last_usage: Option<(u64, u64, f64)>,
+    /// Tokens of the first request of the present turn: what the tools bring after it is not kept for the next question.
+    first_prompt: Option<u64>,
     /// How often the older part of this chat became a summary.
     pub compacted: usize,
     pub engine_ok: bool,
@@ -164,6 +167,7 @@ impl App {
             confirm_scroll: 0,
             show_thinking: false,
             last_usage: None,
+            first_prompt: None,
             compacted: 0,
             engine_ok: true,
             quit: false,
@@ -211,16 +215,19 @@ impl App {
         self.chat_no += 1;
         self.asked.clear();
         self.left_out = 0;
-        self.last_usage = None;
+        (self.last_usage, self.first_prompt) = (None, None);
         self.compacted = 0; // a resumed chat has its turns again, not the summary
         self.cfg.past = Past::New;
         self.zones.retain(|z| z.0 < self.blocks.len());
         self.zones.push((self.blocks.len(), self.cfg.chat));
     }
 
-    /// Tokens in use and those that start compacting, counted as `turn/chat.rs` does.
+    /// Tokens in use and those that start compacting, counted as `turn/chat.rs` does; between two questions about what the
+    /// next one starts with. None in the VM modes: what the research reads fills the context there, and it is not kept.
     pub fn context(&self) -> Option<(u64, u64)> {
-        self.last_usage.map(|(prompt, reply, _)| (prompt + reply, compact_limit(&self.cfg) as u64))
+        let (last, reply, _) = self.last_usage.filter(|u| self.cfg.chat && u.0 > 0)?;
+        let prompt = if self.busy { last } else { self.first_prompt.unwrap_or(last) };
+        Some((prompt + reply, compact_limit(&self.cfg) as u64))
     }
 
     /// For the terminal and `/status`: what is left before compacting, and how often that has happened.
@@ -303,6 +310,9 @@ impl App {
         self.busy = true;
         self.busy_t0 = Instant::now();
         self.top = None;
+        if let (Some(u), Some(first)) = (&mut self.last_usage, self.first_prompt.take()) {
+            u.0 = first;
+        }
     }
 
     pub fn apply(&mut self, ev: TurnEvent) {
@@ -355,6 +365,7 @@ impl App {
             }
             TurnEvent::Usage { prompt_tokens, completion_tokens, secs } => {
                 self.last_usage = Some((prompt_tokens, completion_tokens, secs));
+                self.first_prompt = self.first_prompt.or(Some(prompt_tokens).filter(|p| *p > 0));
             }
             TurnEvent::Confirm(summary, reply) => {
                 self.confirm = Some((summary, reply));
@@ -377,7 +388,7 @@ impl App {
                 self.compact_asked(turns);
                 crate::compact::apply(&mut self.history, turns, &summary);
                 self.compacted += 1;
-                self.last_usage = None; // the next request counts the shorter chat
+                (self.last_usage, self.first_prompt) = (None, None); // the next request counts the shorter chat
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
             TurnEvent::Unfinished(t) => self.history.push(t),

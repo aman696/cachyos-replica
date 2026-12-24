@@ -122,12 +122,12 @@ impl App {
         let a = self.asked.swap_remove(i);
         self.asked.truncate(i);
         self.blocks.truncate(a.block);
-        self.compacted = a.compacted;
         match a.whole {
             // the questions before it count from the start of the whole history again
             Some(h) => {
                 self.asked.iter_mut().for_each(|b| b.before = b.before + h.len() - a.before);
                 self.history = h;
+                self.compacted = a.compacted;
             }
             None => self.history.truncate(a.before),
         }
@@ -137,7 +137,7 @@ impl App {
         self.turn_start = self.blocks.len();
         self.top = None;
         self.vm_pages.clear();
-        self.last_usage = None;
+        (self.last_usage, self.first_prompt) = (None, None);
         self.step_diff = None;
         self.clear_queue();
         Ok(())
@@ -248,6 +248,7 @@ mod tests {
         ask(&mut a, "q4");
         a.rewind(turn(&a, "q3").unwrap()).unwrap();
         assert_eq!((users(&a), chat_file(&a).lines().count()), (vec![MARK, "q2"], 3));
+        assert_eq!(a.compacted, 1, "the summary is still there");
         a.rewind(turn(&a, "q2").unwrap()).unwrap();
         assert_eq!((users(&a), a.can_regenerate()), (vec![MARK], false), "only the summary is left");
         assert_eq!(chat_file(&a).lines().count(), 2, "its turns stay in the file");

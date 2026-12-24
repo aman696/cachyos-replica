@@ -170,10 +170,11 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
         Span::styled(format!(" · {}", app.mode_label()), dim()),
     ]);
     f.render_widget(Paragraph::new(left), area);
-    let context = app.context_label();
-    if !context.is_empty() {
-        let speed = app.last_usage.filter(|u| u.2 > 0.0).map_or_else(String::new, |(_, ct, secs)| format!(" · {:.0} tok/s", ct as f64 / secs));
-        let right = Line::from(Span::styled(format!("ctx {}{} ", context, speed), dim()));
+    let context = Some(app.context_label()).filter(|t| !t.is_empty()).map(|t| format!("ctx {}", t));
+    let speed = app.last_usage.filter(|u| u.2 > 0.0).map(|(_, ct, secs)| format!("{:.0} tok/s", ct as f64 / secs));
+    let right: Vec<_> = context.into_iter().chain(speed).collect();
+    if !right.is_empty() {
+        let right = Line::from(Span::styled(format!("{} ", right.join(" · ")), dim()));
         f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
     }
 }
@@ -409,7 +410,7 @@ mod tests {
 
     #[test]
     fn view_one_timer_and_writing_speed() {
-        let mut app = App::new(Config::default());
+        let mut app = App::new(Config { chat: true, ..Default::default() });
         app.start_turn("question");
         app.busy_t0 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(7)).unwrap();
         app.apply(TurnEvent::Thinking("hm".into()));
@@ -428,7 +429,20 @@ mod tests {
         assert!(app.status().contains(" | context=60001 of 50000 tokens before compacting | compacted=1"), "{}", app.status());
         app.cfg.compact_at = 100_000;
         assert_eq!(app.context_label(), "39% left, compacted 1×", "the limit of the model that runs");
+        // the tools of a turn fill the context only until its end
+        app.apply(TurnEvent::Usage { prompt_tokens: 90_000, completion_tokens: 1000, secs: 1.0 });
+        assert_eq!(app.context_label(), "9% left, compacted 1×");
         app.apply(TurnEvent::Idle);
+        assert_eq!(app.context_label(), "39% left, compacted 1×");
+        app.start_turn("next");
+        assert_eq!(app.context_label(), "39% left, compacted 1×");
+        app.apply(TurnEvent::Usage { prompt_tokens: 0, completion_tokens: 5, secs: 1.0 });
+        assert_eq!(app.context_label(), "compacted 1×", "the engine did not count");
+        app.apply(TurnEvent::Idle);
+        app.cfg.chat = false;
+        app.apply(TurnEvent::Usage { prompt_tokens: 9000, completion_tokens: 5, secs: 1.0 });
+        assert!(app.context().is_none(), "research is not kept");
+        app.cfg.chat = true;
         app.send_line("/clear").unwrap();
         assert_eq!(app.context_label(), "", "a new chat");
     }

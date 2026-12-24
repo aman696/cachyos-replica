@@ -744,9 +744,9 @@ const contextLeft = () => S.context ? Math.max(0, Math.floor(100 * (1 - S.contex
 function showContext() {
   const n = x => x.toLocaleString('en'), c = S.context;
   const d = dialog('Context of this chat', [
-    h('p', {}, c ? `${n(c.used)} of ${n(c.limit)} tokens are used, ${contextLeft()} % is left.` : 'It is counted again with the next answer.'),
+    h('p', {}, c ? `${n(c.used)} of ${n(c.limit)} tokens are used, ${contextLeft()} % is left.` : vm() ? 'Not counted in a VM mode: each question starts its research anew.' : 'It is counted again with the next answer.'),
     h('p', {}, S.compacted ? `Compacted ${plural(S.compacted, 'time')} so far.` : 'Not compacted so far.'),
-    h('p', {}, `When it is full, kestrel sums up the older part of the chat by itself and goes on.${allTools() ? ' The saved chat stays whole.' : ''}`)],
+    h('p', {}, `When ${vm() ? 'the chat gets long' : 'it is full'}, kestrel sums up its older part by itself and goes on.${allTools() ? ' The saved chat stays whole.' : ''}`)],
   [h('button.btn', { disabled: !!S.busy || !S.turns, onclick: () => { d.close(); run('/compact'); } }, 'Sum up now')]);
 }
 $('context').onclick = showContext;
