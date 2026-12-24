@@ -1,6 +1,7 @@
 //! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`, `symbols`, and terminals (`pty/`). Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
+mod broken;
 mod command_rules;
 mod download_rules;
 mod file_tools;
@@ -218,6 +219,7 @@ impl Agent {
                     step.record(&full);
                 }
                 let new = !full.exists();
+                let old = if call.name == "read" { None } else { broken::text_of(&full) };
                 // a file that cannot be looked at was there before
                 let before = if call.name == "read" || full.try_exists().is_ok_and(|there| !there) { None } else { Some(crate::memory::mark(&full).unwrap_or_default()) };
                 let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
@@ -249,7 +251,8 @@ impl Agent {
                 if let Some(w) = self.panel.as_ref().filter(|_| call.name != "read" && res.is_ok()) {
                     w.wrote(&full, new, &label);
                 }
-                (label, res)
+                let told = if call.name != "read" && res.is_ok() { broken::note(&full, old.as_deref(), cancel) } else { None };
+                (label, res.map(|r| told.map_or(r.clone(), |t| format!("{}\n{}", r, t))))
             }
             "open_result" => match self.open_target(&args) {
                 Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),

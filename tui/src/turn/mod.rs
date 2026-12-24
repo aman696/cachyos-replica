@@ -7,6 +7,7 @@ mod context;
 mod edits;
 mod first_look;
 mod gate;
+mod own_check;
 mod goal;
 mod gui;
 mod guard;

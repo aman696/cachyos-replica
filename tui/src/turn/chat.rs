@@ -1,6 +1,6 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
-use super::edits::{Edits, RUN_A_CHECK};
+use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::guard::{LoopGuard, REPEATED};
@@ -109,7 +109,7 @@ impl ChatTurn<'_> {
     }
 
     /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
-    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>) -> Result<Option<String>, String> {
+    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>, tools: &mut Tools) -> Result<Option<String>, String> {
         let mut text = text.trim().to_string();
         if text.is_empty() {
             if self.cancel.load(Ordering::SeqCst) {
@@ -149,6 +149,13 @@ impl ChatTurn<'_> {
             let _ = self.tx.send(TurnEvent::Token(note.clone()));
             text.push_str(note.trim_end());
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) {
+            match self.own_check(&text, tools) {
+                Some(true) => return Ok(Some(text)),
+                Some(false) => return Ok(None),
+                None => {}
+            }
+        }
         if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask(&text) {
             let _ = self.tx.send(TurnEvent::Retract);
             let _ = self.tx.send(TurnEvent::Activity("code changed without a check; asking Qwen to run one".into()));
@@ -157,6 +164,34 @@ impl ChatTurn<'_> {
             return Ok(None);
         }
         Ok(Some(text))
+    }
+
+    /// Changed code that was not run: kestrel runs the project's usual check. Some(true): it passed, so the answer stands.
+    /// Some(false): it failed, and Qwen has to go on. None: there is no such check, or it said nothing.
+    fn own_check(&mut self, answer: &str, tools: &mut Tools) -> Option<bool> {
+        // in a chat that downloaded files a check could run them, and there the user is only asked for commands that name one
+        if !super::lock(&super::consent::WEB_SEEN).downloads.is_empty() {
+            return None;
+        }
+        let top = self.cfg.work_dir();
+        let agent = crate::agent::Agent::new(top.clone());
+        let command = self.edits.own_check(|p| agent.path(p), &top)?;
+        let c = engine::ToolCall { id: format!("check{}", self.msgs.len()), name: "bash".into(), arguments: json::Val::Obj([("command".to_string(), json::Val::Str(command))].into()).to_json() };
+        let _ = self.tx.send(TurnEvent::Activity("code changed: kestrel runs the project's check".into()));
+        let result = self.run_call(&c, false, tools);
+        if self.cancel.load(Ordering::SeqCst) || !super::own_check::says_something(&result) {
+            return None;
+        }
+        if !result.starts_with("Error") {
+            return Some(true);
+        }
+        let _ = self.tx.send(TurnEvent::Retract);
+        self.msgs.push(crate::web::assistant_calls_msg(answer, std::slice::from_ref(&c)));
+        self.msgs.push(crate::web::tool_result_msg(&c, &result));
+        self.msgs.push(engine::msg("user", CHECK_FAILED));
+        self.did.note(&c, &result);
+        self.edits.keep(answer);
+        Some(false)
     }
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
@@ -403,7 +438,7 @@ fn ask_until_done(
             .map_err(|e| if e == "timed out" { format!("Qwen reply timed out after {}s", REPLY_SECS) } else { e })?;
         let (text, calls) = (reply.answer, reply.calls);
         if calls.is_empty() {
-            let Some(text) = turn.check_reply(&text, last, unread)? else { continue };
+            let Some(text) = turn.check_reply(&text, last, unread, tools)? else { continue };
             let whole = turn.rewrites == 0 && !last && qwen.written.get() < ANSWER_MAX + think.budget();
             let Some(prompt) = check.filter(|_| whole) else { return Ok(text) };
             let unsure = reply.confidence.is_some_and(|c| c.low_confidence());
