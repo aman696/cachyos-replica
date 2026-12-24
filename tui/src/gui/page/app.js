@@ -739,6 +739,18 @@ function doing() {
   return b?.k === 'answer' ? 'writing' : b?.k === 'thinking' ? 'thinking' : b?.k === 'stage' ? b.label : b?.k === 'step' || b?.k === 'log' ? b.text : 'working';
 }
 
+/** Percent before compacting. null: not counted yet. */
+const contextLeft = () => S.context ? Math.max(0, Math.floor(100 * (1 - S.context.used / S.context.limit))) : null;
+function showContext() {
+  const n = x => x.toLocaleString('en'), c = S.context;
+  const d = dialog('Context of this chat', [
+    h('p', {}, c ? `${n(c.used)} of ${n(c.limit)} tokens are used, ${contextLeft()} % is left.` : 'It is counted again with the next answer.'),
+    h('p', {}, S.compacted ? `Compacted ${plural(S.compacted, 'time')} so far.` : 'Not compacted so far.'),
+    h('p', {}, `When it is full, kestrel sums up the older part of the chat by itself and goes on.${allTools() ? ' The saved chat stays whole.' : ''}`)],
+  [h('button.btn', { disabled: !!S.busy || !S.turns, onclick: () => { d.close(); run('/compact'); } }, 'Sum up now')]);
+}
+$('context').onclick = showContext;
+
 let hintDoes = null;
 function renderPerch() {
   $('mode').replaceChildren(h('i.dot'), h('b', {}, modeName(S.mode)), LIMITS[S.tools] ? ', ' + LIMITS[S.tools] : '');
@@ -751,9 +763,13 @@ function renderPerch() {
   $('model').textContent = S.model;
   $('think').hidden = vm();                 // the VM has its own setting
   $('think').textContent = 'Thinking ' + S.think;
-  const full = S.context?.limit ? Math.round(100 * S.context.used / S.context.limit) : 0;
+  const left = contextLeft(), context = [left !== null && `Context ${left} % left`, S.compacted && `compacted ${S.compacted}×`].filter(Boolean).join(', ');
+  $('context').hidden = !context || !!S.no_model;
+  $('context').textContent = context.replace(/^c/, 'C');
+  $('context').title = 'How much room this chat has before kestrel sums up its older part';
+  $('context').classList.toggle('low', left !== null && left < 20);
   const [text, does] = S.switching ? [] : S.no_model ? ['No model is running. Choose one', () => openMenu(MODELS)] : S.engine_ok === false ? ['The model does not answer', status]
-    : full > 70 ? [`Context ${full} % full, sum up`, () => run('/compact')] : [];
+    : [];
   hintDoes = does;
   $('hint').hidden = !text;
   $('hint').textContent = text || '';

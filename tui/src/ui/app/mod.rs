@@ -28,7 +28,7 @@ use crate::clipboard::Clipboard;
 use crate::handoff::Draft;
 use crate::harness::Turn;
 use crate::markdown::Theme;
-use crate::turn::{Config, Past, StageState, TurnEvent};
+use crate::turn::{compact_limit, Config, Past, StageState, TurnEvent};
 use crate::undo::Snapshot;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -95,7 +95,10 @@ pub struct App {
     /// First line shown of a question that is too long for the screen.
     pub confirm_scroll: usize,
     pub show_thinking: bool,
+    /// Tokens of the last request and of its reply, and the seconds of writing. None: not counted since the chat changed.
     pub last_usage: Option<(u64, u64, f64)>,
+    /// How often the older part of this chat became a summary.
+    pub compacted: usize,
     pub engine_ok: bool,
     pub quit: bool,
     pub last_route: String,
@@ -161,6 +164,7 @@ impl App {
             confirm_scroll: 0,
             show_thinking: false,
             last_usage: None,
+            compacted: 0,
             engine_ok: true,
             quit: false,
             last_route: "auto".into(),
@@ -207,9 +211,23 @@ impl App {
         self.chat_no += 1;
         self.asked.clear();
         self.left_out = 0;
+        self.last_usage = None;
+        self.compacted = 0; // a resumed chat has its turns again, not the summary
         self.cfg.past = Past::New;
         self.zones.retain(|z| z.0 < self.blocks.len());
         self.zones.push((self.blocks.len(), self.cfg.chat));
+    }
+
+    /// Tokens in use and those that start compacting, counted as `turn/chat.rs` does.
+    pub fn context(&self) -> Option<(u64, u64)> {
+        self.last_usage.map(|(prompt, reply, _)| (prompt + reply, compact_limit(&self.cfg) as u64))
+    }
+
+    /// For the terminal and `/status`: what is left before compacting, and how often that has happened.
+    pub fn context_label(&self) -> String {
+        let left = self.context().map(|(used, limit)| format!("{}% left", limit.saturating_sub(used) * 100 / limit.max(1)));
+        let times = (self.compacted > 0).then(|| format!("compacted {}×", self.compacted));
+        [left, times].into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 
     /// An empty screen, for a new or resumed chat.
@@ -358,6 +376,8 @@ impl App {
             TurnEvent::Compacted { turns, summary } => {
                 self.compact_asked(turns);
                 crate::compact::apply(&mut self.history, turns, &summary);
+                self.compacted += 1;
+                self.last_usage = None; // the next request counts the shorter chat
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
             TurnEvent::Unfinished(t) => self.history.push(t),

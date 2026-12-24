@@ -172,7 +172,8 @@ impl Wire {
         let null = || "null".to_string();
         // of a chat that is over they would say nothing about the new one
         let (tor, tor_ready) = v.tor.json();
-        let usage = app.last_usage.filter(|_| app.busy || !app.history.is_empty());
+        let counted = app.busy || !app.history.is_empty();
+        let usage = app.last_usage.filter(|_| counted);
         vec![
             ("model", text(&cfg.engine.name)),
             ("engine_ok", app.engine_ok.to_string()),
@@ -189,7 +190,8 @@ impl Wire {
             ("busy", app.busy.to_string()),
             ("switching", app.switching.as_deref().map_or_else(null, text)),
             ("stopping", v.stopping.to_string()),
-            ("context", usage.map_or_else(null, |u| format!(r#"{{"used":{},"limit":{}}}"#, u.0, cfg.engine.ctx))),
+            ("context", app.context().filter(|_| counted).map_or_else(null, |(used, limit)| format!(r#"{{"used":{},"limit":{}}}"#, used, limit))),
+            ("compacted", app.compacted.to_string()),
             ("speed", usage.filter(|u| u.2 > 0.0).map_or_else(null, |u| num(u.1 as f64 / u.2))),
             ("undo", app.undos().to_string()),
             ("turns", app.history.len().to_string()),
@@ -401,7 +403,8 @@ pub mod tests {
         assert_eq!((b.page.texts("answer"), b.page.texts("user")), (vec!["First", "right"], vec!["why red"]));
         assert_eq!(RENDERED.get(), n, "the end of an answer changes nothing in its HTML");
         assert_eq!(b.page.state["speed"].as_f64(), Some(100.0));
-        assert_eq!(b.page.state["context"].get("used").and_then(Val::as_u64), Some(900));
+        assert_eq!(b.page.state["context"].get("used").and_then(Val::as_u64), Some(950));
+        assert_eq!(b.page.state["context"].get("limit").and_then(Val::as_u64), Some(50_000), "where compacting starts, not the size of the model");
     }
 
     #[test]
@@ -502,6 +505,7 @@ pub mod tests {
         b.app.start_job();
         b.app.apply(TurnEvent::Compacted { turns: 1, summary: "SUM".into() });
         b.apply(TurnEvent::Idle);
+        assert_eq!((b.page.state["compacted"].as_u64(), &b.page.state["context"]), (Some(1), &Val::Null));
         assert_eq!((turns(&b), b.page.state["regenerate"].as_bool()), (vec![None, Some(4)], Some(true)));
         b.app.send_line("/mode auto").unwrap();
         b.sync();

@@ -19,7 +19,7 @@ mod steps;
 mod testutil;
 mod verify;
 
-pub use context::{compact_now, handoff_now};
+pub use context::{compact_limit, compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;

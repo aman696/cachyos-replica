@@ -253,7 +253,7 @@ class Kestrel:
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
                   "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
-                  "context": None, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False}
+                  "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False}
         self.blocks, self.number = [], 0
 
     def numbered(self, block):
@@ -328,7 +328,7 @@ class Kestrel:
         except InterruptedError:
             return
         ended = self.blocks[-1]["k"] == "answer"
-        done = dict(regenerate=ended, turns=self.s["turns"] + ended, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 131072}, speed=98.1)
+        done = dict(regenerate=ended, turns=self.s["turns"] + ended, context={"used": (self.s["context"] or {"used": 0})["used"] + 6400, "limit": 50000}, speed=98.1)
         with self.lock:
             if self.job != job:
                 return
@@ -427,7 +427,7 @@ class Kestrel:
                     {"k": "step", "text": "read src/filter.py", "ok": True}, {"k": "step", "text": "$ python3 -m pytest -q", "ok": False}, {"k": "step", "text": "$ python3 src/filter.py", "ok": True}]
             if name in ("long", "work", "confirm", "made", "switch", "side", "nomodel"):
                 self.finished("I need a low-pass for the ADC of my ESP32, about 1 kHz. Which parts?", LONG, *work)
-                s.update(context={"used": 31200, "limit": 131072}, speed=98.1)
+                s.update(context={"used": 31200, "limit": 50000}, speed=98.1)
             if name in ("work", "made"):
                 s["undo"] = 1
                 self.finished("Put the right values into filter.py", "The corner is right now: **995 Hz** instead of 1592 Hz.", {"k": "step", "text": "edit src/filter.py", "ok": True}, {"k": "diff", "text": DIFF})
@@ -442,7 +442,7 @@ class Kestrel:
                 self.finished("Make a clock as a web page, a drawing of the filter and a table of the sweep", "Three files are ready:\n\n- `clock.html`, a clock with a hand for the seconds\n- `low-pass.svg`, the circuit\n- `sweep.csv`, the loss from 10 Hz to 100 kHz\n\nThe core of the page:\n\n```html\n<time id=\"t\">00:00:00</time>\n<script>setInterval(tick, 1000)</script>\n```",
                               *[{"k": "step", "text": "write " + n, "ok": True, "artifact": a} for a, n in (("a1", "clock.html"), ("a2", "low-pass.svg"), ("a3", "sweep.csv"), ("a4", "bode.png"))])
             if name in ("vm", "dark"):
-                s.update(mode="dark" if name == "dark" else "auto", computer_use=False, abliterated=True, model="abliterated", context={"used": 9100, "limit": 131072}, speed=91.0)
+                s.update(mode="dark" if name == "dark" else "auto", computer_use=False, abliterated=True, model="abliterated", context={"used": 9100, "limit": 50000}, speed=91.0)
                 if name == "dark":
                     self.pages()
                     self.finished("Which newspapers run a SecureDrop page?", VM_ANSWER, *[{"k": "stage", "label": l, "state": "done"} for l in ("Chose the dark web", "Searched 2 times", "Read 10 pages", "Checked the notes")], links=False)
@@ -469,6 +469,7 @@ class Kestrel:
                 for i in range(40):
                     self.finished(f"Question {i + 1}: what about the corner at {i + 1} kHz?", LONG if i % 4 == 0 else f"At {i + 1} kHz use `C = {round(100 / (i + 1), 1)} nF`.", *work[:3])
                 self.blocks = self.blocks[-200:]
+                s.update(context={"used": 43100, "limit": 50000}, compacted=2, speed=98.1)
         self.push(self.full())
 
     # ---- requests
@@ -611,7 +612,7 @@ class Kestrel:
         self.job += 1
         self.blocks = []
         self.push({"t": "blocks", "from": 0, "blocks": []})
-        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, speed=None)
+        self.set(artifacts=[], tor=None, regenerate=False, turns=0, undo=0, busy=False, queued=[], context=None, compacted=0, speed=None)
 
     def get(self, what, a):
         full = self.s["mode"] == "chat" and self.s["tools"] == "full"

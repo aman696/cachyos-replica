@@ -170,9 +170,10 @@ fn header(app: &App, area: Rect, f: &mut Frame) {
         Span::styled(format!(" · {}", app.mode_label()), dim()),
     ]);
     f.render_widget(Paragraph::new(left), area);
-    if let Some((pt, ct, secs)) = app.last_usage {
-        let tps = if secs > 0.0 { ct as f64 / secs } else { 0.0 };
-        let right = Line::from(Span::styled(format!("ctx {:.1}k · {:.0} tok/s ", pt as f64 / 1000.0, tps), dim()));
+    let context = app.context_label();
+    if !context.is_empty() {
+        let speed = app.last_usage.filter(|u| u.2 > 0.0).map_or_else(String::new, |(_, ct, secs)| format!(" · {:.0} tok/s", ct as f64 / secs));
+        let right = Line::from(Span::styled(format!("ctx {}{} ", context, speed), dim()));
         f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
     }
 }
@@ -418,7 +419,18 @@ mod tests {
         let s = screen(&t);
         assert!(s.contains("Thinking…") && !s.contains("Thinking… ("), "{}", s);
         assert_eq!(s.matches(" 7s").count(), 1, "{}", s);
-        assert!(s.contains("74 tok/s"), "{}", s);
+        assert!(s.contains("ctx 96% left · 74 tok/s"), "{}", s);
+        app.apply(TurnEvent::Compacted { turns: 0, summary: "SUM".into() });
+        t.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(screen(&t).contains("ctx compacted 1× ") && !screen(&t).contains("% left"), "the old number is not that of the shorter chat");
+        app.apply(TurnEvent::Usage { prompt_tokens: 60_000, completion_tokens: 1, secs: 0.0 });
+        assert_eq!(app.context_label(), "0% left, compacted 1×");
+        assert!(app.status().contains(" | context=60001 of 50000 tokens before compacting | compacted=1"), "{}", app.status());
+        app.cfg.compact_at = 100_000;
+        assert_eq!(app.context_label(), "39% left, compacted 1×", "the limit of the model that runs");
+        app.apply(TurnEvent::Idle);
+        app.send_line("/clear").unwrap();
+        assert_eq!(app.context_label(), "", "a new chat");
     }
 
     #[test]

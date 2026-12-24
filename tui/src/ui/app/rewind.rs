@@ -23,6 +23,8 @@ pub(super) struct Asked {
     image: bool,
     /// The history before it, if the chat was compacted while this turn ran: the summary can tell of the turn itself.
     whole: Option<Vec<Turn>>,
+    /// `App::compacted` before it.
+    compacted: usize,
 }
 
 impl App {
@@ -35,7 +37,7 @@ impl App {
     /// The newest block is a question of this chat.
     pub(super) fn add_asked(&mut self, before: usize, saved: usize, image: bool) {
         self.asked_id += 1;
-        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, whole: None });
+        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, whole: None, compacted: self.compacted });
     }
 
     /// `start_turn` for `/see`.
@@ -120,6 +122,7 @@ impl App {
         let a = self.asked.swap_remove(i);
         self.asked.truncate(i);
         self.blocks.truncate(a.block);
+        self.compacted = a.compacted;
         match a.whole {
             // the questions before it count from the start of the whole history again
             Some(h) => {
@@ -264,9 +267,11 @@ mod tests {
         }
         save(&a, "q3", "x");
         finish(&mut a, "x");
+        assert_eq!(a.compacted, 2);
         assert_eq!((users(&a), shown(&a)), (vec![MARK, "q2", "q3"], vec![("q0", false), ("q1", false), ("q2", true), ("q3", true)]));
         a.rewind(turn(&a, "q3").unwrap()).unwrap();
         assert_eq!((users(&a), chat_file(&a)), (vec!["q0", "q1", "q2"], file));
+        assert_eq!(a.compacted, 0, "its summaries are gone, too");
         // the one before it still means the right place
         a.rewind(turn(&a, "q2").unwrap()).unwrap();
         assert_eq!((users(&a), chat_file(&a).lines().count()), (vec!["q0", "q1"], 2));

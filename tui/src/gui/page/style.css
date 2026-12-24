@@ -104,7 +104,8 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 #mode .dot { margin-right: 7px; vertical-align: 1px; }
 .dusk #mode b { color: var(--amber-ink); }
 #model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#quiet #hint { color: var(--accent); }
+#quiet #hint, #quiet #context.low { color: var(--accent); }
+#context { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 #quiet #stop { padding: 4px 12px; margin-left: 4px; border: 1px solid var(--edge); font-weight: 500; color: var(--ink); }
 #send { width: 32px; height: 32px; margin-left: 4px; border-radius: 9px; background: var(--fill); color: var(--on-accent); }
 #send:hover:not(:disabled) { background: color-mix(in srgb, var(--fill) 86%, #000); color: var(--on-accent); }

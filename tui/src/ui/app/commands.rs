@@ -145,6 +145,10 @@ impl App {
             self.history.len(),
             mem_available_mib()
         );
+        if let Some((used, limit)) = self.context() {
+            s.push_str(&format!(" | context={} of {} tokens before compacting", used, limit));
+        }
+        s.push_str(&format!(" | compacted={}", self.compacted));
         for (on, name) in [(self.cfg.computer_use, "computer-use"), (self.cfg.low_ram, "low-ram")] {
             if on {
                 s.push_str(&format!(" | {}=on", name));

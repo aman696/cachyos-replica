@@ -11,7 +11,8 @@ use crate::{compact, engine, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-pub(super) fn compact_limit(cfg: &Config) -> usize {
+/// Tokens in use that start compacting.
+pub fn compact_limit(cfg: &Config) -> usize {
     match cfg.compact_at {
         0 => compact::COMPACT_AT, // leaves room for the longest reply
         n => n,
