@@ -7,6 +7,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel: the screen and `kestrel gui` open at once, and the model loads behind them. You can write, attach files and use commands that need no model; messages wait and are sent when it is ready. A line says how many GB are read and how long it took the last time. If the start fails or you cancel it, kestrel stays open and gives your messages back.
 - kestrel: `--keep 30m` (or `KESTREL_KEEP`, or `keep` in `settings.toml`) keeps the model loaded after the last kestrel is closed, so that the next one is ready at once. Off by default. It ends by itself after that time, on battery, when less than 4 GiB of RAM stay free, and with `kestrel stop`.
 - `kestrel setup` finds the optional parts (pictures, OCR, voice, finding by meaning, computer use, search, VMs), tries each one and turns on what you say yes to, in `settings.toml` in kestrel's data folder. `--check` only shows them, and `/setup` shows them in a chat. Environment variables still win.
 - kestrel, computer use: a window that is read again gives Qwen only what changed, which saves room in its context (`full: true` for all of it).

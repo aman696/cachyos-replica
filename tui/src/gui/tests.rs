@@ -264,6 +264,37 @@ fn messages_wait_while_qwen_works_and_start_in_order() {
 }
 
 #[test]
+fn the_page_works_while_the_first_model_loads() {
+    let (port, log) = mock_server_log(vec![reply(&["one"], 0), reply(&["two"], 0)]);
+    let (fake, go) = Fake::loading();
+    let (desk, fake, _) = session(Config { port, ..laptop("first") }, fake, &AtomicBool::new(false), |c| {
+        c.until("the start", |p| p.state.get("starting") == Some(&Val::Bool(true)));
+        assert_eq!((ok(c.send("first")), ok(c.send("second")), ok(c.send("/think high"))), (OK, OK, OK));
+        let no = c.send("/compact");
+        assert!(no.0 == 409 && error(&no).contains("needs the model"), "{:?}", no);
+        c.catch_up();
+        assert_eq!((waiting(&c.page).len(), c.page.texts("user").len()), (2, 0), "nothing is asked before the model is there");
+        go.store(true, Ordering::SeqCst);
+        c.until("both answers", |p| p.texts("answer") == ["one", "two"] && p.state["busy"] == Val::Bool(false));
+        assert_eq!(c.page.state["starting"], Val::Bool(false));
+    });
+    assert_eq!((log.lock().unwrap().len(), desk.app.history.len()), (2, 2));
+    assert!(fake.now.is_some());
+}
+
+#[test]
+fn a_cancelled_first_start_sends_nothing() {
+    let (port, log) = mock_server_log(vec![reply(&["never"], 0)]);
+    let (desk, fake, _) = session(Config { port, ..laptop("firststop") }, Fake::loading().0, &AtomicBool::new(false), |c| {
+        c.send("hello");
+        c.act(r#"{"do":"stop"}"#);
+        c.until("the end", |p| p.state.get("no_model") == Some(&Val::Bool(true)) && p.state["busy"] == Val::Bool(false));
+        assert!(waiting(&c.page).is_empty() && c.page.texts("user").is_empty());
+    });
+    assert!(log.lock().unwrap().is_empty() && fake.now.is_none() && desk.app.history.is_empty());
+}
+
+#[test]
 fn stopping_and_clearing_empty_the_queue() {
     for how in [r#"{"do":"stop"}"#, r#"{"do":"send","text":" /stop "}"#, r#"{"do":"clear_queue"}"#] {
         let (port, log) = mock_server_log(vec![reply(&["a"; 10], 100), reply(&["never"], 0)]);

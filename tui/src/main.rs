@@ -93,12 +93,14 @@ fn check_engine(port: u16, model: &engine::Model) -> ! {
     }
 }
 
-/// Use the running Qwen or start it; ends kestrel when there is none to use.
+/// This kestrel's share in the engine. Without a screen or page it uses the running Qwen or starts it now, and ends kestrel
+/// when there is none to use.
 fn attach_engine(cfg: &Config) -> engine::EngineUse {
     let mut qwen = engine::EngineUse::new(cfg.port, engine::qwen_dir(), env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
-    // The llama-server models are read from a slow drive.
-    let wait_s = if cfg.engine.is_llama_server() { 300 } else { 150 };
-    let init_res = qwen.attach(&cfg.engine, cfg.low_ram, cfg.restart, wait_s, &STOP_REQUESTED, &mut |s| {
+    if cfg.gui || is_screen(cfg) {
+        return qwen; // the screen is there at once, and the model starts behind it (ui/work.rs)
+    }
+    let init_res = qwen.attach(&cfg.engine, cfg.low_ram, cfg.restart, model::start_limit(&cfg.engine), &STOP_REQUESTED, &mut |s| {
         note(s);
     });
     if let Err(why) = init_res {

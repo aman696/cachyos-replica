@@ -738,7 +738,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** What Qwen does now, in a few words. */
 function doing() {
-  if (S.switching) return `starting ${S.switching}`;
+  if (S.switching) return S.starting ? 'loading the model' : `starting ${S.switching}`;
   if (S.confirm) return 'waiting for your OK';
   const b = slots.at(-1)?.b;
   return b?.k === 'answer' ? 'writing' : b?.k === 'thinking' ? 'thinking' : b?.k === 'stage' ? b.label : b?.k === 'step' || b?.k === 'log' ? b.text : 'working';
@@ -785,7 +785,7 @@ function renderPerch() {
   bird.classList.toggle('leans', !!S.confirm);
   bird.classList.toggle('ruffled', error);
   document.body.classList.toggle('busy', on);
-  input.placeholder = S.switching ? '' : goalOn() ? 'Add something for the next step' : on ? 'Write the next message' : goalNeeds() ? (ASKS.test(S.goal.why) ? 'Answer Qwen here' : 'Tell Qwen what to change') : 'Ask, or / for everything';
+  input.placeholder = S.starting ? 'Write already; it is sent when the model is ready' : S.switching ? '' : goalOn() ? 'Add something for the next step' : on ? 'Write the next message' : goalNeeds() ? (ASKS.test(S.goal.why) ? 'Answer Qwen here' : 'Tell Qwen what to change') : 'Ask, or / for everything';
   $('stop').hidden = !on && !goalOn();
   $('stop').textContent = S.switching ? 'Cancel' : 'Stop';
   $('stop').title = goalOn() ? 'Stop now and pause the goal (Esc)' : 'Esc';
@@ -899,8 +899,10 @@ menu.addEventListener('cancel', e => e.preventDefault());
 menu.addEventListener('click', e => { if (e.target === menu) menu.close(); });
 menu.addEventListener('close', () => { clearTimeout(findTimer); go = false; fillNo++; $('rows').replaceChildren(); });
 
-const wait = () => S.busy && { text: 'Qwen is working. Stop it or wait to change this.' };
-const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: S.busy, run: () => k !== now && run(`/${cmd} ${k}`) }));
+/** Something runs that this must not disturb. While the first model loads, all that needs no model works. */
+const blocked = () => !!S.busy && !S.starting;
+const wait = () => blocked() && { text: 'Qwen is working. Stop it or wait to change this.' };
+const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: blocked(), run: () => k !== now && run(`/${cmd} ${k}`) }));
 const modeRows = () => Object.entries(MODES).map(([k, m]) => ({ name: k === 'auto' ? 'VM, picks by itself' : m[0], note: m[1], on: S.mode === k, off: S.busy || (k !== 'chat' && S.tools !== 'full'), keys: 'mode ' + k, run: () => setMode(k) }));
 
 const WHERE = { find: 'Where Qwen works', rows: q => [wait(), ...hits(modeRows(), q), S.tools !== 'full' && { text: 'This session was started with --tools, which works in laptop mode only.' }] };
@@ -924,9 +926,9 @@ const MORE = {
     !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
     { name: allThinking ? 'Hide all thinking' : 'Show all thinking', value: 'Alt+T', run: toggleThinking },
     { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: S.busy, run: () => run('/compact') },
-    !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: S.busy, run: () => run('/diff') },
-    !vm() && { name: 'Undo the last file changes', keys: 'undo', off: S.busy || !S.undo, run: () => run('/undo') },
-    !vm() && { name: 'Open the last result again', keys: 'open', off: S.busy, run: () => run('/open') },
+    !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: blocked(), run: () => run('/diff') },
+    !vm() && { name: 'Undo the last file changes', keys: 'undo', off: blocked() || !S.undo, run: () => run('/undo') },
+    !vm() && { name: 'Open the last result again', keys: 'open', off: blocked(), run: () => run('/open') },
     allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
     { name: 'Speak instead of typing', value: 'Alt+V', keys: 'voice microphone dictate', gap: !allTools(), run: speak },
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
@@ -934,8 +936,8 @@ const MORE = {
     canCheck() && { name: 'Check my public footprint…', note: 'What anybody can find about you on the web', keys: 'footprint osint privacy search me', gap: true, off: S.busy, run: footprint },
     canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: S.busy, run: () => run('/footprint list') },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
-    allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: S.busy, run: () => deleteChat() },
-    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', gap: true, off: S.busy, run: () => run('/setup') },
+    allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: blocked(), run: () => deleteChat() },
+    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', gap: true, off: blocked(), run: () => run('/setup') },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
 };
 const mainRows = () => [
@@ -1199,7 +1201,7 @@ let sending = false;
 function fit() {
   const send = $('send'), word = S.busy ? 'Queue' : 'Send';
   send.disabled = !(input.value.trim() || files.length);
-  send.hidden = !!S.switching || !!S.busy && send.disabled;     // beside Stop only when there is something to send
+  send.hidden = !!S.switching && !S.starting || !!S.busy && send.disabled;     // beside Stop only when there is something to send
   send.title = S.busy ? word : 'Send (Enter)';
   send.setAttribute('aria-label', word);
   input.style.height = 'auto';
@@ -1231,15 +1233,15 @@ async function submit() {
   if (/^\/stop$/i.test(text)) { setInput(''); return stop(); }
   if (voice.state !== 'off') return say('Not sent: what you say is not in the input yet.');
   if (/^\/voice$/i.test(text)) { setInput(''); return speak(); }
-  if (S.switching) return say('Send it when the model is ready. Your text stays here.');
+  if (S.switching && !S.starting) return say('Send it when the model is ready. Your text stays here.');
   if (files.some(f => f.state === 'loading')) return say('A file is still on its way.');
   if (/^\/(quit|exit|q)$/i.test(text)) { setInput(''); return quit(); }
   // one picture alone is described at once; of several, or with other files, Qwen looks at each itself
-  const pic = files.length === 1 && files[0].image ? files[0] : null, rest = pic ? '' : files.map(f => f.token).join(' ');
+  const pic = files.length === 1 && files[0].image && !S.starting ? files[0] : null, rest = pic ? '' : files.map(f => f.token).join(' ');
   if (files.some(f => f.image) && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   const laptop = S.mode === 'chat';  // before a /mode changes it
-  const waits = !!S.busy && !GOAL_NOW.test(text);     // then kestrel queues it, and the reader stays where they are
+  const waits = !!S.busy && !GOAL_NOW.test(text) && !(S.starting && /^\//.test(text));     // then kestrel queues it, and the reader stays where they are
   sending = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
@@ -1252,7 +1254,7 @@ async function submit() {
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];
     showFiles();
-    if (waits) $('live').textContent = goalOn() ? 'Your message waits for the next step.' : 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
+    if (waits) $('live').textContent = goalOn() ? 'Your message waits for the next step.' : S.starting ? 'Your message waits for the model.' : 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
     say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
@@ -1526,7 +1528,7 @@ function day(d) {
 const when = t => { const d = date(t); return isNaN(d) ? String(t) : `${day(d)} ${clock(d)}`; };
 
 const chatRow = withDay => c => ({
-  name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: S.busy,
+  name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: blocked(),
   async run() { if (await act({ do: 'resume', name: c.name })) { follow = true; toBottom(); } },
   bin: () => deleteChat(c.name),
 });

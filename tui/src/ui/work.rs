@@ -4,13 +4,13 @@
 
 use super::app::{Action, App};
 use super::catchup::CatchUp;
-use crate::engine::{self, Model, SwitchFailed};
+use crate::engine::{self, progress, Model, SwitchFailed};
 use crate::handoff::Draft;
 use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Page, TurnEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub enum Job {
     Compact,
     Handoff(Box<Draft>),
     Switch(Model),
+    /// The first model of this kestrel. The bool: --restart.
+    First(Model, bool),
     /// A round of the goal that no message of the user starts.
     Round,
     Footprint(Box<crate::footprint::Ask>),
@@ -71,6 +73,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             Job::See(p, _) => app.start_see(p),
             Job::Compact | Job::Handoff(_) | Job::Footprint(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
+            Job::First(m, _) => app.start_first(m),
             Job::Round => app.start_round(),
         }
         self.catchup.pause();
@@ -89,6 +92,7 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             Some(Job::Compact) => self.start_compact(app),
             Some(Job::Handoff(d)) => self.start_handoff(app, d),
             Some(Job::Switch(m)) => self.start_switch(app, m),
+            Some(Job::First(m, restart)) => self.start_first(app, m, restart),
             Some(Job::Footprint(a)) => self.start_footprint(app, a),
             None => {}
         }
@@ -102,6 +106,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
                 let now = (!app.cfg.no_model).then(|| app.cfg.engine.clone());
                 let res = Err(SwitchFailed { why: "Cancelled".into(), running: now.clone().map(Box::new) });
                 app.end_switch(&Switched { want, res, now });
+            }
+            Some(Job::First(want, _)) => {
+                app.end_switch(&Switched { want, res: Err(SwitchFailed { why: "Cancelled".into(), running: None }), now: None });
             }
             Some(_) => app.apply(TurnEvent::Error("stopped".into())),
         }
@@ -164,6 +171,45 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         }));
     }
 
+    /// The screen or the page has just opened. Loads the model if there is none yet.
+    pub fn load_first(&mut self, app: &mut App) {
+        if self.engine.lock().unwrap_or_else(PoisonError::into_inner).current().is_none() {
+            let (m, restart) = (app.cfg.engine.clone(), app.cfg.restart);
+            self.begin(app, Job::First(m, restart));
+        }
+    }
+
+    fn start_first(&mut self, app: &App, want: Model, restart: bool) {
+        let (engine, how, port, tx, c) = (self.engine, (app.cfg.low_ram, restart), app.cfg.port, self.tx.clone(), self.new_cancel());
+        self.switch = Some(self.sc.spawn(move || {
+            let (over, name, t0) = (AtomicBool::new(false), want.name.clone(), Instant::now());
+            let data = crate::settings::data_dir().filter(|_| !cfg!(test));
+            thread::scope(|sc| {
+                sc.spawn(|| {
+                    let last = data.as_deref().and_then(|d| progress::last_start(d, &name));
+                    let next = || {
+                        let end = Instant::now() + progress::EVERY;
+                        while Instant::now() < end && !over.load(Ordering::SeqCst) {
+                            thread::sleep(FRAME);
+                        }
+                        !over.load(Ordering::SeqCst) && !c.load(Ordering::SeqCst)
+                    };
+                    while next() {
+                        let _ = tx.send(TurnEvent::Loading(progress::describe(progress::read_so_far(port), last)));
+                    }
+                });
+                let done = model::first(engine, want, how, &c, &mut |s| {
+                    let _ = tx.send(TurnEvent::Log(s.to_string()));
+                });
+                over.store(true, Ordering::SeqCst);
+                if let (Ok(true), Some(d), Some(bytes)) = (&done.res, &data, progress::read_so_far(port)) {
+                    progress::keep_start(d, &name, progress::Start { bytes, secs: t0.elapsed().as_secs() });
+                }
+                done
+            })
+        }));
+    }
+
     /// The result of a switch that has just ended.
     pub fn switched(&mut self) -> Option<Switched> {
         let h = self.switch.take_if(|h| h.is_finished())?;
@@ -220,11 +266,16 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         }
         if let Some(done) = switched {
             self.cancel = None;
+            let first = app.starting;
             app.end_switch(&done);
             r.changed = true;
             if self.quit_after_stop {
                 r.leave = true;
                 return r;
+            }
+            // what the user wrote meanwhile; after a failure it goes back into the input line below
+            if first && done.res.is_ok() {
+                self.start_queued(app);
             }
         }
         if ended_well {

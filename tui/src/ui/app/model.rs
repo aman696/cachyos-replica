@@ -32,6 +32,42 @@ impl App {
         self.switch_stage(format!("Switching to {}", want.name), StageState::Running);
     }
 
+    /// The screen is there and the first model is not. The caller starts the worker.
+    pub fn start_first(&mut self, want: &Model) {
+        self.start_job();
+        (self.switching, self.starting) = (Some(want.name.clone()), true);
+        self.first_stage("starting the engine");
+    }
+
+    /// `how`: how far it is.
+    pub fn first_stage(&mut self, how: &str) {
+        if let Some(name) = self.switching.clone().filter(|_| self.starting) {
+            self.switch_stage(format!("Loading the model {}: {}", name, how), StageState::Running);
+        }
+    }
+
+    /// The commands that work while the first model loads: they need no model and change nothing that it depends on.
+    pub fn works_without_model(text: &str) -> bool {
+        const FREE: [&str; 15] = ["help", "status", "setup", "memory", "dossier", "resume", "think", "profile", "clear", "diff", "undo", "copy", "open", "terminals", "schedule"];
+        super::keys::command(text).is_some_and(|(cmd, arg)| {
+            let cmd = cmd.to_ascii_lowercase();
+            let arg = arg.trim();
+            (FREE.contains(&cmd.as_str()) && !(cmd == "schedule" && arg.starts_with("run"))) || (cmd == "model" && arg.is_empty())
+        })
+    }
+
+    fn end_first(&mut self, done: &Switched) {
+        let secs = self.busy_t0.elapsed().as_secs();
+        self.cfg.no_model = done.now.is_none();
+        match &done.res {
+            Ok(_) => self.switch_stage(format!("The model {} is ready ({}s)", done.want.name, secs), StageState::Done),
+            Err(e) => {
+                self.switch_stage(format!("The model {} is not loaded ({}s)", done.want.name, secs), StageState::Failed);
+                self.push(Block::Error(crate::sanitize::clean(&format!("{}. kestrel has no model now. /model NAME starts one.", e.why.trim_end_matches('.')))));
+            }
+        }
+    }
+
     fn switch_stage(&mut self, label: String, state: StageState) {
         self.apply(TurnEvent::Stage { id: STAGE, label, state });
     }
@@ -39,6 +75,9 @@ impl App {
     /// Esc. The engine then starts the previous model again.
     pub(super) fn cancel_switch(&mut self) {
         let Some(name) = &self.switching else { return };
+        if self.starting {
+            return self.switch_stage(format!("Loading the model {} — cancelled", name), StageState::Running);
+        }
         let back = if self.cfg.no_model { String::new() } else { format!(", going back to {} (esc again: no model)", self.cfg.engine.name) };
         self.switch_stage(format!("Switching to {} — cancelled{}", name, back), StageState::Running);
     }
@@ -46,6 +85,9 @@ impl App {
     pub fn end_switch(&mut self, done: &Switched) {
         self.switching = None;
         self.busy = false;
+        if std::mem::take(&mut self.starting) {
+            return self.end_first(done);
+        }
         let secs = self.busy_t0.elapsed().as_secs();
         let (label, state) = match done.res {
             Ok(_) => (format!("Switched to {} ({}s)", done.want.name, secs), StageState::Done),
@@ -62,6 +104,7 @@ impl App {
     pub fn busy_hint(&self) -> Option<&'static str> {
         let text = self.input.trim();
         match self.busy && !text.is_empty() {
+            true if self.starting => None,
             true if self.switching.is_some() => Some("send it when the model is ready"),
             true if text.split_whitespace().next() == Some("/model") => Some("/model: wait for the answer, or press esc first"),
             _ => None,
@@ -85,6 +128,45 @@ mod tests {
         let Action::Switch(m) = enter(a, &format!("/model {}", name)) else { panic!("{}", last(a)) };
         a.start_switch(&m);
         *m
+    }
+
+    fn done(res: Result<bool, SwitchFailed>, now: Option<Model>) -> Switched {
+        Switched { want: Model::default(), res, now }
+    }
+
+    #[test]
+    fn the_screen_works_while_the_first_model_loads() {
+        let mut a = fake(false, true, "first");
+        a.start_first(&Model::default());
+        a.apply(TurnEvent::Loading("6.1 of 13.4 GB read".into()));
+        assert!(a.busy && last(&a).contains("Loading the model qwen: 6.1 of 13.4 GB read"), "{}", last(&a));
+        assert_eq!(enter(&mut a, "/think high"), Action::None);
+        assert_eq!(a.cfg.think.name(), "high");
+        for t in ["/compact", "/model miro", "/mode auto", "/see", "/schedule run x", "/footprint x"] {
+            assert_eq!(enter(&mut a, t), Action::None, "{}", t);
+            assert!(a.notice.take().is_some_and(|n| n.contains("needs the model")) && a.input == t, "{}", t);
+        }
+        enter(&mut a, "/goal x");
+        assert!(a.notice.take().is_some_and(|n| n.contains("when the model is ready")));
+        a.input.clear();
+        assert_eq!(enter(&mut a, "hello"), Action::None);
+        assert_eq!((a.queued().len(), a.input.as_str()), (1, ""));
+        a.end_switch(&done(Ok(true), Some(Model::default())));
+        assert!(!a.busy && !a.starting && !a.cfg.no_model);
+        assert_eq!(a.next_queued().as_deref(), Some("hello"));
+        a.apply(TurnEvent::Loading("late".into()));
+        assert!(!last(&a).contains("late"));
+    }
+
+    #[test]
+    fn a_first_model_that_does_not_start_leaves_the_screen_open() {
+        let mut a = fake(false, true, "firstbad");
+        a.start_first(&Model::default());
+        a.begin_stop();
+        assert!(a.blocks.iter().any(|b| matches!(b, Block::Stage { label, .. } if label.ends_with("cancelled"))));
+        a.end_switch(&done(Err(SwitchFailed { why: "Cancelled".into(), running: None }), None));
+        assert!(a.cfg.no_model && !a.starting && !a.busy && is_error(&a) && last(&a).contains("/model NAME starts one"), "{}", last(&a));
+        assert!(matches!(enter(&mut a, "/model qwen"), Action::Switch(_)));
     }
 
     #[test]

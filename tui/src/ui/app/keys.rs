@@ -115,6 +115,9 @@ impl App {
     /// the text.
     pub(super) fn queue_line(&mut self, text: &str) -> Result<(), String> {
         if is_command(text) {
+            if self.starting {
+                return Err("This command needs the model. Send it when the model is ready.".into());
+            }
             return Err("Commands wait until Qwen is done. Esc or /stop stops it.".into());
         }
         match self.names_a_file(text) {
@@ -146,7 +149,7 @@ impl App {
             self.line_taken(text);
             return Action::None;
         }
-        if self.switching.is_none() {
+        if self.switching.is_none() || self.starting {
             match self.queue_line(&text) {
                 Ok(()) => self.line_taken(text),
                 Err(why) => self.notice = Some(why),
@@ -178,7 +181,7 @@ impl App {
             self.start_voice();
             return Action::None;
         }
-        if self.busy {
+        if self.busy && !(self.starting && App::works_without_model(&text)) {
             return self.submit_later(text);
         }
         // before anything keeps the line: it says who is looked for

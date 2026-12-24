@@ -130,6 +130,8 @@ pub struct App {
     pub notice: Option<String>,
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
+    /// `switching` is the first model of this kestrel: messages wait for it, and commands that need no model work.
+    pub starting: bool,
     pub clipboard: Clipboard,
     pub picker: picker::Picker,
     /// What a step changed; its line comes after it.
@@ -197,6 +199,7 @@ impl App {
             queue_id: 0,
             notice: None,
             switching: None,
+            starting: false,
             clipboard: Clipboard::default(),
             picker: Default::default(),
             step_diff: None,
@@ -375,6 +378,7 @@ impl App {
                     None => self.push(Block::Stage { id, label, state }),
                 }
             }
+            TurnEvent::Loading(how) => self.first_stage(&how),
             TurnEvent::Log(l) => {
                 if let Some(Block::Log(prev)) = self.blocks.last_mut() {
                     *prev = l;
@@ -493,6 +497,7 @@ impl App {
     pub fn model_label(&self) -> String {
         let name = &self.cfg.engine.name;
         match self.cfg.abliterated && !name.contains("abliterated") {
+            _ if self.starting => format!("loading {}", name),
             _ if self.cfg.no_model => "no model".into(),
             true => format!("{} (abliterated)", name),
             false => name.clone(),

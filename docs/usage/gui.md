@@ -9,7 +9,7 @@ kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```
 
-It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+It starts Qwen like the screen does. While the model loads (about 35 s, the page says how far it is) you can write already: the message waits and is sent when the model is ready. Chats, notes and settings work too. Cancel stops the loading. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
 
 ## The page
 

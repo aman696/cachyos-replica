@@ -11,6 +11,7 @@ mod launch;
 mod models;
 mod models_file;
 mod parse;
+pub mod progress;
 mod running;
 mod sharing;
 mod stop;

@@ -173,6 +173,8 @@ pub type Page = (String, String, Vec<String>, String);
 pub enum TurnEvent {
     Stage { id: &'static str, label: String, state: StageState },
     Log(String),
+    /// How far the first model of this kestrel is (`ui/work.rs`).
+    Loading(String),
     /// A web tool step in chat mode, e.g. `⌕ search "x"`.
     Activity(String),
     Thinking(String),
