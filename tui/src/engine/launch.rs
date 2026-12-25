@@ -61,7 +61,7 @@ pub fn battery_note() -> Option<&'static str> {
 }
 
 fn note_once(battery: bool, told: &AtomicBool) -> Option<&'static str> {
-    (!told.swap(battery, Ordering::SeqCst) && battery).then_some("⚠ On battery: the model drains it fast and runs slower. Plug in for full speed.")
+    (!told.swap(battery, Ordering::SeqCst) && battery).then_some("⚠ On battery: slower, and it drains fast. Plug in for full speed.")
 }
 
 pub(super) fn on_battery_now() -> bool {

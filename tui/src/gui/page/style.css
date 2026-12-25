@@ -318,7 +318,8 @@ pre .del { background: var(--bad-bg); } .del .sign { color: var(--bad); font-wei
 pre .name { font-weight: 700; } pre :is(.at, .ctx) { color: var(--soft); }
 .error { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { color: var(--soft); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.note.columns { font: 13px/1.55 var(--code); }
+.note.columns, .line.cols { font: 13px/1.55 var(--code); }
+.line { --by: min(var(--hang), 40vw); display: block; min-height: 1lh; padding-left: var(--by); text-indent: calc(-1 * var(--by)); }
 .made { display: flex; flex-wrap: wrap; gap: 8px; }
 .made button { padding: 6px 12px; border: 1px solid var(--edge); border-radius: 8px; font-size: 14px; overflow-wrap: anywhere; }
 .made button:hover { background: var(--tint); }

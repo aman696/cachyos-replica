@@ -48,11 +48,17 @@ impl App {
 
     /// The commands that work while the first model loads: they need no model and change nothing that it depends on.
     pub fn works_without_model(text: &str) -> bool {
-        const FREE: [&str; 15] = ["help", "status", "setup", "memory", "dossier", "resume", "think", "profile", "clear", "diff", "undo", "copy", "open", "terminals", "schedule"];
+        const FREE: [&str; 16] = ["help", "status", "setup", "memory", "dossier", "resume", "think", "profile", "clear", "diff", "undo", "copy", "open", "terminals", "skills", "pack"];
         super::keys::command(text).is_some_and(|(cmd, arg)| {
             let cmd = cmd.to_ascii_lowercase();
             let arg = arg.trim();
-            (FREE.contains(&cmd.as_str()) && !(cmd == "schedule" && arg.starts_with("run"))) || (cmd == "model" && arg.is_empty())
+            match cmd.as_str() {
+                "schedule" => !arg.starts_with("run"),
+                "learn" => arg.split_whitespace().next() != Some("try"),
+                "skill" => !arg.contains(char::is_whitespace), // with a question it waits, as a message does
+                "model" => arg.is_empty(),
+                cmd => FREE.contains(&cmd),
+            }
         })
     }
 
@@ -63,7 +69,8 @@ impl App {
             Ok(_) => self.switch_stage(format!("The model {} is ready ({}s)", done.want.name, secs), StageState::Done),
             Err(e) => {
                 self.switch_stage(format!("The model {} is not loaded ({}s)", done.want.name, secs), StageState::Failed);
-                self.push(Block::Error(crate::sanitize::clean(&format!("{}. kestrel has no model now. /model NAME starts one.", e.why.trim_end_matches('.')))));
+                let end = if e.why.ends_with(['.', '?']) { "" } else { "." };
+                self.push(Block::Error(crate::sanitize::clean(&format!("{}{} kestrel has no model now. /model NAME starts one.", e.why, end))));
             }
         }
     }
@@ -142,9 +149,14 @@ mod tests {
         assert!(a.busy && last(&a).contains("Loading the model qwen: 6.1 of 13.4 GB read"), "{}", last(&a));
         assert_eq!(enter(&mut a, "/think high"), Action::None);
         assert_eq!(a.cfg.think.name(), "high");
-        for t in ["/compact", "/model miro", "/mode auto", "/see", "/schedule run x", "/footprint x"] {
+        for t in ["/compact", "/model miro", "/mode auto", "/see", "/schedule run x", "/footprint x", "/learn try", "/learn try one"] {
             assert_eq!(enter(&mut a, t), Action::None, "{}", t);
             assert!(a.notice.take().is_some_and(|n| n.contains("needs the model")) && a.input == t, "{}", t);
+        }
+        a.input.clear();
+        for t in ["/learn", "/learn rules", "/learn forget"] {
+            enter(&mut a, t);
+            assert!(a.notice.is_none() && !is_error(&a) && a.input.is_empty(), "{}: {}", t, last(&a));
         }
         enter(&mut a, "/goal x");
         assert!(a.notice.take().is_some_and(|n| n.contains("when the model is ready")));
@@ -165,6 +177,10 @@ mod tests {
         a.begin_stop();
         assert!(a.blocks.iter().any(|b| matches!(b, Block::Stage { label, .. } if label.ends_with("cancelled"))));
         a.end_switch(&done(Err(SwitchFailed { why: "Cancelled".into(), running: None }), None));
+        assert!(last(&a).contains("Cancelled. kestrel has"), "{}", last(&a));
+        a.starting = true;
+        a.end_switch(&done(Err(SwitchFailed { why: "is another run active?".into(), running: None }), None));
+        assert!(last(&a).contains("active? kestrel has"), "{}", last(&a));
         assert!(a.cfg.no_model && !a.starting && !a.busy && is_error(&a) && last(&a).contains("/model NAME starts one"), "{}", last(&a));
         assert!(matches!(enter(&mut a, "/model qwen"), Action::Switch(_)));
     }

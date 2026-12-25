@@ -151,7 +151,7 @@ kestrel setup          # shows a table, then asks what to turn on
 kestrel setup --check  # only shows it; exit 1 if something that is on does not work
 ```
 
-It looks for the picture model, the OCR readers, voice, finding by meaning, computer use, mouse access, web search and the VM parts: on `PATH`, in `~/.local/bin`, `/mnt/shared/AI/tools` and `KESTREL_MODELS_DIR`. Each find gets a short harmless test without network. It downloads and installs nothing, and never uses the NVIDIA card. Without your yes nothing is written.
+It looks for the picture model, the OCR readers, voice, finding by meaning, computer use, mouse access, web search and the VM parts: on `PATH`, in `~/.local/bin`, `/mnt/shared/AI/tools` and `KESTREL_MODELS_DIR`. Each find gets a short harmless test without network. It downloads and installs nothing, and never uses the NVIDIA card. Without your yes nothing is written: Enter alone, Esc and Enter, or Ctrl-C leaves.
 
 What you turn on goes into `~/.local/share/kestrel/settings.toml`, one line per setting, for example `vision_device = "vulkan"`. You can edit it by hand; a wrong line is named, and then none of the file is used. An environment variable from the table below wins over the file, and an empty one turns the line of the file off. The key is the variable without `KESTREL_`, in small letters: `vision_cli`, `vision_model`, `vision_mmproj`, `vision_device`, `ocr_model`, `ocr_mmproj`, `rapidocr_dir`, `whisper_cli`, `whisper_model`, `embed_server`, `embed_model`, `keep`.
 
