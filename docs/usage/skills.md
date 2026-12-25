@@ -28,7 +28,7 @@ In `kestrel gui`: menu, Skills. A click turns one on or off.
 
 Ordinary files and commands need no extra yes, so a skill can do normal work. A chat in which any skill is on also asks before something is sent out, because the description is a stranger's text as well.
 
-Only you can turn a skill on. kestrel asks before Qwen touches (apart from reading a skill that is on) the folders `skills/`, `packs/` or the file `skills.json`, and it puts `skills.json` back if a step of Qwen changed it. At the start of a chat one line says which skills are on.
+Only you can turn a skill on. kestrel asks before Qwen touches (apart from reading a skill that is on) the folders `skills/`, `packs/` or the file `skills.json`, and it puts `skills.json` back if a step of Qwen changed it. It compares before and after each step, so a program that Qwen left running in the background could change the file later, between two steps, without being noticed. At the start of a chat one line says which skills are on.
 
 **Limits.** Commands are judged by their words. A program that hides a path, or a script inside the skill that Qwen runs, is not seen through: laptop mode has no sandbox. A program that keeps running after the answer could also change `skills.json` later; you would see that in the line at the start of the next chat. So read a skill before you turn it on, above all its scripts.
 
