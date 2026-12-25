@@ -13,6 +13,7 @@ mod models_file;
 mod parse;
 pub mod progress;
 mod running;
+mod sampling;
 mod sharing;
 mod stop;
 mod strata_cfg;
@@ -31,6 +32,7 @@ pub use models::{default_model, find_model, models, skipped_models, Model, Start
 #[cfg(test)]
 pub use parse::ToolAcc;
 pub use parse::{StreamEvent, ToolCall};
+pub use sampling::chat_sampling;
 pub use sharing::EngineUse;
 #[cfg(test)]
 pub use stream::STREAM_MAX_SECS;

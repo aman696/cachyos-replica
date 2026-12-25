@@ -3,6 +3,7 @@
 
 use super::confidence::{Confidence, Meter};
 use super::http::{chat_body, send_request, try_again, ChunkDec, Fail, Head, Until};
+use super::sampling::note_refusal;
 use super::parse::{decode_ms, logprobs, server_json, SseItem, SseParser, StreamEvent, ThinkSplitter, ToolAcc, ToolCall};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -156,8 +157,8 @@ pub fn chat_stream_full(port: u16, body: &str, cancel: &AtomicBool, on_event: &m
 }
 
 /// The same with a time limit for all of it, and with the confidence of the answer if `logprobs` is set and the server
-/// can tell it. `body` gives the request with or without log probabilities: a server that refuses them is asked again
-/// without. Err("stopped") when `cancel` is set, Err("timed out") at the limit; both close the connection, which ends
+/// can tell it. `body` gives the request with or without log probabilities: a server that refuses them, or the fields of
+/// `chat_sampling`, is asked again without. Err("stopped") when `cancel` is set, Err("timed out") at the limit; both close the connection, which ends
 /// the writing.
 pub fn chat_stream_within(
     port: u16,
@@ -168,12 +169,18 @@ pub fn chat_stream_within(
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<Streamed, String> {
     let until = Until { end: Instant::now() + limit, cancel };
-    let ask = logprobs && !no_logprobs().contains(&port);
-    let mut out = until.step().and_then(|_| one_request(port, &body(ask), &until, on_event));
-    if ask && matches!(&out, Err(Fail::Refused(_, text)) if text.to_ascii_lowercase().contains("logprobs")) {
-        no_logprobs().insert(port);
-        out = until.step().and_then(|_| one_request(port, &body(false), &until, on_event));
-    }
+    let mut ask = logprobs && !no_logprobs().contains(&port);
+    let out = loop {
+        let sent = body(ask);
+        let out = until.step().and_then(|_| one_request(port, &sent, &until, on_event));
+        let Err(Fail::Refused(_, text)) = &out else { break out };
+        if ask && text.to_ascii_lowercase().contains("logprobs") {
+            no_logprobs().insert(port);
+            ask = false;
+        } else if !note_refusal(port, &sent, text) {
+            break out;
+        }
+    };
     out.map_err(|e| match e {
         Fail::Stopped => "stopped".into(),
         Fail::TimedOut => "timed out".into(),
@@ -366,6 +373,17 @@ mod tests {
             assert_eq!(within(port, true, 5000).unwrap(), Streamed { answer: "hi".into(), calls: vec![], confidence: None });
         }
         assert_eq!(*log.lock().unwrap(), [r#"{"lp":true}"#, r#"{"lp":false}"#, r#"{"lp":false}"#]);
+    }
+
+    #[test]
+    fn a_server_that_refuses_a_sampling_field_is_asked_again_once() {
+        let ok = || (http("200 OK", "text/event-stream", &(sse_delta(None, Some("hi")) + "data: [DONE]\n\n")), 0);
+        let no = || (http("400 Bad Request", "application/json", "min_p: not supported by this engine"), 0);
+        let (port, log) = mock_raw(vec![no(), ok(), no()]);
+        let ask = || chat_stream_within(port, &|_| r#"{"min_p":0}"#.into(), false, Duration::from_secs(5), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(ask().unwrap().answer, "hi");
+        assert!(ask().unwrap_err().contains("not supported"), "never in a circle");
+        assert_eq!(log.lock().unwrap().len(), 3);
     }
 
     #[test]

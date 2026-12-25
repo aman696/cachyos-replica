@@ -3,6 +3,7 @@
 use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
+use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
 use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
@@ -11,7 +12,7 @@ use super::verify::{self, Did};
 use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
-use crate::think::{LongChat, Think};
+use crate::think::{about_code, LongChat, Think};
 use crate::{compact, json, mcp, sanitize};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,8 +46,9 @@ fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
 
 fn chat_request(cfg: &Config, think: Think, msgs: &[json::Val], tools: Option<&json::Val>, logprobs: bool) -> String {
     let budget = think.budget();
+    let sampling = engine::chat_sampling(cfg.port, think != Think::Off);
     // no budget with off: the engine reads 0 as no limit
-    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, 0.6, think.effort(), Some(budget).filter(|b| *b > 0), logprobs)
+    engine::chat_body_msgs(&cfg.model, msgs, tools, ANSWER_MAX + budget, sampling, think.effort(), Some(budget).filter(|b| *b > 0), logprobs)
 }
 
 /// One prompt on its way to the answer: the messages so far and what was counted on the way.
@@ -439,7 +441,8 @@ fn ask_until_done(
         }
         turn.make_room()?;
         // they cost speed (about a tenth), so only where they can decide something
-        let logprobs = check.is_some() && think == Think::Normal && !turn.did.web && !last;
+        let code = verify::skips_code() && (turn.did.code || about_code(own_words(cfg, turn.prompt)));
+        let logprobs = check.is_some() && think == Think::Normal && !turn.did.web && !last && !code;
         let defs = if last { None } else { qwen.defs };
         let body = |logprobs: bool| chat_request(cfg, think, &turn.msgs, defs, logprobs);
         let reply = engine::chat_stream_within(cfg.port, &body, logprobs, Duration::from_secs(REPLY_SECS), cancel, qwen.forward)

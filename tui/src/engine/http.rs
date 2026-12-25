@@ -1,5 +1,6 @@
 //! The HTTP side of a chat request to Qwen on loopback: JSON bodies, sending, response head, chunked decoding.
 
+use super::sampling::Sampling;
 use crate::json::Val;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
@@ -16,16 +17,22 @@ pub fn msg(role: &str, content: &str) -> Val {
 }
 
 /// Streaming request body with full JSON messages and optional tools. `thinking`: most tokens for thinking (None: the
-/// engine decides). `logprobs`: ask for the log probability of each token (about 9% slower).
+/// engine decides). `sampling`: a temperature alone, or with more fields. `logprobs`: ask for the log probability of each token (about 9% slower).
 #[allow(clippy::too_many_arguments)]
-pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, temperature: f64, reasoning_effort: &str, thinking: Option<u64>, logprobs: bool) -> String {
+pub fn chat_body_msgs(model: &str, messages: &[Val], tools: Option<&Val>, max_tokens: u64, sampling: impl Into<Sampling>, reasoning_effort: &str, thinking: Option<u64>, logprobs: bool) -> String {
     let mut ctk = BTreeMap::new();
     ctk.insert("enable_thinking".to_string(), Val::Bool(reasoning_effort != "off"));
     let mut b = BTreeMap::new();
     b.insert("model".to_string(), Val::Str(model.to_string()));
     b.insert("messages".to_string(), Val::Arr(messages.to_vec()));
     b.insert("max_tokens".to_string(), Val::Num(max_tokens as f64));
-    b.insert("temperature".to_string(), Val::Num(temperature));
+    let s = sampling.into();
+    b.insert("temperature".to_string(), Val::Num(s.temperature));
+    for (field, value) in [("top_p", s.top_p), ("top_k", s.top_k.map(|k| k as f64)), ("min_p", s.min_p)] {
+        if let Some(v) = value {
+            b.insert(field.to_string(), Val::Num(v));
+        }
+    }
     if let Some(n) = thinking {
         b.insert("thinking_budget".to_string(), Val::Num(n as f64));
     }
@@ -258,5 +265,16 @@ mod tests {
         let plain = r#"{"chat_template_kwargs":{"enable_thinking":true},"max_tokens":100,"messages":[{"content":"hi","role":"user"}],"model":"m","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true},"temperature":0.5,"thinking_budget":7}"#;
         assert_eq!(body(false), plain);
         assert_eq!(body(true), plain.replace(r#""max_tokens""#, r#""logprobs":true,"max_tokens""#).replace("7}", r#"7,"top_logprobs":1}"#));
+    }
+
+    #[test]
+    fn sampling_fields_are_sent_only_when_set() {
+        let body = |s: Sampling| chat_body_msgs("m", &[msg("user", "hi")], None, 100, s, "low", None, false);
+        let plain = r#"{"chat_template_kwargs":{"enable_thinking":true},"max_tokens":100,"messages":[{"content":"hi","role":"user"}],"model":"m","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true},"temperature":0.6}"#;
+        assert_eq!(body(0.6.into()), plain);
+        let all = Sampling { temperature: 0.7, top_p: Some(0.8), top_k: Some(20), min_p: Some(0.0) };
+        // top_k as a whole number: Strata refuses 20.0
+        let want = plain.replace(r#""model":"m""#, r#""min_p":0,"model":"m""#).replace(r#""temperature":0.6}"#, r#""temperature":0.7,"top_k":20,"top_p":0.8}"#);
+        assert_eq!(body(all), want);
     }
 }
