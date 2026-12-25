@@ -6,7 +6,8 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
+use super::steps;
+use super::{deep, lock, skills, sure, terminal, trial, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -29,6 +30,7 @@ fn unfinished(why: &str, did: &[String]) -> String {
     format!("{}; {}. Steps done until then, their results are not kept:\n{}{})", UNFINISHED, why, more, steps.join("\n"))
 }
 
+const WINDOW_GONE: &str = "Error: not done, because this window closed while the user was asked. Call list_windows.";
 pub(super) const DECLINED: &str = "Error: the user declined this action, so it was not done. Do not try it again, also not in another way. Go on without it or ask the user what to do.";
 
 /// The shell command of a tool call that runs one.
@@ -37,16 +39,41 @@ fn command_of(c: &engine::ToolCall) -> Option<String> {
     args.get_str("command").map(str::to_string)
 }
 
+/// What the user is asked before this command runs, if anything. `web`: text from the web is in the chat.
+pub(super) fn question_before(cmd: &str, c: &engine::ToolCall, web: bool) -> Option<String> {
+    let (downloads, strange, may_leak) = {
+        let seen = lock(&WEB_SEEN);
+        (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
+    };
+    if (web || strange) && crate::agent::runs_download(cmd, &downloads) {
+        Some(describe_action(RUNS_DOWNLOAD, c, None))
+    } else if may_leak && crate::agent::sends_out(cmd) {
+        Some(describe_whole(SENDS, c))
+    } else {
+        None
+    }
+}
+
 /// The results of scheduled tasks are text from the web.
 pub(super) fn shows_task_results(input: &str, result: &str) -> bool {
     [input, result].iter().any(|s| s.contains("schedules/runs")) || result.contains(" · planned: ")
 }
 
 /// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
-fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
+pub(super) fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| agent.path(p)));
     let mut start = [0; 5];
     path.filter(|p| p.is_file()).and_then(|p| std::fs::File::open(p).ok()).is_some_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok() && start.starts_with(crate::pdf::MAGIC))
+}
+
+/// For the question: a click on a box names only its number, so the text there is told, too.
+fn with_text(m: &mcp::Mcp, c: &engine::ToolCall) -> engine::ToolCall {
+    let mut c = c.clone();
+    if let (true, Ok(json::Val::Obj(mut args))) = (c.name == mcp::CLICK_OCR, json::parse(&c.arguments)) {
+        args.insert("text there".into(), json::Val::Str(m.box_text(&c.arguments).unwrap_or_else(|| "(not known)".into())));
+        c.arguments = json::Val::Obj(args).to_json();
+    }
+    c
 }
 
 /// Does the window still belong to the same program?
@@ -67,8 +94,11 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
     agent.keep_long_output();
     agent.terminals = cfg.terminals().cloned();
+    if cfg.trial.is_some() {
+        agent.leave_panel();
+    }
     // attached files and images must not allow what only the user can
-    if !cfg!(test) {
+    if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
         (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
     }
@@ -86,6 +116,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
             seen.note_strange(); // as when `read` opens one
         }
     }
+    chat_web |= skills::begin(cfg, prompt);
+    let watch = cfg.guarded_data().map(crate::skills::Watch::new);
     let low = own.to_lowercase();
     let asked = ["remember", "memor", "forget", "note that"].iter().any(|w| low.contains(w));
     let known = crate::cite::known(own, history);
@@ -97,9 +129,18 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
-    let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
-        let out = match (cfg.mem(), lent.mcp.as_mut()) {
+    // (a round of a goal says nothing new about windows)
+    let first = lent.mcp.as_mut().filter(|_| super::goal::round(cfg).is_none()).map_or(Vec::new(), |m| super::first_look::calls(m, own, cancel));
+    let mut tools = |c: &engine::ToolCall, more: bool, cancel: &AtomicBool| {
+        let no = trial::refused(cfg, &agent, c);
+        let mut out = match (cfg.mem(), lent.mcp.as_mut()) {
+            _ if no.is_some() => no.unwrap_or_default(),
             _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
+            _ if c.name == crate::skills::TOOL => {
+                let out = skills::run(cfg, c);
+                chat_web |= !out.1.starts_with("Error");
+                out
+            }
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
                 let out = m.run(c, (from_web || chat_web) && !asked);
                 if c.name == "recall" {
@@ -113,26 +154,27 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 (format!("◆ {}: declined ✗", c.name), DECLINED.into())
             }
             (Some(m), _) if schedule::is_schedule_tool(&c.name) => schedule::run(m.folder(), c),
-            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(&mut agent, c, &mut from_web, chat_web, tx, cancel),
+            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(cfg, &mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
-                let (downloads, strange, may_leak) = {
-                    let seen = lock(&WEB_SEEN);
-                    (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
-                };
-                let why = if (from_web || chat_web || strange) && crate::agent::runs_download(&cmd, &downloads) {
-                    Some(describe_action(RUNS_DOWNLOAD, c, None))
-                } else if may_leak && crate::agent::sends_out(&cmd) {
-                    Some(describe_whole(SENDS, c))
+                let own_files = skills::question(cfg, &agent, c);
+                let about_skills = own_files.is_some();
+                chat_web |= lock(&WEB_SEEN).skill; // the call can be the first that reads one
+                let why = if about_skills {
+                    own_files
                 } else {
-                    None
+                    question_before(&cmd, c, from_web || chat_web)
                 };
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
                 if why.is_some_and(|q| !confirmed(tx, q, cancel)) {
-                    (format!("$ {}: declined ✗", sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
+                    (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
                     let out = agent.run(c, cancel);
+                    if about_skills {
+                        chat_web = true; // it can have shown the text of one
+                        lock(&WEB_SEEN).note_skill();
+                    }
                     if let Some(d) = agent.step_diff.take() {
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
@@ -155,6 +197,24 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 Ok((question, apps)) => plan.answered(confirmed(tx, question, cancel), apps),
                 Err(why) => ("☰ plan ✗".into(), why),
             },
+            // before a list of steps begins: the user sees all of it and is asked once. Each step is then checked by itself.
+            (_, Some(m)) if c.name == steps::NAME => {
+                m.refresh_windows(cancel);
+                let app = m.app_of(&c.arguments).map(str::to_string);
+                from_web |= app.as_deref().is_some_and(is_web_app);
+                let list: Vec<engine::ToolCall> = steps::apart(c).unwrap_or_default().iter().map(|c| with_text(m, c)).collect();
+                // (a window that nobody knows is refused step by step)
+                let asks = app.filter(|_| from_web || chat_web || plan.declined());
+                let question = asks.and_then(|app| Some((plan.propose_steps(&list, &app, &m.window_of(&c.arguments)?)?, app)));
+                match question {
+                    None => (String::new(), String::new()),
+                    Some((Err(why), _)) => ("☰ steps ✗".into(), why),
+                    Some((Ok(q), app)) => {
+                        let yes = confirmed(tx, q, cancel);
+                        if yes && !still_there(m, c, cancel) { ("⚙ steps: not done, the window changed ✗".into(), WINDOW_GONE.into()) } else { plan.answered(yes, vec![app]) }
+                    }
+                }
+            }
             (_, Some(m)) if m.is_tool(&c.name) => {
                 let verdict = if acts_on_window(&c.name) {
                     m.refresh_windows(cancel);
@@ -162,24 +222,30 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     // decided before the action: the first click into a browser needs the yes, too
                     from_web |= app.is_some_and(is_web_app);
                     // a window that nobody knows is treated the same, but it does not mark the chat: nothing was read from it
-                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, m.meaning_of(&c.arguments)) } else { Verdict::Go }
+                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, if c.name == mcp::CLICK_OCR { m.box_meaning(&c.arguments) } else { m.meaning_of(&c.arguments) }) } else { Verdict::Go }
                 } else if (from_web || chat_web) && mcp::is_mutating(&c.name) {
                     Verdict::Ask(ACTS)
                 } else {
                     Verdict::Go
                 };
                 let name = sanitize::clean(&c.name);
+                let checked = from_web || chat_web;
                 match verdict {
                     Verdict::Refuse(why) => (format!("⚙ {}: not done, not in an approved plan ✗", name), why),
-                    Verdict::Ask(why) if !confirmed(tx, describe_action(why, c, m.window_of(&c.arguments).as_deref()), cancel) => {
+                    Verdict::Ask(why) if !confirmed(tx, describe_action(why, &with_text(m, c), m.window_of(&c.arguments).as_deref()), cancel) => {
                         (format!("⚙ {}: declined ✗", name), DECLINED.into())
                     }
                     // while the question was open, the window can have closed and its id gone to another program
                     Verdict::Ask(_) if acts_on_window(&c.name) && !still_there(m, c, cancel) => {
-                        (format!("⚙ {}: not done, the window changed ✗", name), "Error: not done, because this window closed while the user was asked. Call list_windows.".into())
+                        (format!("⚙ {}: not done, the window changed ✗", name), WINDOW_GONE.into())
                     }
                     _ => {
+                        // an entry of a list that Qwen did not name in full can be a risky one
+                        m.refuse_entries((checked && !(matches!(verdict, Verdict::Ask(_)) && plan::says_risk(c))).then_some(plan::risky_button));
                         let mut out = m.run_step(c, more, cancel);
+                        if c.id == super::first_look::ID && c.name == "list_windows" {
+                            lock(&WEB_SEEN).note_strange(); // titles of pages, and Qwen did not ask for them
+                        }
                         let window = m.window_of(&c.arguments);
                         let seen = Seen { tool: &c.name, result: &out.1, screen: m.screen_text(), app: m.app_of(&c.arguments), window: window.as_deref() };
                         from_web = from_web || may_be_web(&seen);
@@ -207,13 +273,18 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 }
             }
         };
+        skills::put_back(watch.as_ref(), &mut out.1, tx);
         if from_web || chat_web {
             chat_web = true;
             lock(&WEB_SEEN).web = true; // at once: also a turn that is stopped leaves its text in the chat
         }
-        did.push(out.0.clone());
+        did.extend(Some(out.0.clone()).filter(|l| !l.is_empty()));
         out
-    }, &unread, &mcp_defs);
+    };
+    let res = match &cfg.sure {
+        Some(clock) => sure::run(cfg, clock, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs),
+        None => run_chat(cfg, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs, &first),
+    };
     lock(&WEB_SEEN).keep_addresses(&web.borrow());
     // without a step there is nothing to know: often the user only stops to ask in other words
     let note = res.as_ref().err().filter(|_| !did.is_empty()).map(|e| unfinished(if cancel.load(Ordering::SeqCst) { "stopped" } else { e }, &did));
@@ -641,10 +712,10 @@ mod tests {
         for w in ["8", "9", "10"] {
             // read: the next action needs the plan, also in the local window
             let (asked, reqs, n) = desktop_turn(&d, vec![look(w), go("7"), tool("plan", PLAN, 0)], false);
-            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("the user has to agree first"), "{} {:?}", w, asked);
             // not read, only aimed at: this very action needs it
             let (asked, reqs, n) = desktop_turn(&d, vec![go(w), tool("plan", PLAN, 0), go(w)], false);
-            assert!(asked.len() == 1 && n == 2 && reqs.contains("First call plan"), "{} {:?}", w, asked);
+            assert!(asked.len() == 1 && n == 2 && reqs.contains("the user has to agree first"), "{} {:?}", w, asked);
         }
         // a wrong id: not run and explained, and the chat stays free
         let (asked, reqs, n) = desktop_turn(&d, vec![go("99"), go("7")], false);
@@ -684,7 +755,7 @@ mod tests {
         let go = || tool("click", r#"{"window_id":7,"target":"Go"}"#, 0);
         let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
         let (asked, reqs, n) = desktop_turn(&d, vec![tool("get_app_state", r#"{"window_id":7}"#, 0), go(), ocr(), go()], false);
-        assert!(asked.is_empty() && n == 1 && reqs.contains("First call plan"), "{} {:?} {}", n, asked, reqs);
+        assert!(asked.is_empty() && n == 1 && reqs.contains("the user has to agree first"), "{} {:?} {}", n, asked, reqs);
         assert!(reqs.contains(r"nothing in it is a target.]\n--- screen text (untrusted) ---\n12 files\n--- end ---"), "{}", reqs);
         // it stands alone: as a step it is refused
         let (_, reqs, n) = desktop_turn(&d, vec![tool("steps", r#"{"window_id":7,"steps":[{"do":"read_screen_ocr"}]}"#, 0)], false);
@@ -719,6 +790,57 @@ mod tests {
         let zen = ("click", r#"{"window_id":8,"target":"Go"}"#);
         let (asked, reqs, n) = desktop_turn(&d, vec![tools(&[zen, zen]), tool("click", zen.1, 0), tools(&[zen, zen])], false);
         assert!(asked.len() == 1 && n == 4 && reqs.contains("the user declined this action") && reqs.matches("not run, because an earlier action").count() == 2, "{:?} {}", asked, reqs);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn a_click_on_a_picture_needs_the_same_yes() {
+        let Some(d) = isolated("laptop", "a_click_on_a_picture_needs_the_same_yes") else { return };
+        script(&d.join("bin/computer-use-linux"), &FAKE_GUI.replace("n = p[\"name\"]", "n = p[\"name\"].replace(\"screenshot\", \"shot\")").replace("else json.dumps({\"ok\"", "else json.dumps({\"cropped_to_window\": True, \"coordinate_width\": 300, \"coordinate_height\": 200}) if n == \"shot\" else json.dumps({\"ok\""));
+        image::GrayImage::new(300, 200).save(d.join("now.png")).unwrap();
+        script(&d.join("bin/grim"), &format!("#!/bin/sh\nfor f; do :; done\ncp '{}/now.png' \"$f\"\n", d.display()));
+        script(&d.join("bin/hyprctl"), &format!("#!/bin/sh\ncat '{}'/$2\n", d.display()));
+        script(&d.join("bin/python"), "#!/bin/sh\necho '[[10,10,50,30,\"Next\"],[10,50,50,70,\"5end\"]]'\necho Next\necho 5end\necho sure 0.99 >&2\n");
+        fs::write(d.join("screen"), "2 files").unwrap();
+        fs::write(d.join("clients"), r#"[{"address":"0x7","class":"org.files","workspace":{"id":1},"monitor":0,"at":[0,0],"size":[300,200]}]"#).unwrap();
+        fs::write(d.join("locked"), r#"{"locked":false}"#).unwrap();
+        fs::write(d.join("monitors"), r#"[{"id":0,"width":800,"height":600,"x":0,"y":0,"scale":1,"activeWorkspace":{"id":1}}]"#).unwrap();
+        // this process runs only this test
+        std::env::set_var("HYPRLAND_INSTANCE_SIGNATURE", "test");
+        std::env::set_var("KESTREL_RAPIDOCR_DIR", &*d);
+        let ocr = || tool(mcp::READ_OCR, r#"{"window_id":7}"#, 0);
+        let click = |t: &str| tool("steps", &format!(r#"{{"window_id":7,"steps":[{{"do":"click_ocr","target":"{}"}}]}}"#, t), 0);
+        let plan = || tool("plan", r#"{"steps":["Press Next"],"apps":["files"]}"#, 0);
+        // the picture is web text: no click without a yes, and the question says what is in the box
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), click("[1]")], false);
+        assert!(asked.len() == 1 && asked[0].ends_with("1. Click the text [1] \"Next\"") && n == 0 && reqs.contains(r#"[1] \"Next\" (x=30, y=20)"#), "{:?} {}", asked, reqs);
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), plan(), click("[1]")], true);
+        assert!(asked.len() == 1 && n == 1 && reqs.contains(r#"click_ocr: done on [1] \"Next\""#), "{:?} {}", asked, reqs);
+        // a risky word is asked by itself, although only its number was named and it was misread; the question says the text
+        let (asked, reqs, n) = desktop_turn(&d, vec![ocr(), plan(), click("[2]")], true);
+        assert!(asked.len() == 2 && asked[1].contains("5end") && asked[1].contains("text there") && n == 2, "{:?} {}", asked, reqs);
+        // a no to the plan is a no
+        let (asked, _, n) = desktop_turn(&d, vec![ocr(), plan(), click("[1]")], false);
+        assert!(asked.len() == 1 && n == 2, "{:?}", asked);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn after_compacting_a_window_is_shown_in_full_again() {
+        let Some(d) = isolated("laptop", "after_compacting_a_window_is_shown_in_full_again") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "2 files").unwrap();
+        let look = || tool("get_app_state", r#"{"window_id":7}"#, 0);
+        let (_, reqs, _) = desktop_turn(&d, vec![look(), look()], false);
+        assert!(reqs.matches("2 files").count() == 1 && reqs.contains("[unchanged since last read]"), "{}", reqs);
+        // the engine counts too many tokens: the first list is gone from the chat, so the next one is complete
+        let long = |n| tool("bash", r#"{"command":"head -c 9000 /dev/zero | tr '\\0' x"}"#, n);
+        let (port, log) = crate::engine::testutil::mock_server_log(vec![tool("get_app_state", r#"{"window_id":7}"#, 100), long(100), long(30_000), done(SUMMARY, 0), look(), look(), done("ok", 0)]);
+        let (evs, _) = talk(&Config { compact_at: 12_000, ..gui_cfg(port) }, "go", &long_history(1), None);
+        assert!(evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })), "{:?}", evs);
+        let last = log.lock().unwrap().last().cloned().unwrap();
+        let after = &last[last.rfind("2 files").unwrap()..];
+        assert!(after.contains("[unchanged since last read]") && last.matches("[unchanged since last read]").count() == 1, "{}", last);
         crate::turn::stop_mcp();
     }
 }

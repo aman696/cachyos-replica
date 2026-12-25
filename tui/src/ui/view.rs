@@ -158,7 +158,7 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 }
             }
             Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
-            Block::Meta(t) => out.extend(markdown::wrap_plain(t, "  ", "  ", dim(), dim(), width)),
+            Block::Meta(t) => out.extend(markdown::wrap_list(t, "  ", dim(), width)),
         }
     }
     out
@@ -166,7 +166,9 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
 
 fn header(app: &App, area: Rect, f: &mut Frame) {
     let th = app.theme;
-    let engine = if app.cfg.no_model {
+    let engine = if app.starting {
+        Span::styled("not ready yet".to_string(), th.warn())
+    } else if app.cfg.no_model {
         Span::styled("/model starts one".to_string(), th.warn())
     } else if app.engine_ok {
         Span::styled("offline ✓".to_string(), col(&th, Color::Green))
@@ -217,7 +219,11 @@ fn input_box(app: &App, area: Rect, f: &mut Frame) {
     f.render_widget(blk, area);
     let iw = inner.width as usize;
     if app.input.is_empty() {
-        let ph = if app.switching.is_some() {
+        let ph = if app.starting && app.queued().is_empty() {
+            "the model is loading… write already, enter queues it (esc to cancel)"
+        } else if app.starting {
+            "waits for the model… (↑ takes the last message back, esc to cancel)"
+        } else if app.switching.is_some() {
             "switching the model… type on, send it afterwards (esc to go back)"
         } else if app.busy && !app.queued().is_empty() {
             "working… (↑ takes the last message back, esc to stop)"

@@ -22,7 +22,8 @@ impl Mcp {
         let mut full = 0;
         // kestrel's own tools for windows need only this one; the server's of the same name are never used
         let reads = spec.preset && list.iter().any(|t| t.get_str("name") == Some("get_app_state"));
-        let made = desktop::MADE_HERE.iter().filter(|n| reads && (**n != desktop::READ_OCR || self.desk.reads_screen()));
+        let clicks = list.iter().any(|t| t.get_str("name") == Some("click"));
+        let made = desktop::MADE_HERE.iter().filter(|n| reads && self.desk.can(n, clicks));
         let made: Vec<Val> = made.map(|n| obj([("name", text(n))])).collect();
         let is_made = |n: &str| spec.preset && desktop::MADE_HERE.contains(&n);
         let theirs = list.iter().filter(|t| !t.get_str("name").is_some_and(is_made));

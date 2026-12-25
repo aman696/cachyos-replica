@@ -214,18 +214,36 @@ impl Memory {
     /// Keep the goal of the open chat (`/goal`), as JSON that is redacted already, in a line of its own like a summary. The
     /// last one counts, and `null` is none. False: not written, or the chat has no file yet. The index does not need it.
     pub fn save_goal(&self, goal: &str) -> bool {
+        self.save_line("goal", goal)
+    }
+
+    /// The names of the packs that are loaded in the open chat (`/pack`), in the same way.
+    pub fn save_packs(&self, names: &str) -> bool {
+        self.save_line("packs", names)
+    }
+
+    fn save_line(&self, key: &str, value: &str) -> bool {
         let file = self.root.join("chats").join(&self.chat);
         let time = json::escape_str(&iso_utc(SystemTime::now()).replace('T', " ")[..16]);
-        let line = format!("{{\"time\":{},\"goal\":{}}}\n", time, goal);
+        let line = format!("{{\"time\":{},\"{}\":{}}}\n", time, key, value);
         file.exists() && self.private_file("chats", &file).and_then(|mut f| f.write_all(line.as_bytes())).is_ok()
     }
 
     /// The goal that was saved last in the open chat.
     pub fn saved_goal(&self) -> Option<json::Val> {
+        self.saved_line("goal")
+    }
+
+    pub fn saved_packs(&self) -> Option<json::Val> {
+        self.saved_line("packs")
+    }
+
+    fn saved_line(&self, key: &str) -> Option<json::Val> {
         let data = fs::read(self.root.join("chats").join(&self.chat)).ok()?;
-        let has = |l: &&[u8]| l.windows(7).any(|w| w == b"\"goal\":"); // in a text the quotes would have backslashes
-        let goal = data.rsplit(|b| *b == b'\n').filter(has).find_map(|l| json::parse(&String::from_utf8_lossy(l)).ok()?.get("goal").cloned())?;
-        (goal != json::Val::Null).then_some(goal)
+        let mark = format!("\"{}\":", key);
+        let has = |l: &&[u8]| l.windows(mark.len()).any(|w| w == mark.as_bytes()); // in a text the quotes would have backslashes
+        let value = data.rsplit(|b| *b == b'\n').filter(has).find_map(|l| json::parse(&String::from_utf8_lossy(l)).ok()?.get(key).cloned())?;
+        (value != json::Val::Null).then_some(value)
     }
 
     fn add_line(&self, line: &str) -> Result<(), String> {

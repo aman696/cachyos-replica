@@ -12,6 +12,8 @@ use std::sync::{Mutex, PoisonError};
 pub trait Switcher: Send {
     /// `stop`: see EngineUse::switch.
     fn switch(&mut self, want: &Model, low_ram: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<bool, SwitchFailed>;
+    /// The first model of this kestrel: use the one that runs, or start it. Ok(true): started.
+    fn first(&mut self, want: &Model, low_ram: bool, restart: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<bool, String>;
     fn current(&self) -> Option<&Model>;
 }
 
@@ -19,9 +21,17 @@ impl Switcher for EngineUse {
     fn switch(&mut self, want: &Model, low_ram: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<bool, SwitchFailed> {
         EngineUse::switch(self, want, low_ram, stop, status)
     }
+    fn first(&mut self, want: &Model, low_ram: bool, restart: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<bool, String> {
+        self.attach(want, low_ram, restart, start_limit(want), stop, status)
+    }
     fn current(&self) -> Option<&Model> {
         EngineUse::current(self)
     }
+}
+
+/// Seconds that a model gets for its start. The llama-server models are read from a slow drive.
+pub fn start_limit(m: &Model) -> u64 {
+    if m.is_llama_server() { 300 } else { 150 }
 }
 
 /// How a switch ended.
@@ -37,6 +47,13 @@ pub struct Switched {
 pub fn switch<S: Switcher>(engine: &Mutex<S>, want: Model, low_ram: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Switched {
     let mut e = engine.lock().unwrap_or_else(PoisonError::into_inner);
     let res = e.switch(&want, low_ram, stop, status);
+    Switched { res, now: e.current().cloned(), want }
+}
+
+/// The start of kestrel's first model, for a screen or a page that is open already.
+pub fn first<S: Switcher>(engine: &Mutex<S>, want: Model, (low_ram, restart): (bool, bool), stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Switched {
+    let mut e = engine.lock().unwrap_or_else(PoisonError::into_inner);
+    let res = e.first(&want, low_ram, restart, stop, status).map_err(|why| SwitchFailed { why, running: None });
     Switched { res, now: e.current().cloned(), want }
 }
 
@@ -151,13 +168,20 @@ pub mod testutil {
         pub now: Option<Model>,
         pub slow: Vec<&'static str>,
         pub broken: Vec<&'static str>,
+        /// Set: the slow ones get ready.
+        pub go: Arc<AtomicBool>,
         /// The models that were started, for a test that watches.
         pub log: Arc<Mutex<Vec<String>>>,
     }
 
     impl Fake {
         pub fn new(now: &str) -> Self {
-            Fake { now: Some(find(now).unwrap()), slow: Vec::new(), broken: Vec::new(), log: Default::default() }
+            Fake { now: Some(find(now).unwrap()), slow: Vec::new(), broken: Vec::new(), go: Default::default(), log: Default::default() }
+        }
+        /// No model yet, and qwen starts only when `stop` is set or `go` is.
+        pub fn loading() -> (Self, Arc<AtomicBool>) {
+            let go = Arc::new(AtomicBool::new(false));
+            (Fake { now: None, slow: vec!["qwen"], go: go.clone(), ..Fake::new("qwen") }, go)
         }
         fn start(&mut self, m: &Model, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<(), String> {
             self.log.lock().unwrap().push(m.name.clone());
@@ -165,7 +189,7 @@ pub mod testutil {
             if self.broken.contains(&m.name.as_str()) {
                 return Err(format!("{} ended early", m.name));
             }
-            while self.slow.contains(&m.name.as_str()) {
+            while self.slow.contains(&m.name.as_str()) && !self.go.load(Ordering::SeqCst) {
                 if stop.load(Ordering::SeqCst) {
                     return Err(format!("stopped while {} was starting", m.name));
                 }
@@ -194,6 +218,11 @@ pub mod testutil {
                 }
             }
             Err(SwitchFailed { why, running: self.now.clone().map(Box::new) })
+        }
+        fn first(&mut self, want: &Model, _: bool, _: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<bool, String> {
+            self.start(want, stop, status)?;
+            self.now = Some(want.clone());
+            Ok(true)
         }
         fn current(&self) -> Option<&Model> {
             self.now.as_ref()

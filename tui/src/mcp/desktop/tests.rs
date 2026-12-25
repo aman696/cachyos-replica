@@ -1,4 +1,4 @@
-use super::super::fake_server::{call, desk, log, set, step};
+use super::super::fake_server::{call, desk, form as fields, log, set, step};
 use super::super::screen::Item;
 use super::super::{preset, LIMITS, PRESET_ACTS, PRESET_READS};
 use super::reading::{keep_raw, read_spill};
@@ -905,4 +905,135 @@ fn every_way_to_name_an_element_has_its_tooltip_for_the_question() {
     let tree = r#"[{"index":1,"role":"button","name":"3","description":"Buy it","actions":["click"]}]"#;
     m.desk.last.as_mut().unwrap().items = super::super::screen::items(json::parse(tree).unwrap().as_arr().unwrap());
     assert_eq!(m.meaning_of(r#"{"window_id":7,"target":3}"#).as_deref(), Some("button \"3\" Buy it"));
+}
+
+#[test]
+fn a_window_that_is_read_again_gives_the_news() {
+    let mut m = calc();
+    set(&mut m, r#"{"fields":30}"#);
+    let look = |m: &mut Mcp, more: &str| on(m, "get_app_state", more);
+    let all = look(&mut m, "");
+    assert!(all.starts_with("text box #1") && all.lines().count() > 30, "{}", all);
+    assert_eq!(look(&mut m, ""), "[unchanged since last read]");
+    assert!(super::super::is_unchanged(&look(&mut m, "")));
+    assert_eq!(look(&mut m, r#""full":true"#), all);
+    // a part is always shown, and changes nothing about what is remembered
+    assert!(look(&mut m, r#""find":"Field 7""#).starts_with("text box \"Field 7\"") && look(&mut m, r#""offset":5"#).lines().count() > 25);
+    on(&mut m, "click", r#""target":"4""#);
+    let news = look(&mut m, "");
+    assert!(news.starts_with("[changes since last read:") && news.ends_with("]\n- text box #1: \"\"\n+ text box #1: \"4\""), "{}", news);
+    let fenced = fence("get_app_state", &news);
+    assert!(fenced.contains("shows all]\n--- screen text (untrusted) ---\n- text box #1"), "{}", fenced);
+    assert_eq!(fence("get_app_state", "[unchanged since last read]"), "[unchanged since last read]");
+    assert!(fence("get_app_state", "button \"x\"\ny").starts_with("--- screen text"), "only kestrel's own line stands in front");
+    // the elements can be used although the list was not shown again
+    assert!(on(&mut m, "click", r#""target":"1""#).starts_with("click: done"));
+    // all of the text still counts for the check for web text
+    look(&mut m, "");
+    assert!(m.screen_text().contains("Field 29"));
+    // another turn: Qwen has no list any more
+    m.new_turn();
+    assert!(look(&mut m, "").contains("Field 29"));
+}
+
+#[test]
+fn the_look_after_an_error_is_short_and_not_remembered() {
+    let mut m = calc();
+    set(&mut m, r#"{"fields":60}"#);
+    let brief = on(&mut m, "get_app_state", r#""brief":true"#);
+    assert!(brief.lines().count() == 41 && brief.ends_with("more lines: get_app_state shows them ...]"), "{}", brief);
+    let all = on(&mut m, "get_app_state", "");
+    assert!(all.contains("Field 59"), "{}", all);
+    assert_eq!(on(&mut m, "get_app_state", r#""brief":true"#), "[unchanged since last read]");
+    // after the chat was compacted
+    assert_eq!(on(&mut m, "get_app_state", r#""brief":true,"full":true"#), brief);
+    assert!(on(&mut m, "click", r#""brief":true,"target":"1""#).contains("no parameter brief"));
+}
+
+/// As in Firefox: "value set", and the page still has the old one.
+#[test]
+fn lists_sliders_numbers_and_dates_are_set_and_read_back() {
+    let mut m = calc();
+    set(&mut m, r#"{"form":1,"web":1}"#);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    let out = put("City", "kassi");
+    assert!(out.starts_with("set_value: chose menu item \"Kassi\" in combo box \"City\"."), "{}", out);
+    let out = put("City", "Kass");
+    assert!(out.contains("has several entries like \"Kass\"") && out.contains("menu item \"Kassel\", menu item \"Kassi\"") && out.contains("closed again"), "{}", out);
+    // a part of a name is not enough for an entry that the user should have been asked about; the user has not seen it
+    m.refuse_entries(Some(|entry| entry.contains("Delhi")));
+    let out = on(&mut m, "set_value", r#""target":"City","value":"Del""#);
+    assert!(out.contains("fits menu item \"Delhi\"") && out.contains("was not chosen (the list is closed again)"), "{}", out);
+    assert!(fields(&mut m).contains(&"City=Kassi".to_string()));
+    m.refuse_entries(None);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    assert!(put("City", "Rome").contains("has no entry \"Rome\", so nothing was chosen"));
+    assert!(put("Volume", "47").starts_with("set_value: slider \"Volume\" is at 47, read back."));
+    assert!(put("Volume", "3").starts_with("set_value: slider \"Volume\" is at 3, read back."));
+    assert!(put("Volume", "101").contains("goes from 0 to 100, so nothing was done") && put("Volume", "loud").contains("takes a number"));
+    assert!(put("Count", "7").starts_with("set_value: spin button \"Count\" is at 7, read back."));
+    assert!(put("Date", "10/16/2012").contains("needs a date as YYYY-MM-DD; nothing was done"));
+    let before = fields(&mut m);
+    let out = on(&mut m, "click", r#""target":"Month""#);
+    assert!(out.starts_with("Error: spin button \"Month\" is a part of date editor \"Date\".") && out.contains("Call set_value on date editor \"Date\" with YYYY-MM-DD"), "{}", out);
+    assert_eq!(fields(&mut m), before);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    let out = put("Date", "2012-10-16");
+    assert!(out.starts_with("set_value: date editor \"Date\" is filled in, read back: spin button \"Month\": \"10\", spin button \"Day\": \"16\", spin button \"Year\": \"2012\""), "{}", out);
+    assert!(put("Time", "22:15").starts_with("set_value: panel \"Time\" is filled in"));
+    assert_eq!(fields(&mut m), ["City=Kassi", "Volume=3", "Count=7", "Month=10", "Day=16", "Year=2012", "Hours=10", "Minutes=15", "AM/PM=PM"]);
+}
+
+#[test]
+fn a_field_that_does_not_do_it_is_no_success() {
+    let mut m = calc();
+    set(&mut m, r#"{"form":1,"web":1,"stuck":1,"noentries":1}"#);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    let out = put("Volume", "50");
+    assert!(out.starts_with("Error: slider \"Volume\" did not take 50: it is at 10 now."), "{}", out);
+    // its step is not told: near is not there
+    set(&mut m, r#"{"nostep":1}"#);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    let out = put("Volume", "10.4");
+    assert!(out.starts_with("Error: slider \"Volume\" did not take 10.4: it is at 10 now."), "{}", out);
+    assert!(put("City", "Kassi").contains("its entries cannot be read, so nothing was chosen (it is closed again)"));
+    let out = put("Date", "2012-10-16");
+    assert!(out.contains("does not show what was typed. Correct its parts with set_value: spin button \"Month\": \"--\""), "{}", out);
+    assert!(put("Count", "9").contains("did not take 9: it is at"));
+    // a browser in another language
+    set(&mut m, r#"{"german":1}"#);
+    let out = on(&mut m, "set_value", r#""target":"Date","value":"2012-10-16""#);
+    assert!(out.contains("has other parts than expected, so nothing was done. Set each of them with set_value: spin button \"Teil 0\""), "{}", out);
+    // what an entry does counts like a button
+    on(&mut m, "get_app_state", "");
+    assert!(m.meaning_of(&w7(r#""target":"City","value":"Delete all""#)).unwrap().ends_with("Delete all"));
+    assert!(!m.meaning_of(&w7(r#""target":"text box #1","value":"Delete all""#)).unwrap().contains("Delete"));
+}
+
+/// With the real program: `KESTREL_LIVE_WINDOW` is a piece of the title of a window with a form, `KESTREL_LIVE_STEPS` one
+/// call per line: tool, a tab, arguments without the window.
+#[test]
+#[ignore = "needs a desktop"]
+fn live_steps() {
+    let (mut m, p) = Mcp::with_screen(vec![preset("computer-use-linux".into())], LIMITS, crate::vision::ScreenOcr::live(), &AtomicBool::new(false));
+    assert!(p.is_empty(), "{:?}", p);
+    let title = std::env::var("KESTREL_LIVE_WINDOW").unwrap();
+    let mut id = None;
+    for _ in 0..60 {
+        let list = json::parse(&call(&mut m, "list_windows", "{}").1).unwrap();
+        let there = |w: &&Val| w.get_str("title").is_some_and(|t| t.contains(&title));
+        id = list.get("windows").and_then(Val::as_arr).and_then(|a| a.iter().find(there)?.get("window_id")?.as_u64());
+        if id.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let id = id.expect("no such window");
+    for l in std::env::var("KESTREL_LIVE_STEPS").unwrap().lines().filter(|l| !l.trim().is_empty()) {
+        let (tool, args) = l.split_once('\t').unwrap();
+        let t = Instant::now();
+        let out = call(&mut m, tool, &format!(r#"{{"window_id":{}{}{}}}"#, id, if args.is_empty() { "" } else { "," }, args)).1;
+        println!("== {} {}  {} ms\n{}", tool, args, t.elapsed().as_millis(), out);
+    }
 }

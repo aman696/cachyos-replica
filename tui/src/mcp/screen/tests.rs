@@ -113,9 +113,9 @@ fn only_what_can_be_used() {
     let t = tree(r#"[{"index":1,"role":"label","name":"Save your work"},{"index":2,"role":"button","name":"Save","actions":["click"],"states":["enabled"]},
         {"index":3,"role":"entry","states":["editable"]},{"index":4,"role":"document","name":"Save notes","states":["editable"]},
         {"index":5,"role":"text box","name":"Log","states":["read-only"]},{"index":6,"role":"section","text":{"content":"Save us"},"actions":["clickAncestor"]}]"#);
-    assert_eq!(listing(&t, &view("", true, 0)), "button \"Save\"\nentry #1: \"\"\ndocument \"Save notes\": \"\"\ntext box \"Log\" (read-only): \"\"");
-    assert_eq!(listing(&t, &view("save", true, 1)), "document \"Save notes\": \"\"");
-    assert_eq!(listing(&t, &view("save", false, 0)).lines().count(), 4);
+    assert_eq!(listing(&t, &view("", true, 0)), "button \"Save\"\nentry #1 (after \"Save\"): \"\"\ndocument \"Save notes\": \"\"\ntext box \"Log\" (read-only): \"\"");
+    assert_eq!(listing(&t, &view("save", true, 1)), "entry #1 (after \"Save\"): \"\"\ndocument \"Save notes\": \"\"");
+    assert_eq!(listing(&t, &view("save", false, 0)).lines().count(), 5);
     assert!(listing(&t, &view("save us", true, 0)).contains("without interactive_only"));
     assert!(listing(&t[..1], &view("", true, 0)).contains("without interactive_only"));
 }
@@ -153,7 +153,7 @@ fn elements_made_to_be_clicked_need_no_action() {
     // the bullets of a page are text
     let t = tree(r#"[{"index":1,"role":"list"},{"index":2,"parent_index":1,"role":"list item","actions":["clickAncestor"],"text":{"content":"one"}},
         {"index":3,"parent_index":1,"role":"list item"},{"index":4,"parent_index":1,"role":"button"}]"#);
-    assert_eq!(listing(&t, &view("", false, 0)), "text \"one\"\nbutton #1 (disabled)");
+    assert_eq!(listing(&t, &view("", false, 0)), "text \"one\"\nbutton #1 (after \"one\") (disabled)");
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn passwords_are_in_no_answer() {
         ))
     };
     let (a, b) = (form("hunter2"), form("swordfish"));
-    assert_eq!(listing(&a, &View::default()), "Password Text \"Key\" (content hidden)\ntext box #1 (content hidden)\nbutton \"Show\"");
+    assert_eq!(listing(&a, &View::default()), "Password Text \"Key\" (content hidden)\ntext box #1 (after \"Key\") (content hidden)\nbutton \"Show\"");
     assert!(matching(&a, "hunter2").is_empty() && changes(&a, &b).is_none());
     assert!(!changes(&[], &a).unwrap().contains("hunter2") && !pick(&a, "hunter2", None, true).unwrap_err().contains("text \""));
 }
@@ -310,8 +310,8 @@ fn counts_are_right(t: &[Item]) {
 #[test]
 fn elements_with_one_title_are_counted_in_the_list() {
     let t = tree(TWINS);
-    let all = "label \"Close\"\nbutton \"Close\" (Delete the file) in \"Left\" [1/3]\nbutton \"Close\" (pressed) in \"Right\" [2/3]\nbutton \"Close\" [3/3]\nlink \"Close\"\n\
-        entry \"Text\": \"a\" in \"Left\" [1/2]\nentry \"Text\" (focused): \"b\" in \"Left\" [1/2]\" in \"Right\" [2/2]\nbutton \"Alone\"";
+    let all = "button \"Close\" (Delete the file) in \"Left\" [1/3]\nentry \"Text\": \"a\" in \"Left\" [1/2]\nbutton \"Close\" (pressed) in \"Right\" [2/3]\n\
+        entry \"Text\" (focused): \"b\" in \"Left\" [1/2]\" in \"Right\" [2/2]\nlabel \"Close\"\nbutton \"Close\" [3/3]\nlink \"Close\"\nbutton \"Alone\"";
     assert_eq!(listing(&t, &View::default()).replace("panel \"Left\"\n", "").replace("panel \"Right\"\n", ""), all);
     counts_are_right(&t);
     // counted over the whole window, whatever part of it is shown, and not searched
@@ -453,4 +453,105 @@ fn equal_elements_are_quick_too() {
     assert!(pick(&t, "Remov", None, false).unwrap_err().contains("[5/6000]"));
     println!("took {:?}", start.elapsed());
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+/// A slider of a web page often has neither a name nor an action; left out, Qwen pressed "Submit" without moving it.
+#[test]
+fn a_slider_without_a_name_and_a_field_for_several_lines_are_shown() {
+    let tree = json::parse(r#"[{"index":1,"role":"slider","value":0,"states":["sensitive"]},{"index":2,"role":"slider","states":["sensitive"]},
+        {"index":3,"role":"entry","states":["editable","multi-line","sensitive"]},{"index":4,"role":"entry","states":["editable","sensitive"]},
+        {"index":5,"role":"scroll bar","value":3,"states":["sensitive"]}]"#).unwrap();
+    let list = items(tree.as_arr().unwrap());
+    let lines: Vec<String> = list.iter().map(Item::line).collect();
+    assert_eq!(lines, ["slider #1 value 0", "entry #1 (several lines): \"\"", "entry #2: \"\""]);
+    assert_eq!(pick(&list, "slider #1", None, true).unwrap().index, 1);
+}
+
+/// Tabs of many web pages: the outer element has an action that does nothing, only the link in it switches.
+#[test]
+fn a_click_on_a_tab_goes_to_the_link_in_it() {
+    let t = tree(r#"[{"index":1,"role":"page tab","name":"Tab 3","actions":["switch"],"states":["selected","sensitive"]},
+        {"index":2,"parent_index":1,"role":"link","name":"Tab 3","actions":["jump"],"states":["sensitive"]},
+        {"index":3,"role":"button","name":"Go","actions":["press"],"states":["sensitive"]},
+        {"index":4,"parent_index":3,"role":"link","name":"Go","actions":["jump"],"states":["sensitive"]}]"#);
+    assert_eq!(t.iter().map(Item::line).collect::<Vec<_>>(), ["page tab \"Tab 3\" (selected)", "button \"Go\""]);
+    let tab = pick(&t, "Tab 3", None, true).unwrap();
+    assert_eq!((tab.index, tab.primary.as_deref()), (2, Some("jump")));
+    assert_eq!(pick(&t, "Go", None, true).unwrap().index, 3);
+}
+
+/// The headings of a foldable list are tabs, also a paragraph with a button in it. A click on that tab folds the list; only
+/// the button does what it says, and a click on it reaches the tab, too.
+#[test]
+fn a_click_on_a_tab_of_a_page_goes_to_the_button_in_it() {
+    let pair = |page: &str, outer: &str, inner: &str| {
+        tree(&format!(
+            r#"[{{"index":1,"role":"{}","name":"Page"}},{{"index":2,"parent_index":1,"role":"{}","name":"Submit","actions":["click"],"states":["selected","sensitive"]}},
+            {{"index":3,"parent_index":2,"role":"section"}},{{"index":4,"parent_index":3,"states":["sensitive"],{}}}]"#,
+            page, outer, inner
+        ))
+    };
+    let button = r#""role":"button","name":"Submit","actions":["press"]"#;
+    for (page, outer, inner, index, primary) in [
+        ("document web", "page tab", button, 4, "press"),
+        ("document web", "list item", button, 4, "press"),
+        ("document web", "page tab", r#""role":"static","actions":["click"],"text":{"content":"Submit"}"#, 4, "click"),
+        // it says nothing about a click of its own, or it does something else than what is around it
+        ("document web", "page tab", r#""role":"button","name":"Submit","actions":["clickAncestor"]"#, 2, "click"),
+        ("document web", "tree item", r#""role":"toggle button","name":"Submit","actions":["press"]"#, 2, "click"),
+        ("document web", "list item", r#""role":"check box","name":"Submit","actions":["check"]"#, 2, "click"),
+        // in other programs a click on the inner one does not reach the outer one
+        ("frame", "page tab", button, 2, "click"),
+    ] {
+        let t = pair(page, outer, inner);
+        let found = pick(&t, "Submit", None, false).unwrap();
+        assert_eq!((found.index, found.primary.as_deref()), (index, Some(primary)), "{} {} {}", page, outer, inner);
+        assert_eq!(found.line(), format!("{} \"Submit\" (selected)", outer));
+    }
+}
+
+/// Pages make links of plain text that listens for clicks: `<span onclick>` has a text and no name.
+#[test]
+fn a_clickable_text_is_called_what_it_says() {
+    let one = |rest: &str| tree(&format!(r#"[{{"index":1,"role":"section","name":"Box"}},{{"index":2,"parent_index":1,"states":["sensitive"],{}}}]"#, rest));
+    let t = one(r#""role":"static","actions":["click"],"text":{"content":" in. "}"#);
+    assert_eq!(listing(&t, &view("in.", true, 0)), "static \"in.\"");
+    for target in ["in.", "\"in.\"", "static \"in.\""] {
+        assert_eq!(pick(&t, target, None, false).unwrap().index, 2, "{}", target);
+    }
+    // two of them are still never guessed
+    let t = tree(r#"[{"index":1,"role":"static","actions":["click"],"text":{"content":"more"}},{"index":2,"role":"static","actions":["click"],"text":{"content":"more"}}]"#);
+    assert!(pick(&t, "more", None, false).unwrap_err().contains("2 elements have this name"));
+    assert_eq!(pick(&t, "more", Some(2), false).unwrap().index, 2);
+    // a name must be all that stands there, and not a value
+    let long = "word ".repeat(NAME_CAP / 5 + 1);
+    for rest in [
+        format!(r#""role":"static","actions":["click"],"text":{{"content":"{}"}}"#, long),
+        r#""role":"static","actions":["click"],"text":{"content":"Pay \ufffc"}"#.into(),
+        r#""role":"combo box","actions":["open"],"text":{"content":"Blue"}"#.into(),
+        r#""role":"text box","actions":["activate"],"text":{"content":"Blue"}"#.into(),
+        r#""role":"spin button","actions":["press"],"value":3,"text":{"content":"3"}"#.into(),
+    ] {
+        let t = one(&rest);
+        assert!(t[1].title().ends_with(" #1"), "{}", t[1].line());
+    }
+    // plain text stays text, and a password stays hidden
+    assert_eq!(one(r#""role":"static","actions":["clickAncestor"],"text":{"content":"in."}"#)[1].line(), "text \"in.\"");
+    let t = tree(r#"[{"index":1,"role":"password text","name":"Password","states":["editable"]},{"index":2,"parent_index":1,"role":"button","actions":["press"],"states":["sensitive"],"text":{"content":"hunter2"}},
+        {"index":3,"role":"password text","actions":["activate"],"text":{"content":"hunter2"}}]"#);
+    assert!(!listing(&t, &view("", false, 0)).contains("hunter2"));
+}
+
+/// The program gives one level after the other. An icon without a name belongs to the text before it.
+#[test]
+fn a_page_is_read_from_top_to_bottom() {
+    let t = tree(r#"[{"index":1,"role":"section"},{"index":2,"parent_index":1,"role":"section","text":{"content":"Ann"}},{"index":3,"parent_index":1,"role":"section"},
+        {"index":4,"parent_index":1,"role":"section","text":{"content":"Bob (x) \"y\" [1/2]"}},{"index":5,"parent_index":1,"role":"section"},
+        {"index":6,"parent_index":3,"role":"button","actions":["press"],"states":["sensitive"]},{"index":7,"parent_index":3,"role":"button","actions":["press"],"states":["sensitive"]},
+        {"index":8,"parent_index":5,"role":"button","actions":["press"],"states":["sensitive"]},{"index":9,"parent_index":9,"role":"label","name":"me"}]"#);
+    let lines: Vec<String> = t.iter().map(Item::line).collect();
+    assert_eq!(lines[..3], ["text \"Ann\"", "button #1 (after \"Ann\", 1 of 2)", "button #2 (after \"Ann\", 2 of 2)"]);
+    assert!(lines[4].starts_with("button #3 (after \"Bob") && !lines[4].contains('[') && lines[4].matches('"').count() == 2, "{}", lines[4]);
+    assert_eq!(pick(&t, "button #3", None, false).unwrap().index, 8);
+    assert_eq!(pick(&t, &lines[2], None, false).unwrap().index, 7, "the whole line is good, too");
 }

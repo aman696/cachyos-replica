@@ -78,7 +78,7 @@ enum Phase {
 impl Server {
     /// None: not set up.
     pub(super) fn find() -> Option<Server> {
-        let file = |k| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+        let file = |k| crate::settings::get(k).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
         Some(Self::new(file("KESTREL_EMBED_SERVER")?, file("KESTREL_EMBED_MODEL")?))
     }
 

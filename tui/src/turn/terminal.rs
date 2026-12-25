@@ -3,7 +3,7 @@
 
 use super::consent::{confirmed, describe_whole, RUNS_DOWNLOAD, SENDS, WEB_SEEN};
 use super::laptop::{shows_task_results, DECLINED};
-use super::{lock, TurnEvent};
+use super::{lock, skills, Config, TurnEvent};
 use crate::agent::{downloaded_files, runs_download, Agent, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -45,7 +45,7 @@ fn shown(c: &ToolCall, t: &Typing) -> ToolCall {
 }
 
 /// One call, as `laptop_turn` does it for `bash`.
-pub(super) fn step(agent: &mut Agent, c: &ToolCall, from_web: &mut bool, chat_web: bool, tx: &Sender<TurnEvent>, cancel: &AtomicBool) -> (String, String) {
+pub(super) fn step(cfg: &Config, agent: &mut Agent, c: &ToolCall, from_web: &mut bool, chat_web: bool, tx: &Sender<TurnEvent>, cancel: &AtomicBool) -> (String, String) {
     let mut whole = String::new();
     // what is refused anyway is not asked about: `run` says why
     if let Ok(Some(t)) = agent.typing(c) {
@@ -53,7 +53,7 @@ pub(super) fn step(agent: &mut Agent, c: &ToolCall, from_web: &mut bool, chat_we
             let seen = lock(&WEB_SEEN);
             (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
         };
-        let why = question(&t, *from_web || chat_web || strange, may_leak, &downloads);
+        let why = question(&t, *from_web || chat_web || strange, may_leak, &downloads).or_else(|| skills::question_typed(cfg, agent, &t.whole));
         *from_web |= ["http", "curl", "wget"].iter().any(|w| t.whole.contains(w));
         if let Some(why) = why {
             if !confirmed(tx, describe_whole(why, &shown(c, &t)), cancel) {
@@ -77,7 +77,7 @@ pub(super) fn step(agent: &mut Agent, c: &ToolCall, from_web: &mut bool, chat_we
 #[cfg(test)]
 mod tests {
     use super::super::testutil::*;
-    use super::super::{Config, ToolScope};
+    use super::super::ToolScope;
     use super::*;
     use crate::agent::Terminals;
     use crate::engine::testutil::mock_server;

@@ -85,6 +85,15 @@ function say(text, bad = false) {
   if (text && !bad) sayTimer = setTimeout(() => say(''), 5000);
 }
 
+const COLUMNS = /\S {2,}\S/;
+/** Lists and tables of kestrel, line by line: what does not fit goes on under the text of its row, as wrap_list does it in the terminal. */
+const inColumns = text => text.split('\n').map(l => {
+  const start = /^ */.exec(l)[0].length, first = /^ *\S.*? {2,}(?=\S)/.exec(l)?.[0].length;
+  const e = h('span.line' + (first ? '.cols' : ''), {}, l);
+  e.style.setProperty('--hang', `${!first ? start : first <= 32 ? first : start + 2}ch`);
+  return e;
+});
+
 /** A refusal is read when the text it was about changes. */
 const forgive = () => { if ($('say').classList.contains('bad') && !offline) say(''); };
 
@@ -394,7 +403,7 @@ function view(s) {
       break;
     }
     case 'error': s.el = h('div.error', {}, b.text); break;
-    default: s.el = h('div.note', {}, b.text); if (/\S {2,}\S/.test(b.text)) s.el.classList.add('columns');
+    default: s.el = COLUMNS.test(b.text) ? h('div.note.columns', {}, ...inColumns(b.text)) : h('div.note', {}, b.text);
   }
   return s.el;
 }
@@ -738,7 +747,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** What Qwen does now, in a few words. */
 function doing() {
-  if (S.switching) return `starting ${S.switching}`;
+  if (S.switching) return S.starting ? 'loading the model' : `starting ${S.switching}`;
   if (S.confirm) return 'waiting for your OK';
   const b = slots.at(-1)?.b;
   return b?.k === 'answer' ? 'writing' : b?.k === 'thinking' ? 'thinking' : b?.k === 'stage' ? b.label : b?.k === 'step' || b?.k === 'log' ? b.text : 'working';
@@ -785,7 +794,7 @@ function renderPerch() {
   bird.classList.toggle('leans', !!S.confirm);
   bird.classList.toggle('ruffled', error);
   document.body.classList.toggle('busy', on);
-  input.placeholder = S.switching ? '' : goalOn() ? 'Add something for the next step' : on ? 'Write the next message' : goalNeeds() ? (ASKS.test(S.goal.why) ? 'Answer Qwen here' : 'Tell Qwen what to change') : 'Ask, or / for everything';
+  input.placeholder = S.starting ? 'Write already; it is sent when the model is ready' : S.switching ? '' : goalOn() ? 'Add something for the next step' : on ? 'Write the next message' : goalNeeds() ? (ASKS.test(S.goal.why) ? 'Answer Qwen here' : 'Tell Qwen what to change') : 'Ask, or / for everything';
   $('stop').hidden = !on && !goalOn();
   $('stop').textContent = S.switching ? 'Cancel' : 'Stop';
   $('stop').title = goalOn() ? 'Stop now and pause the goal (Esc)' : 'Esc';
@@ -862,7 +871,7 @@ function drawMenu(list, stay = -1) {
   rows = list.filter(r => r && r.name);
   let n = 0;
   $('rows').replaceChildren(...list.filter(Boolean).map(r => r.head ? h('h3', {}, r.head) : r.text ? h('p', {}, r.text)
-    : withBin(r, h('div.row' + (r.gap ? '.gap-above' : '') + (r.bad ? '.bad' : ''), { id: 'row-' + n++, role: 'option', 'aria-disabled': r.off ? 'true' : null, 'aria-current': r.on ? 'true' : null, onclick: () => useRow(r) },
+    : withBin(r, h('div.row' + (r.gap ? '.gap-above' : '') + (r.bad ? '.bad' : ''), { id: 'row-' + n++, role: 'option', 'aria-disabled': r.off ? 'true' : null, title: typeof r.off === 'string' ? r.off : null, 'aria-current': r.on ? 'true' : null, onclick: () => useRow(r) },
       h('b', {}, r.name), r.value && h('i', {}, r.value), r.note && h('span', {}, r.note)))));
   if (!list.filter(Boolean).length) $('rows').replaceChildren(h('p', {}, 'Nothing has this name.'));
   at = Math.min(stay >= 0 ? stay : Math.max(0, rows.findIndex(r => r.on)), rows.length - 1);
@@ -876,7 +885,8 @@ function markRow() {
   if (at >= 0) find.setAttribute('aria-activedescendant', 'row-' + at); else find.removeAttribute('aria-activedescendant');
 }
 function useRow(r) {
-  if (!r || r.off) return;
+  if (!r) return;
+  if (r.off) return typeof r.off === 'string' ? say(r.off) : undefined;
   if (r.page) { stack.push(r.page); return showMenuPage(); }
   if (!r.keep) { menu.close(); input.focus(); }
   r.run();
@@ -899,11 +909,16 @@ menu.addEventListener('cancel', e => e.preventDefault());
 menu.addEventListener('click', e => { if (e.target === menu) menu.close(); });
 menu.addEventListener('close', () => { clearTimeout(findTimer); go = false; fillNo++; $('rows').replaceChildren(); });
 
-const wait = () => S.busy && { text: 'Qwen is working. Stop it or wait to change this.' };
-const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: S.busy, run: () => k !== now && run(`/${cmd} ${k}`) }));
-const modeRows = () => Object.entries(MODES).map(([k, m]) => ({ name: k === 'auto' ? 'VM, picks by itself' : m[0], note: m[1], on: S.mode === k, off: S.busy || (k !== 'chat' && S.tools !== 'full'), keys: 'mode ' + k, run: () => setMode(k) }));
+/** Something runs that this must not disturb. While the first model loads, all that needs no model works. */
+const WORKING = 'Qwen is working. Stop it or wait to change this.';
+const blocked = () => S.busy && !S.starting ? WORKING : '';
+/** The same for what needs the model. Both say why: the reason of a grey row. */
+const needsModel = () => S.starting ? 'The model is loading. What is grey works when it is ready.' : S.busy ? WORKING : '';
+const wait = (why = blocked()) => why && { text: why };
+const choices = (cmd, now, set) => Object.entries(set).map(([k, note]) => ({ name: cap(k), note, on: k === now, off: blocked(), run: () => k !== now && run(`/${cmd} ${k}`) }));
+const modeRows = () => Object.entries(MODES).map(([k, m]) => ({ name: k === 'auto' ? 'VM, picks by itself' : m[0], note: m[1], on: S.mode === k, off: needsModel() || (k !== 'chat' && S.tools !== 'full'), keys: 'mode ' + k, run: () => setMode(k) }));
 
-const WHERE = { find: 'Where Qwen works', rows: q => [wait(), ...hits(modeRows(), q), S.tools !== 'full' && { text: 'This session was started with --tools, which works in laptop mode only.' }] };
+const WHERE = { find: 'Where Qwen works', rows: q => [wait(needsModel()), ...hits(modeRows(), q), S.tools !== 'full' && { text: 'This session was started with --tools, which works in laptop mode only.' }] };
 const THINKING = { find: 'How much Qwen thinks', rows: q => [wait(), vm() && { text: 'Used in laptop mode only. The VM has its own setting.' }, ...hits(choices('think', S.think, THINK), q)] };
 const RESEARCH = { find: 'How deep Qwen researches', rows: q => [wait(), ...hits(choices('profile', S.profile, DEPTH), q)] };
 const COLOURS = { find: 'Colours', rows: q => hits(Object.entries({ dark: 'Dark', light: 'Light', auto: 'As the system' }).map(([k, name]) => ({ name, on: (kept('colours') || 'dark') === k, keep: true, run: () => { setTheme(k); fillMenu(); } })), q) };
@@ -911,43 +926,48 @@ const MODELS = {
   find: 'Models',
   async rows(q) {
     const d = await get('models');
-    return [wait(), ...hits(d.models.map(m => ({ name: m.name, value: m.name === d.default ? 'default' : '', note: [m.description, m.server && 'Laptop mode only.'].filter(Boolean).join(' '), on: !S.no_model && m.name === S.model,
-      off: S.busy || (m.server && ['auto', 'direct', 'dark'].includes(S.mode)), run: () => (S.no_model || m.name !== S.model) && run('/model ' + m.name) })), q),
+    return [wait(needsModel()), ...hits(d.models.map(m => ({ name: m.name, value: m.name === d.default ? 'default' : '', note: [m.description, m.server && 'Laptop mode only.'].filter(Boolean).join(' '), on: !S.no_model && m.name === S.model,
+      off: needsModel() || (m.server && ['auto', 'direct', 'dark'].includes(S.mode)), run: () => (S.no_model || m.name !== S.model) && run('/model ' + m.name) })), q),
     ...hits((d.skipped || []).map(m => ({ name: m.name, note: 'Cannot be used: ' + m.why, off: true })), q), { text: 'Changing takes a while. The chat stays.' }];
   },
 };
 const MORE = {
   find: 'More',
-  rows: q => hits([
+  rows: q => [!q && wait(needsModel()), ...hits([
     { name: 'Copy the last answer', keys: 'copy', run: copyLast },
     { name: 'Answer the last question again', keys: 'regenerate retry', off: !canRepeat(), run: regenerate },
     !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
     { name: allThinking ? 'Hide all thinking' : 'Show all thinking', value: 'Alt+T', run: toggleThinking },
-    { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: S.busy, run: () => run('/compact') },
-    !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: S.busy, run: () => run('/diff') },
-    !vm() && { name: 'Undo the last file changes', keys: 'undo', off: S.busy || !S.undo, run: () => run('/undo') },
-    !vm() && { name: 'Open the last result again', keys: 'open', off: S.busy, run: () => run('/open') },
+    { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: needsModel(), run: () => run('/compact') },
+    !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: blocked(), run: () => run('/diff') },
+    !vm() && { name: 'Undo the last file changes', keys: 'undo', off: blocked() || !S.undo, run: () => run('/undo') },
+    !vm() && { name: 'Open the last result again', keys: 'open', off: blocked(), run: () => run('/open') },
     allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
     { name: 'Speak instead of typing', value: 'Alt+V', keys: 'voice microphone dictate', gap: !allTools(), run: speak },
-    allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: S.busy, run: () => run('/see') },
-    !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: S.busy, run: handoff },
-    canCheck() && { name: 'Check my public footprint…', note: 'What anybody can find about you on the web', keys: 'footprint osint privacy search me', gap: true, off: S.busy, run: footprint },
-    canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: S.busy, run: () => run('/footprint list') },
+    allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: needsModel(), run: () => run('/see') },
+    !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: needsModel(), run: handoff },
+    canCheck() && { name: 'Check my public footprint…', note: 'What anybody can find about you on the web', keys: 'footprint osint privacy search me', gap: true, off: needsModel(), run: footprint },
+    canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: needsModel(), run: () => run('/footprint list') },
     allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
-    allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: S.busy, run: () => deleteChat() },
-    { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q),
+    allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: blocked(), run: () => deleteChat() },
+    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', gap: true, off: blocked(), run: () => run('/setup') },
+    { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q)],
 };
 const mainRows = () => [
   { name: 'New chat', value: 'Alt+N', keys: 'clear', run: newChat },
   allTools() && { name: 'Chats', keys: 'resume', page: CHATS },
   S.goal && { name: 'Goal', value: goalPlace() || cap(S.goal.state), keys: 'steps checklist', run: openGoal },
-  allTools() && !goalOpen() && { name: 'Work towards a goal…', keys: 'goal', off: S.busy, run: newGoal },
+  allTools() && !goalOpen() && { name: 'Work towards a goal…', keys: 'goal', off: needsModel(), run: newGoal },
+  allTools() && { name: 'Ask for a checked answer…', keys: 'sure reliable verify', off: needsModel(), run: newSure },
   { name: 'Where Qwen works', value: modeName(S.mode), keys: 'mode', gap: true, page: WHERE },
   { name: 'Model', value: S.no_model ? 'none' : S.model, page: MODELS },
   { name: 'Thinking', value: cap(S.think), page: THINKING },
   { name: 'Research', value: cap(S.profile), keys: 'profile', page: RESEARCH },
   allTools() && { name: 'Notes', keys: 'memory', gap: true, page: NOTES },
   (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
+  allTools() && { name: 'Skills', keys: 'skill instructions', page: SKILLS },
+  allTools() && { name: 'Packs', keys: 'pack notes subject', page: PACKS },
+  allTools() && { name: 'Learning', keys: 'learn failures rules tests mistakes', page: LEARN },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
   { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], page: COLOURS },
@@ -955,7 +975,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|clear|status|help|goal)\b/;
+const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|learn|clear|status|help|goal|sure|setup)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -964,7 +984,7 @@ const MAIN = {
     const all = [...mainRows(), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
     const first = r => `${r.name} ${r.keys || ''}`.toLowerCase().split(' ').some(w => w === q) ? 0 : r.name.toLowerCase().startsWith(q) ? 1 : 2;
     const typed = find.value.trim().replace(/^\//, '');
-    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: S.busy && !GOAL_NOW.test('/' + typed), run: () => run('/' + typed) }].filter(Boolean);
+    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: !GOAL_NOW.test('/' + typed) && blocked(), run: () => run('/' + typed) }].filter(Boolean);
   },
   async more(q) {
     if (!allTools()) return [];
@@ -1136,7 +1156,7 @@ function renderConfirm() {
   const lines = c.text.replace(/\s+$/, '').split('\n');
   const args = lines.slice(2).map(l => /^ {2}([\w.-]{1,60}): (.*)$/.exec(l));
   const tool = lines.length > 2 && /^[\w.:-]+$/.test(lines[1]) && args.every(Boolean);
-  $('ask-why').textContent = tool ? lines[0] : c.text;
+  $('ask-why').replaceChildren(...(tool ? [lines[0]] : inColumns(c.text)));
   $('ask-args').replaceChildren(...(tool ? [h('p.tool', {}, 'Tool: ', h('b', {}, lines[1])), ...args.map(a => h('div', {}, h('b', {}, a[1]), h('pre', {}, unquote(a[2]))))] : []));
   $('ask-err').textContent = '';
   $('ask-no').disabled = false;
@@ -1198,7 +1218,7 @@ let sending = false;
 function fit() {
   const send = $('send'), word = S.busy ? 'Queue' : 'Send';
   send.disabled = !(input.value.trim() || files.length);
-  send.hidden = !!S.switching || !!S.busy && send.disabled;     // beside Stop only when there is something to send
+  send.hidden = !!S.switching && !S.starting || !!S.busy && send.disabled;     // beside Stop only when there is something to send
   send.title = S.busy ? word : 'Send (Enter)';
   send.setAttribute('aria-label', word);
   input.style.height = 'auto';
@@ -1230,15 +1250,15 @@ async function submit() {
   if (/^\/stop$/i.test(text)) { setInput(''); return stop(); }
   if (voice.state !== 'off') return say('Not sent: what you say is not in the input yet.');
   if (/^\/voice$/i.test(text)) { setInput(''); return speak(); }
-  if (S.switching) return say('Send it when the model is ready. Your text stays here.');
+  if (S.switching && !S.starting) return say('Send it when the model is ready. Your text stays here.');
   if (files.some(f => f.state === 'loading')) return say('A file is still on its way.');
   if (/^\/(quit|exit|q)$/i.test(text)) { setInput(''); return quit(); }
   // one picture alone is described at once; of several, or with other files, Qwen looks at each itself
-  const pic = files.length === 1 && files[0].image ? files[0] : null, rest = pic ? '' : files.map(f => f.token).join(' ');
+  const pic = files.length === 1 && files[0].image && !S.starting ? files[0] : null, rest = pic ? '' : files.map(f => f.token).join(' ');
   if (files.some(f => f.image) && /^\/\w/.test(text)) return say('A command cannot take a picture. Remove one of them.', true);
   const whole = [text, rest].filter(Boolean).join(' ');
   const laptop = S.mode === 'chat';  // before a /mode changes it
-  const waits = !!S.busy && !GOAL_NOW.test(text);     // then kestrel queues it, and the reader stays where they are
+  const waits = !!S.busy && !GOAL_NOW.test(text) && !(S.starting && /^\/(?!skill\s+\S+\s+\S)/i.test(text));     // then kestrel queues it, and the reader stays where they are
   sending = true;
   try {
     const r = await post(pic ? { do: 'see', image: pic.upload, question: whole } : { do: 'send', text: whole });
@@ -1251,7 +1271,7 @@ async function submit() {
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     files = [];
     showFiles();
-    if (waits) $('live').textContent = goalOn() ? 'Your message waits for the next step.' : 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
+    if (waits) $('live').textContent = goalOn() ? 'Your message waits for the next step.' : S.starting ? 'Your message waits for the model.' : 'Your message waits until Qwen is done.'; else { follow = true; toBottom(); }
     say(r.text || '');
   } catch (e) { say(`Not sent: ${e.message} Your text is still here.`, true); }
   sending = false;
@@ -1513,7 +1533,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); openMenu(); }
 });
 
-// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, tasks
+// ---------------------------------------------------------------- pages of the menu: chats, notes, dossiers, skills, packs, learning, tasks
 
 /** Times of saved chats are UTC. */
 const date = t => typeof t === 'number' ? new Date(t * 1000) : new Date(t.replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
@@ -1525,7 +1545,7 @@ function day(d) {
 const when = t => { const d = date(t); return isNaN(d) ? String(t) : `${day(d)} ${clock(d)}`; };
 
 const chatRow = withDay => c => ({
-  name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: S.busy,
+  name: c.title || 'Without a title', value: withDay ? when(c.time) : clock(date(c.time)), off: blocked(),
   async run() { if (await act({ do: 'resume', name: c.name })) { follow = true; toBottom(); } },
   bin: () => deleteChat(c.name),
 });
@@ -1587,10 +1607,50 @@ const DOSSIERS = {
   get find() { return savedWord(); },
   async rows(q) {
     const { dossiers } = await get('dossiers');
-    return [vm() && !q && { text: NOT_SAVED }, ...hits([{ name: 'Save the last answer', note: 'With its question and sources', off: S.busy || !S.turns, keep: true, run: saveDossier }, ...dossiers.map((d, i) => ({ name: d.name, note: d.about, gap: !i, keep: true, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))], q),
+    return [vm() && !q && { text: NOT_SAVED }, ...hits([{ name: 'Save the last answer', note: 'With its question and sources', off: needsModel() || !S.turns, keep: true, run: saveDossier }, ...dossiers.map((d, i) => ({ name: d.name, note: d.about, gap: !i, keep: true, run: () => reader(d.name, () => get('dossier', { name: d.name })) }))], q),
       !dossiers.length && { text: vm() ? 'Nothing saved yet.' : 'No dossiers yet. A dossier is an answer kept with its sources.' }];
   },
 };
+const SKILLS = {
+  find: 'Skills',
+  async rows(q) {
+    const { skills, broken, problem, folder } = await get('skills');
+    const one = k => ({ name: k.name, value: k.state, on: k.state === 'on', note: `${k.about} (${k.size}, ${k.folder})`, off: blocked(), keep: true,
+      run: async () => { if (await act({ do: 'skill', name: k.name, on: k.state !== 'on' })) fillMenu(at); } });
+    return [wait(), problem && { text: problem }, ...hits(skills.map(one), q),
+      ...hits(broken.map(b => ({ name: b.name, note: 'Cannot be used: ' + b.why, off: true })), q),
+      !q && { text: skills.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'Instructions for special tasks. Copy the folder of a skill, or a whole repository of them, to the folder below.' },
+      !q && { text: 'Kept in ' + folder }];
+  },
+};
+const PACKS = {
+  find: 'Packs',
+  async rows(q) {
+    const { packs, folder } = await get('packs');
+    const one = p => ({ name: p.name, value: p.loaded ? 'loaded' : '', on: p.loaded, note: `${p.about}, about ${p.tokens} tokens`, off: blocked() || (p.loaded && 'This pack is in the chat already.'), run: () => run('/pack ' + p.name) });
+    return [wait(), ...hits(packs.map(one), q), ...hits([
+      { name: 'New pack…', note: 'A short file with your own notes for a subject', gap: true, off: blocked(), run: newPack },
+      packs.some(p => p.loaded) && { name: 'Take the packs out of this chat', off: blocked(), run: () => run('/pack off') }].filter(Boolean), q), !q && { text: 'Kept in ' + folder }];
+  },
+};
+const LEARN = {
+  find: 'Learning',
+  async rows(q) {
+    const { failures, tests, rules, problem, folder } = await get('learn');
+    const fixed = (list, row) => hits(list.map((x, i) => ({ ...row(x, i), off: true })), q);
+    return [problem && { text: problem },
+      rules.length && !q && { head: 'Rules that Qwen sees' }, ...fixed(rules, (r, i) => ({ name: `${i + 1}. ${r.text}`, note: `Test ${r.test}: ${r.before} of ${r.runs} without it, ${r.after} with it. /learn drop ${i + 1} takes it out` })),
+      tests.length && !q && { head: 'Tests: look for a rule that helps' }, tests.length && wait(needsModel()), ...hits(tests.map(t => ({ name: t, note: 'kestrel asks before it runs anything', off: needsModel(), run: () => run('/learn try ' + t) })), q),
+      failures.length && !q && { head: 'What went wrong' }, ...fixed(failures, f => ({ name: f.text, value: `${f.count}×`, note: `last on ${f.day}` })),
+      !q && !failures.length && { text: 'Nothing went wrong lately.' },
+      !q && { text: 'A test is made of the last question: /learn test NAME FILE... -- CHECK COMMAND. A rule is kept only if a test passes more often with it and you say yes.' },
+      !q && { text: 'Kept in ' + folder }].filter(Boolean);
+  },
+};
+async function newPack() {
+  const name = await question('New pack', 'kestrel makes a short file for you to fill in.', 'Make it', { ask: 'Name, for example esp32', need: true });
+  if (name) run('/pack new ' + name);
+}
 const TASKS = {
   find: 'Tasks',
   async rows(q) {
@@ -1607,7 +1667,7 @@ const taskPage = name => ({
     if (!t) return [{ text: 'This task is gone.' }];
     const cmd = (c, then) => async () => { if (await act({ do: 'schedule', cmd: c, name })) then(); };
     return [{ text: [t.when, t.state, t.tools && `tools: ${t.tools}`].filter(Boolean).join(', ') }, ...hits([
-      { name: 'Run now', off: S.busy, run: cmd('run', () => {}) },
+      { name: 'Run now', off: needsModel(), run: cmd('run', () => {}) },
       { name: t.paused ? 'Resume' : 'Pause', keep: true, run: cmd(t.paused ? 'resume' : 'pause', () => fillMenu(at)) },
       { name: 'Delete', bad: true, keep: true, run: async () => { if (await question(`Delete the task ${name}?`, 'It will not run again. Its saved results stay.', 'Delete')) cmd('delete', menuBack)(); } }], q)];
   },
@@ -1639,7 +1699,7 @@ async function saveDossier() {
   if (name && await act({ do: 'dossier_save', name })) { if (menu.open) fillMenu(); fillShelf(); }
 }
 async function newChat() {
-  if (!usable()) return say('Qwen is still working. Stop it first.');
+  if (!usable() && !S.starting) return say('Qwen is still working. Stop it first.');
   if (vm() && S.turns > 0 && !await question('Start a new chat?', 'Chats with the VM are not saved. This one is gone afterwards; answers you saved stay.', 'Start a new chat')) return;
   if (await act({ do: 'new' })) { follow = true; input.focus(); }
 }
@@ -1936,6 +1996,13 @@ async function newGoal() {
   follow = true;
   // A refusal can also come as an error in the chat, with an answer that is fine. Then no goal is there, and the words go into the input.
   if (!await run('/goal ' + text) || !await until(() => S.goal && S.goal !== before)) { giveBack(['/goal ' + text]); input.focus(); }
+  toBottom();
+}
+async function newSure() {
+  const text = await question('Ask for a checked answer', 'kestrel checks the answer with your tests, with a second calculation or with quotes, and says at the end what was checked, what agreed and what is unsure. It takes up to 4 minutes. If you stop it, the best answer so far stays.', 'Ask', { ask: 'What do you want to know or change?', need: true });
+  if (!text) return;
+  follow = true;
+  if (!await run('/sure ' + text)) { giveBack(['/sure ' + text]); input.focus(); }
   toBottom();
 }
 $('goal-open').onclick = () => { if (art === 'goal' && !$('panel').hidden) showPanel(false); else openGoal(); };

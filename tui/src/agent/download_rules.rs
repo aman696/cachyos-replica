@@ -78,6 +78,11 @@ pub(crate) fn downloaded_files(cmd: &str) -> BTreeSet<String> {
     let mut piped = false; // does the output of a download arrive here?
     for p in parts(cmd) {
         let (prog, args) = p.program();
+        // git clone ADDRESS [FOLDER], gh repo clone NAME
+        if let Some(i) = args.iter().position(|a| a == "clone").filter(|_| matches!(base(prog), "git" | "gh")) {
+            let named = args[i + 1..].iter().filter(|a| !a.starts_with('-'));
+            out.extend(named.map(|a| base(a.trim_end_matches('/')).trim_end_matches(".git").to_string()));
+        }
         let fetches = p.fetches();
         piped = fetches || (piped && p.before == '|');
         if !piped {
@@ -215,6 +220,10 @@ mod tests {
         for c in ["bash /tmp/s.sh", "chmod +x /tmp/s.sh && /tmp/s.sh", "cd /tmp; ./s.sh"] {
             assert!(runs_download(c, &files), "{}", c);
         }
+        for (c, name) in [("git clone --depth 1 https://x.org/a/tool.git", "tool"), ("gh repo clone a/tool", "tool"), ("cd /tmp && git clone git@x.org:a/tool here/", "here")] {
+            assert!(downloaded_files(c).contains(name), "{}", c);
+        }
+        assert!(downloaded_files("git status; git log clone.txt").is_empty());
         for c in ["cat /tmp/s.sh", "rm /tmp/s.sh", "bash other.sh"] {
             assert!(!runs_download(c, &files), "{}", c);
         }

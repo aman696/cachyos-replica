@@ -1,7 +1,7 @@
 //! Notices when Qwen repeats itself: the same call with the same result, again and again.
 
 use super::consent::{acts_on_window, hash};
-use crate::mcp::READ_OCR;
+use crate::mcp::{is_unchanged, READ_OCR, SEE, WAIT_CHANGE};
 use crate::{engine, json};
 use std::collections::{HashMap, HashSet};
 
@@ -51,7 +51,7 @@ impl LoopGuard {
 
     pub(super) fn limit(&self, c: &engine::ToolCall) -> u32 {
         // a debugger gets the same command again and again, and a terminal is looked at until something comes
-        let waits = matches!(c.name.as_str(), "wait_for" | "pty_send" | "pty_read") || (c.name == "bash" && c.arguments.contains("sleep"));
+        let waits = matches!(c.name.as_str(), "wait_for" | WAIT_CHANGE | "pty_send" | "pty_read") || (c.name == "bash" && c.arguments.contains("sleep"));
         if waits || acts_on_window(&c.name) || self.timed.get(&Self::key(c)) == Some(&0) { SAME_MAX_LOOSE } else { SAME_MAX }
     }
 
@@ -59,7 +59,7 @@ impl LoopGuard {
         self.row.clear();
         let key = Self::key(c);
         // (wait_for may say how long it took)
-        let h = hash(&steady(result, c.name == "wait_for" || runs(&c.name)));
+        let h = hash(&steady(&without_visual(result), matches!(c.name.as_str(), "wait_for" | WAIT_CHANGE) || runs(&c.name)));
         // 0: two good results of a command differed only in their times
         let raw = hash(result).max(1);
         if runs(&c.name) && !result.starts_with("Error") {
@@ -68,7 +68,7 @@ impl LoopGuard {
         }
         if let Some(s) = self.seen.get_mut(&key) {
             // open answers the second time only that the page is there: nothing new
-            if s.0 == h || (c.name == "open" && result.starts_with("Already open as ")) {
+            if s.0 == h || (c.name == "open" && result.starts_with("Already open as ")) || (c.name == "get_app_state" && is_unchanged(result)) {
                 s.1 += 1;
                 return;
             }
@@ -76,11 +76,20 @@ impl LoopGuard {
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | SEE | WAIT_CHANGE | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
         if !looks && (runs(&c.name) || !result.starts_with("Error")) {
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
         self.seen.insert(key, (h, 1));
+    }
+}
+
+/// An action's result without what its picture showed: a clock or a film in the window must not hide a repetition.
+fn without_visual(result: &str) -> String {
+    let (first, rest) = result.split_once('\n').map_or((result, ""), |(a, b)| (a, b));
+    match first.rsplit_once(" [visual: ") {
+        Some((done, seen)) if seen.ends_with(']') => format!("{}\n{}", done, rest),
+        _ => result.to_string(),
     }
 }
 
@@ -277,5 +286,25 @@ mod tests {
         assert!(same("took 12 ms.", "took 9 ms.") && same("real\t0m0.012s", "real 0m1.5s") && same("(3s)", "(4s)"));
         assert!(!same("3 passed in 1s", "4 passed in 1s") && !same("x 12", "x 13") && !same("v1.2.3", "v1.2.4") && !same("3 files", "4 files"));
         assert!(steady("wait 5s", false) != steady("wait 6s", false), "text of files and pages stays as it is");
+    }
+
+    #[test]
+    fn a_film_in_a_window_does_not_hide_a_repetition() {
+        let c = engine::ToolCall { id: "c".into(), name: "click".into(), arguments: r#"{"window_id":7,"target":"Go"}"#.into() };
+        let look = engine::ToolCall { name: "get_app_state".into(), arguments: r#"{"window_id":7}"#.into(), ..c.clone() };
+        let mut g = LoopGuard::default();
+        for i in 0..SAME_MAX_LOOSE {
+            assert!(!g.blocks(&c));
+            g.note(&c, &format!("click: done. [visual: changed {}% (center)]\nNothing visible changed in the window.", i));
+        }
+        assert!(g.blocks(&c));
+        // the first list, and then no news: the same thing seen three times
+        let mut g = LoopGuard::default();
+        for r in ["button \"Go\"", "[unchanged since last read]", "[unchanged since last read]"] {
+            assert!(!g.blocks(&look));
+            g.note(&look, r);
+        }
+        assert!(g.blocks(&look));
+        assert_eq!(without_visual("a [visual: b\nc"), "a [visual: b\nc");
     }
 }

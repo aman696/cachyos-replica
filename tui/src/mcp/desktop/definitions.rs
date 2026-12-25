@@ -2,6 +2,7 @@
 
 use super::super::tools::{obj, text};
 use crate::json::Val;
+use std::collections::BTreeMap;
 
 /// One parameter: name, JSON type, description.
 type Param = (&'static str, &'static str, &'static str);
@@ -17,12 +18,13 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
         "list_windows" => ("List the open windows with their ids.", vec![], vec![]),
         "focused_window" => ("Tell which window has the keyboard.", vec![], vec![]),
         "get_app_state" => (
-            "Read a window: its buttons, fields and text, one per line. Use the names in it as target.",
+            "Read a window: its buttons, fields and text, one per line. Use the names in it as target. Read again, it gives only what changed.",
             vec![WINDOW],
             vec![
                 ("find", "string", "Only lines that contain this text; for large windows."),
                 ("interactive_only", "boolean", "true: only what can be clicked or filled in."),
                 ("offset", "integer", "Skip this many lines, to go on in a long list."),
+                ("full", "boolean", "true: all of it again, not only what changed."),
             ],
         ),
         "wait_for" => (
@@ -31,14 +33,29 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
             vec![("timeout_secs", "integer", "At most this many seconds: 1 to 10, 5 if left out.")],
         ),
         "read_screen_ocr" => (
-            "Read a window from a picture of it. Slow, can misread, gives no targets: only for a window whose text get_app_state cannot read. The window must be visible.",
+            "Read a window from a picture of it. Slow, can misread: only for a window whose text get_app_state cannot read. The window must be visible.",
             vec![WINDOW],
             vec![],
+        ),
+        "wait_for_change" => (
+            "Wait until a window looks different and has come to rest, for one whose text get_app_state cannot read. Else use wait_for.",
+            vec![WINDOW],
+            vec![("timeout_secs", "integer", "At most this many seconds: 1 to 10, 5 if left out.")],
+        ),
+        "see_window" => (
+            "Ask a small vision model about a picture of a window: icons without names, a schematic, a waveform, a drawing. Slow (30 s), can be wrong, and cannot say where something is or which element it is: only if neither get_app_state nor read_screen_ocr tells. The window must be visible.",
+            vec![WINDOW, ("question", "string", "What you want to know, as exactly as you can.")],
+            vec![("crop", "array", "Only this part, enlarged: [x1, y1, x2, y2] as fractions from 0.0 to 1.0 of width and height, from the top left.")],
+        ),
+        "click_ocr" => (
+            "Click a piece of text that read_screen_ocr found.",
+            vec![WINDOW, ("target", "string", "Its number, for example [3], or its exact text in quotes.")],
+            vec![NTH],
         ),
         "activate_window" => ("Bring a window to the front.", vec![WINDOW], vec![]),
         "click" => ("Click a button or another element by its name. The result says what was clicked and what changed.", vec![WINDOW, TARGET], vec![NTH]),
         "set_value" => (
-            "Replace the whole content of a text field, or set a slider.",
+            "Replace the whole content of a field. Also picks an entry of a combo box by its name (no click before), and sets a slider or number, a date (YYYY-MM-DD) or a time (HH:MM).",
             vec![WINDOW, TARGET, ("value", "string", "The new content.")],
             vec![NTH, THEN],
         ),
@@ -61,7 +78,11 @@ pub(in crate::mcp) fn definition(tool: &str) -> Option<(&'static str, Val)> {
         _ => return None,
     };
     let required = needed.iter().map(|p| text(p.0)).collect();
-    let props = needed.iter().chain(&optional).map(|(k, t, d)| (k.to_string(), obj([("type", text(t)), ("description", text(d))]))).collect();
+    let props = needed.iter().chain(&optional).map(|(k, t, d)| {
+        let mut p = BTreeMap::from([("type".to_string(), text(t)), ("description".to_string(), text(d))]);
+        p.extend((*t == "array").then(|| ("items".to_string(), obj([("type", text("number"))]))));
+        (k.to_string(), Val::Obj(p))
+    }).collect();
     Some((about, obj([("type", text("object")), ("properties", Val::Obj(props)), ("required", Val::Arr(required))])))
 }
 

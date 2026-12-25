@@ -8,13 +8,15 @@
 //! What stands in an image is untrusted, like a web page.
 
 mod crop;
+mod glance;
 mod ocr;
 pub(crate) mod service;
 
-pub use crop::CROPS;
-pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, Seen};
+pub use crop::{fractions, CROPS};
+pub use glance::{Change, Glance, Piece};
+pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, ScreenRead, Seen};
 
-use crate::sanitize;
+use crate::{sanitize, settings};
 use service::{run_with, Job};
 use std::ffi::OsString;
 use std::fs;
@@ -29,6 +31,12 @@ pub(crate) const GIB: u64 = 1 << 30;
 /// What must stay free beside a helper (AGENTS.md).
 pub(crate) const KEEP_FREE: u64 = 3 * GIB / 2;
 const CLI: &str = "llama-mtmd-cli";
+const USUAL: [(&str, &str); 4] = [
+    ("KESTREL_VISION_MODEL", "Qwen3VL-4B-Instruct-Q4_K_M.gguf"),
+    ("KESTREL_VISION_MMPROJ", "mmproj-Qwen3VL-4B-Instruct-F16.gguf"),
+    ("KESTREL_OCR_MODEL", "PaddleOCR-VL-1.6-GGUF.gguf"),
+    ("KESTREL_OCR_MMPROJ", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf"),
+];
 /// Most characters taken from one image.
 const TEXT_MAX: usize = 12_000;
 
@@ -56,17 +64,22 @@ pub(crate) struct Vulkan {
 
 impl Vulkan {
     pub fn from_env() -> Result<Option<Vulkan>, String> {
-        Vulkan::wanted(&std::env::var("KESTREL_VISION_DEVICE").unwrap_or_default(), var("KESTREL_VISION_VK_ICD"))
+        Vulkan::wanted(&settings::text("KESTREL_VISION_DEVICE").unwrap_or_default(), var("KESTREL_VISION_VK_ICD"))
+    }
+
+    /// The number of the device; None: the CPU.
+    pub fn number(device: &str) -> Result<Option<String>, String> {
+        let name = device.trim().to_lowercase();
+        match name.as_str() {
+            "" | "cpu" | "none" => Ok(None),
+            "vulkan" => Ok(Some("0".into())),
+            n => n.strip_prefix("vulkan").filter(|n| n.chars().all(|c| c.is_ascii_digit())).map(|n| Some(n.into())).ok_or_else(|| format!("KESTREL_VISION_DEVICE is {:?}; it can be cpu, vulkan or Vulkan0", device)),
+        }
     }
 
     /// None: the CPU. An error is told when an image is read; never does another device take its place.
     pub fn wanted(device: &str, icd: Option<PathBuf>) -> Result<Option<Vulkan>, String> {
-        let name = device.trim().to_lowercase();
-        let number = match name.as_str() {
-            "" | "cpu" | "none" => return Ok(None),
-            "vulkan" => "0",
-            n => n.strip_prefix("vulkan").filter(|n| n.chars().all(|c| c.is_ascii_digit())).ok_or_else(|| format!("KESTREL_VISION_DEVICE is {:?}; it can be cpu, vulkan or Vulkan0", device))?,
-        };
+        let Some(number) = Vulkan::number(device)? else { return Ok(None) };
         let icd = match icd {
             Some(p) => p,
             None => RADV.iter().map(PathBuf::from).find(|p| p.is_file()).ok_or_else(|| format!("KESTREL_VISION_DEVICE needs Mesa's Vulkan driver for AMD (vulkan-radeon), but there is no {}. If it is elsewhere, set KESTREL_VISION_VK_ICD", RADV.join(" or ")))?,
@@ -100,9 +113,10 @@ pub struct Tools {
 impl Tools {
     pub fn find() -> Tools {
         let dir = var("KESTREL_MODELS_DIR").unwrap_or_else(|| "/mnt/shared/AI/models".into());
-        let model = |keys: [&str; 2], files: [&str; 2], what, page| Model {
-            file: var(keys[0]).unwrap_or_else(|| dir.join(files[0])),
-            mmproj: var(keys[1]).unwrap_or_else(|| dir.join(files[1])),
+        let file = |key: &str| var(key).unwrap_or_else(|| dir.join(usual_file(key).unwrap_or_default()));
+        let model = |keys: [&str; 2], what, page| Model {
+            file: file(keys[0]),
+            mmproj: file(keys[1]),
             what,
             page,
         };
@@ -112,11 +126,10 @@ impl Tools {
             pdftoppm: crate::web::on_path("pdftoppm"),
             vision: model(
                 ["KESTREL_VISION_MODEL", "KESTREL_VISION_MMPROJ"],
-                ["Qwen3VL-4B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-4B-Instruct-F16.gguf"],
                 "VISION",
                 "Qwen/Qwen3-VL-4B-Instruct-GGUF",
             ),
-            ocr: model(["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"], ["PaddleOCR-VL-1.6-GGUF.gguf", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf"], "OCR", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF"),
+            ocr: model(["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"], "OCR", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF"),
             // a test must not depend on what is installed here
             light: var("KESTREL_RAPIDOCR_DIR").or_else(|| (!cfg!(test)).then(|| "/mnt/shared/AI/tools/rapidocr".into())).map(|d| d.join("bin/python")).filter(|p| p.is_file()),
             free: mem_available,
@@ -126,7 +139,7 @@ impl Tools {
     /// The program, if it and the model are there; else what to install.
     fn ready(&self, m: &Model) -> Result<&Path, String> {
         let Some(cli) = &self.cli else {
-            return Err(format!("{} (from llama.cpp) is not installed or not on PATH, and KESTREL_VISION_CLI is not the full path of one", CLI));
+            return Err(format!("{} (from llama.cpp) is not installed or not on PATH, and KESTREL_VISION_CLI is not the full path of one. kestrel setup looks for it", CLI));
         };
         match [&m.file, &m.mmproj].into_iter().find(|p| !p.is_file()) {
             None => Ok(cli),
@@ -190,9 +203,14 @@ impl Tools {
     }
 }
 
-/// A path from our environment.
+/// A path from the settings.
 pub(crate) fn var(k: &str) -> Option<PathBuf> {
-    std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
+    settings::get(k).map(PathBuf::from)
+}
+
+/// The name of a model file in the folder of models, where the setting `key` names no other.
+pub(crate) fn usual_file(key: &str) -> Option<&'static str> {
+    USUAL.iter().find(|u| u.0 == key).map(|u| u.1)
 }
 
 /// The program that the variable `k` names with its full path, or without the variable the one on PATH.

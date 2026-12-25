@@ -1,4 +1,4 @@
-//! The command line: help text, commands (`gui`, `deep`, `dark`, `abl`, `models`, `watch`, `schedule`) and options, read into a `Config`.
+//! The command line: help text, commands (`gui`, `deep`, `dark`, `abl`, `models`, `watch`, `schedule`) and options (`setup` is in `settings/setup.rs`), read into a `Config`.
 
 use crate::engine::Model;
 use crate::turn::{self, Config, ToolScope};
@@ -34,7 +34,8 @@ Every day:
   kestrel watch          Digest of what is new in your feeds (kestrel watch --help)
   kestrel schedule       Tasks that Qwen runs by itself at set times (kestrel schedule --help)
   kestrel engine         Only the engine, for other programs (--model NAME, --abliterated)
-  kestrel stop           Stop an engine that kestrel engine started
+  kestrel stop           Stop an engine that kestrel engine started, or that --keep has kept
+  kestrel setup          Finds the optional parts, and turns on what you say yes to
 A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
 
 Options:
@@ -46,12 +47,14 @@ Options:
   --tools full|readonly|web|none    Limit laptop mode; readonly = web and reading files
   --no-open                         With kestrel gui: only print the address of the page
   --low-ram                         Start Qwen with less RAM (no effect on llama-server models)
+  --keep 30m                        The model stays loaded for so long after you leave, and holds
+                                    15 GB of RAM; not on battery or if RAM is low (default: off)
   --restart                         When another model runs already: stop it first
   --abliterated                     Abliterated Qwen in the VM; with --chat in laptop mode
   --net tor                         Dark web research in the VM with the chosen model
 
 The dark web runs only in the VM, never in laptop mode.
-Qwen starts by itself and stops when you leave. Test options: README.md";
+Qwen starts by itself and stops when you leave (but see --keep). Test options: README.md";
 
 /// `kestrel watch ARGS...` and `kestrel schedule ARGS...`: the script with these arguments, which it reads itself.
 pub fn script_command(root: &Path, args: &[String]) -> Option<Command> {
@@ -121,6 +124,7 @@ fn default_config() -> Config {
         profile: None,
         think: Default::default(),
         project: String::new(),
+        skills: Default::default(),
         force_net: None,
         prompt: Vec::new(),
         port: engine::DEFAULT_PORT,
@@ -134,13 +138,16 @@ fn default_config() -> Config {
         computer_use: false,
         gui_in_chat: false,
         low_ram: false,
+        keep: None,
         tools: Default::default(),
         cwd: None,
         past: Default::default(),
         gui: false,
         no_open: false,
         goal: None,
+        sure: None,
         terminals: None,
+        trial: None,
     }
 }
 
@@ -198,6 +205,13 @@ fn read_options(args: &[String], mut i: usize, cfg: &mut Config, asked: &mut Ask
                 asked.auto = true;
             }
             "--low-ram" => cfg.low_ram = true,
+            s if s == "--keep" || s.starts_with("--keep=") => {
+                let v = s.strip_prefix("--keep=").or_else(|| {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                });
+                cfg.keep = Some(engine::keep_time(v.ok_or("--keep needs a time such as 30m, or off")?)?);
+            }
             "--computer-use" => asked.gui = Some(true),
             "--no-computer-use" => asked.gui = Some(false),
             "--start" => {} // old name: Qwen now always starts by itself

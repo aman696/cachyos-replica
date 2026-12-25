@@ -9,16 +9,17 @@ use super::stop::{alive, start_time, stop_own, stop_running, Proc};
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const LOCK_SH: i32 = 1;
-const LOCK_EX: i32 = 2;
+pub(super) const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
 
 /// Never waits. When a held lock cannot be changed to `kind`, it is lost.
-fn try_lock(f: &fs::File, kind: i32) -> bool {
+pub(super) fn try_lock(f: &fs::File, kind: i32) -> bool {
     extern "C" {
         fn flock(fd: i32, op: i32) -> i32;
     }
@@ -37,6 +38,8 @@ fn try_lock(f: &fs::File, kind: i32) -> bool {
 pub struct EngineUse {
     pub(super) port: u16,
     pub(super) dir: PathBuf,
+    /// The folder of the files below, if there is one.
+    pub(super) runtime: Option<PathBuf>,
     /// (.start, .users)
     files: Option<(fs::File, fs::File)>,
     started: Option<Proc>,
@@ -46,12 +49,13 @@ pub struct EngineUse {
 
 impl EngineUse {
     pub fn new(port: u16, dir: PathBuf, runtime: Option<PathBuf>) -> Self {
-        let open = |kind: &str| {
-            let path = runtime.as_ref().filter(|d| d.is_absolute())?.join(format!("kestrel-engine-{}.{}", port, kind));
+        let runtime = runtime.filter(|d| d.is_absolute());
+        let open = |path: fn(&Path, u16) -> PathBuf| {
+            let path = path(runtime.as_ref()?, port);
             fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()
         };
-        let files = open("start").zip(open("users"));
-        EngineUse { port, dir, files, started: None, current: None }
+        let files = open(|d, p| d.join(format!("kestrel-engine-{}.start", p))).zip(open(users_file));
+        EngineUse { port, dir, runtime: runtime.filter(|_| files.is_some()), files, started: None, current: None }
     }
 
     /// The model this kestrel uses; None before `attach` and when no model runs after a failed switch.
@@ -70,20 +74,34 @@ impl EngineUse {
         stop: &AtomicBool,
         status: &mut dyn FnMut(&str),
     ) -> Result<bool, String> {
-        let res = self.lock(wait_s, stop, status).and_then(|()| self.ensure(want, low_ram, restart, wait_s, stop, status));
+        let res = self.lock(wait_s, stop, status).and_then(|()| {
+            // a model that is only kept is in nobody's way
+            let restart = restart || self.take_kept();
+            self.ensure(want, low_ram, restart, wait_s, stop, status)
+        });
         if res.is_ok() {
             self.current = Some((want.clone(), low_ram));
             self.share(); // --restart made it exclusive; nobody can come between while we hold .start
+        }
+        if let (None, Some((_, users))) = (&self.current, &self.files) {
+            try_lock(users, LOCK_UN); // refused: a kestrel that stays open without a model is in nobody's way
         }
         self.unlock_start();
         res
     }
 
-    /// Stop the server if this is the last kestrel that uses it and a kestrel started it.
-    pub fn finish(self, status: &mut dyn FnMut(&str)) {
+    /// Stop the server if this is the last kestrel that uses it and a kestrel started it. With `keep` it stays for so long.
+    pub fn finish(self, keep: Option<Duration>, status: &mut dyn FnMut(&str)) {
         if self.must_stop() {
+            match keep.map(|t| (t, self.hand_over(t))) {
+                Some((t, Ok(()))) => {
+                    return status(&format!("the model stays loaded for {} minutes and holds about 15 GB of RAM. kestrel stop ends that", t.as_secs().div_ceil(60)));
+                }
+                Some((_, Err(why))) => status(&format!("the model does not stay loaded: {}", why)),
+                None => {}
+            }
             status("stopping the model server that kestrel started...");
-            self.own().into_iter().for_each(|p| stop_own(&self.dir, p));
+            self.stop_own_engine();
         }
         // Only now the lock goes: a kestrel that starts meanwhile waits until the server is gone.
     }
@@ -98,7 +116,6 @@ impl EngineUse {
     }
 
     pub(super) fn unlock_start(&self) {
-        const LOCK_UN: i32 = 8;
         if let Some((start, _)) = &self.files {
             try_lock(start, LOCK_UN);
         }
@@ -111,6 +128,14 @@ impl EngineUse {
             let end = Instant::now() + Duration::from_secs(30);
             let _ = wait_lock(users, LOCK_SH, end, &AtomicBool::new(false), &mut |_| {});
         }
+    }
+
+    pub(super) fn start_file(&self) -> Option<&fs::File> {
+        self.files.as_ref().map(|f| &f.0)
+    }
+
+    pub(super) fn stop_own_engine(&self) {
+        self.own().into_iter().for_each(|p| stop_own(&self.dir, p));
     }
 
     pub(super) fn only_user(&self) -> bool {
@@ -130,10 +155,7 @@ impl EngineUse {
     }
 
     fn marker(&self) -> Option<Proc> {
-        let mut buf = [0u8; 64];
-        let n = self.files.as_ref()?.1.read_at(&mut buf, 0).ok()?;
-        let (pid, t) = std::str::from_utf8(&buf[..n]).ok()?.trim_end().split_once(' ')?;
-        Some((pid.parse().ok()?, t.parse().ok()?))
+        marker_in(&self.files.as_ref()?.1)
     }
 
     fn mark_started(&mut self, pid: u32) {
@@ -220,6 +242,18 @@ impl EngineUse {
     }
 }
 
+pub(super) fn users_file(runtime: &Path, port: u16) -> PathBuf {
+    runtime.join(format!("kestrel-engine-{}.users", port))
+}
+
+/// The launcher that a kestrel started, from the text of `.users`.
+pub(super) fn marker_in(users: &fs::File) -> Option<Proc> {
+    let mut buf = [0u8; 64];
+    let n = users.read_at(&mut buf, 0).ok()?;
+    let (pid, t) = std::str::from_utf8(&buf[..n]).ok()?.trim_end().split_once(' ')?;
+    Some((pid.parse().ok()?, t.parse().ok()?))
+}
+
 fn wait_lock(f: &fs::File, kind: i32, end: Instant, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Result<(), String> {
     let mut told = false;
     while !try_lock(f, kind) {
@@ -294,10 +328,10 @@ mod tests {
         let mut c = new();
         let e = attach(&mut c, true, true).unwrap_err();
         assert!(e.contains("another kestrel is using it"), "{}", e);
-        c.finish(quiet);
-        starter.finish(quiet);
+        c.finish(None, quiet);
+        starter.finish(None, quiet);
         assert!(up(port), "still used");
-        other.finish(quiet);
+        other.finish(None, quiet);
         assert!(!up(port), "the last one stops it");
 
         // The starter is killed (its locks go, nothing is stopped): the next one stops Qwen.
@@ -308,16 +342,21 @@ mod tests {
         assert_eq!(attach(&mut b, false, false), Ok(false));
         // Alone it may switch models. Others can then use the new one.
         let mut b2 = new();
-        b.finish(quiet);
+        b.finish(None, quiet);
         assert!(!up(port));
         assert_eq!(attach(&mut b2, false, false), Ok(true));
         assert!(attach(&mut b2, true, false).unwrap_err().contains("add --restart"));
+        // one that was refused stays open without a model: it does not count as a user
+        let mut refused = new();
+        assert!(attach(&mut refused, true, false).is_err());
+        assert!(b2.only_user(), "the refused one still counts");
+        b2.share();
         assert_eq!(attach(&mut b2, true, true), Ok(true));
         let mut c = new();
         assert_eq!(attach(&mut c, true, false), Ok(false));
-        b2.finish(quiet);
+        b2.finish(None, quiet);
         assert!(up(port));
-        c.finish(quiet);
+        c.finish(None, quiet);
         assert!(!up(port));
         let _ = fs::remove_dir_all(dir);
     }
@@ -345,7 +384,7 @@ mod tests {
         assert_eq!(got, vec![(Ok(false), false); 5]);
         assert_eq!(attach(&mut u, false, false), Ok(true));
         assert!(u.must_stop());
-        u.finish(&mut |_| {});
+        u.finish(None, &mut |_| {});
         assert!(!up(port));
         let _ = fs::remove_dir_all(dir);
     }

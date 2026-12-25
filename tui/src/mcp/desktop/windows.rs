@@ -95,6 +95,11 @@ impl Windows {
 }
 
 impl Mcp {
+    /// Id, program and title of all open windows.
+    pub fn windows(&self) -> Vec<(u64, &str, &str)> {
+        self.desk.windows.open.iter().map(|(id, w)| (*id, w.app.as_str(), w.title.as_str())).collect()
+    }
+
     /// Program and title of the window a call is about, if known.
     pub fn window_of(&self, args: &str) -> Option<String> {
         self.desk.windows.name(id_in(args)?)
@@ -113,9 +118,18 @@ impl Mcp {
         let nth = args.get("nth").and_then(whole);
         // as the action reads it: a number is a name, too
         let target = args.get("target").map(|t| t.as_str().map_or_else(|| t.to_json(), str::to_string))?;
-        let mut both: Vec<String> = [false, true].iter().filter_map(|edit| super::super::screen::pick(&last.items, &target, nth, *edit).ok()).map(|i| i.meaning()).collect();
+        let mut both: Vec<String> = [false, true].iter().filter_map(|edit| super::super::screen::pick(&last.items, &target, nth, *edit).ok()).map(|i| {
+            // an entry of a list does something when it is picked, like a button
+            let picked = args.get("value").or(args.get("text")).and_then(Val::as_str).filter(|_| i.kind == super::super::screen::Kind::Choice);
+            picked.map_or(i.meaning(), |p| format!("{} {}", i.meaning(), p))
+        }).collect();
         both.dedup();
         (!both.is_empty()).then(|| both.join(" "))
+    }
+
+    /// For the next call: entries of a list with such a name are not taken. None: any may be.
+    pub fn refuse_entries(&mut self, risky: Option<fn(&str) -> bool>) {
+        self.desk.refused = risky;
     }
 
     /// Ask again which windows there are: the id of a closed window can come back for another program.

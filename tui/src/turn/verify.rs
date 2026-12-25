@@ -100,8 +100,9 @@ fn middle(s: &str, max: usize) -> String {
 pub(super) fn may_check(cfg: &Config, history: &[Turn]) -> bool {
     let chars: usize = history.iter().map(|t| t.user.chars().count() + t.assistant.chars().count()).sum();
     // llama-server knows no limit for thinking, so a check there would only run into its time limit
+    // `/sure` has checks of its own
     // the answer of a round is a report, no answer to a question; the goal has a check of its own
-    auto_verify() && super::goal::round(cfg).is_none() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
+    auto_verify() && cfg.sure.is_none() && super::goal::round(cfg).is_none() && !cfg.engine.is_llama_server() && cfg.chat && cfg.tools == ToolScope::Full && !deep(cfg) && chars <= HISTORY_MAX
 }
 
 /// Is a check worth the wait? `own`: the user's own words. `unsure`: Qwen's words had a low probability.
@@ -163,7 +164,7 @@ fn verdict(reply: &str) -> Verdict {
 }
 
 /// Every link of `new` has to be in the draft: the others were never opened.
-fn has_new_links(new: &str, draft: &str) -> bool {
+pub(super) fn has_new_links(new: &str, draft: &str) -> bool {
     let known = cite::urls(draft);
     cite::urls(new).iter().any(|u| !known.contains(u))
 }
@@ -254,24 +255,29 @@ impl Case<'_> {
         s + &format!("\n\nDraft answer to check:\n{}", self.draft.trim())
     }
 
-    /// One call without the chat and without tools. Its thinking, text and token counts are shown nowhere.
     fn ask(&self, system: &str, user: &str, max: u64, thinking: u64, until: Instant) -> Result<String, String> {
-        let msgs = [engine::msg("system", system), engine::msg("user", user)];
-        let body = |logprobs: bool| engine::chat_body_msgs(&self.cfg.model, &msgs, None, max, 0.0, "low", Some(thinking), logprobs);
-        let mut written = 0;
-        let mut count = |e: StreamEvent| {
-            if let StreamEvent::Done { completion_tokens, .. } = e {
-                written = completion_tokens;
-            }
-        };
-        let left = until.saturating_duration_since(Instant::now());
-        let reply = engine::chat_stream_within(self.cfg.port, &body, false, left, self.cancel, &mut count)?;
-        // 0: the connection ended before the reply did
-        if written == 0 || written >= max || !reply.calls.is_empty() {
-            return Err("the reply was cut off".into());
-        }
-        Ok(reply.answer.trim().to_string())
+        ask_alone(self.cfg, system, user, max, Some(thinking), until.saturating_duration_since(Instant::now()), self.cancel)
     }
+}
+
+/// One call without the chat and without tools. Its thinking, text and token counts are shown nowhere. `thinking`: at most
+/// so many tokens, None: none.
+pub(super) fn ask_alone(cfg: &Config, system: &str, user: &str, max: u64, thinking: Option<u64>, left: Duration, cancel: &AtomicBool) -> Result<String, String> {
+    let effort = if thinking.is_some() { "low" } else { Think::Off.effort() };
+    let msgs = [engine::msg("system", system), engine::msg("user", user)];
+    let body = |logprobs: bool| engine::chat_body_msgs(&cfg.model, &msgs, None, max, 0.0, effort, thinking, logprobs);
+    let mut written = 0;
+    let mut count = |e: StreamEvent| {
+        if let StreamEvent::Done { completion_tokens, .. } = e {
+            written = completion_tokens;
+        }
+    };
+    let reply = engine::chat_stream_within(cfg.port, &body, false, left, cancel, &mut count)?;
+    // 0: the connection ended before the reply did
+    if written == 0 || written >= max || !reply.calls.is_empty() {
+        return Err("the reply was cut off".into());
+    }
+    Ok(reply.answer.trim().to_string())
 }
 
 #[cfg(test)]

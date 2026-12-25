@@ -16,7 +16,7 @@ use std::thread;
 /// `kestrel PROMPT`: one answer. Returns the exit code.
 pub fn run_prompt(cfg: &Config, stop: &'static AtomicBool) -> i32 {
     let p = cfg.prompt.join(" ");
-    if let Err(e) = no_footprint(cfg, &p) {
+    if let Err(e) = not_here(cfg, &p) {
         let _ = writeln!(io::stderr(), "kestrel: {}", e);
         return 1;
     }
@@ -59,7 +59,7 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
             };
             continue;
         }
-        if let Err(e) = no_footprint(&cfg, &trimmed) {
+        if let Err(e) = not_here(&cfg, &trimmed) {
             let _ = writeln!(io::stderr(), "kestrel: {}", e);
             continue;
         }
@@ -78,10 +78,11 @@ pub fn run_lines<S: Switcher>(mut cfg: Config, engine: &Mutex<S>, stop: &'static
     0
 }
 
-/// `/footprint` needs a user who reads its question. As a question to Qwen the line would be kept in the chat.
-fn no_footprint(cfg: &Config, line: &str) -> Result<(), String> {
+/// `/footprint` and `/learn` need a user who reads their questions. As a question to Qwen the line would be kept in the chat.
+fn not_here(cfg: &Config, line: &str) -> Result<(), String> {
     match crate::footprint::command(line) {
         Some(_) => rules::footprint(&Config { plain: true, ..cfg.clone() }, false).map(drop),
+        None if crate::learn::command(line).is_some() => rules::learn(&Config { plain: true, ..cfg.clone() }).map(drop),
         None => Ok(()),
     }
 }
@@ -180,7 +181,7 @@ fn print_events(
                     wrote_tokens = true;
                 }
             }
-            TurnEvent::Usage { .. } | TurnEvent::Note(_) | TurnEvent::Idle | TurnEvent::Files(_) | TurnEvent::Diff(_) | TurnEvent::Attached(_) | TurnEvent::Pages(_) => {}
+            TurnEvent::Usage { .. } | TurnEvent::Loading(_) | TurnEvent::Note(_) | TurnEvent::Idle | TurnEvent::Files(_) | TurnEvent::Diff(_) | TurnEvent::Attached(_) | TurnEvent::Pages(_) => {}
             TurnEvent::Retract if final_only => {} // nothing of it was printed
             TurnEvent::Retract => {
                 let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass a check (unread sources, a broken tool call, changed code that was not run, or an error in it)]\n");
@@ -218,6 +219,12 @@ fn print_events(
 fn plain_turn(cfg: &Config, prompt: &str, history: &mut Vec<Turn>, stop: &'static AtomicBool) -> Result<(RouteDecision, String), String> {
     if prompt.split_whitespace().next() == Some("/goal") {
         return Err("/goal works on the full screen and in kestrel gui only, where you see its rounds and can stop them.".into());
+    }
+    if prompt.split_whitespace().next().is_some_and(|w| ["/skill", "/skills", "/pack"].contains(&w)) {
+        return Err("skills and packs are chosen on the full screen and in kestrel gui only. Skills that are on work here, too.".into());
+    }
+    if prompt.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("/sure")) {
+        rules::sure(&Config { plain: true, ..cfg.clone() })?;
     }
     let (tx, rx) = mpsc::channel();
     let before = history.clone();
@@ -294,6 +301,14 @@ mod tests {
     use crate::model::testutil::{find, Fake};
 
     #[test]
+    fn plain_mode_has_no_sure() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        for p in ["/sure what is 2+2?", "/Sure x"] {
+            assert!(plain_turn(&Config { chat: true, port: 1, ..Default::default() }, p, &mut Vec::new(), &STOP).unwrap_err().contains("/sure works"));
+        }
+    }
+
+    #[test]
     fn plain_mode_has_no_goals() {
         static STOP: AtomicBool = AtomicBool::new(false);
         assert!(plain_turn(&Config::default(), "/goal make it", &mut Vec::new(), &STOP).unwrap_err().contains("/goal works"));
@@ -303,7 +318,8 @@ mod tests {
     fn a_footprint_never_runs_or_goes_to_qwen_here() {
         let mem = Some(crate::memory::Memory::open(std::env::temp_dir().join("kestrel-plain-footprint")));
         let cfg = Config { chat: true, memory: mem, prompt: vec!["/footprint".into(), "janex".into()], port: 1, ..Default::default() };
-        assert!(no_footprint(&cfg, "/OSINT janex").is_err_and(|e| e.contains("not in plain mode")) && no_footprint(&cfg, "/footprints").is_ok());
+        assert!(not_here(&cfg, "/OSINT janex").is_err_and(|e| e.contains("not in plain mode")) && not_here(&cfg, "/footprints").is_ok());
+        assert!(not_here(&cfg, "/learn try x").is_err_and(|e| e.contains("not in plain mode")) && not_here(&cfg, "/learning").is_ok());
         static STOP: AtomicBool = AtomicBool::new(false);
         assert_eq!(run_prompt(&cfg, &STOP), 1);
     }

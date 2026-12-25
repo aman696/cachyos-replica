@@ -1,11 +1,11 @@
 //! The changing tools. Two rules: an element is never guessed, and nothing that may have happened is done a second time.
 
-use super::super::screen::pick;
+use super::super::screen::{pick, Item, Kind};
 use super::super::tools::{clip, result_text, text};
 use super::super::Mcp;
 use super::definitions::needs;
-use super::reading::{LATE, SETTLE};
-use super::{failed, raw_text, Args, Batch, Fault};
+use super::reading::{Reading, LATE, SETTLE};
+use super::{failed, raw_text, Args, Batch, Fault, CLICK_OCR};
 use crate::json::{self, Val};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,8 +68,8 @@ fn confirmed(reply: &Val) -> bool {
 
 /// The element Qwen means.
 pub(super) struct Target {
-    name: String,
-    nth: Option<u64>,
+    pub(super) name: String,
+    pub(super) nth: Option<u64>,
     /// One field of a form after the other: then the last reading will do for a web page, too.
     next_field: bool,
 }
@@ -86,6 +86,19 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// The arguments of a call on this element.
+    pub(super) fn put_in(&self, at: At) -> Send {
+        let mut send = at.args();
+        self.put(&mut send);
+        send
+    }
+
+    /// Does its own action not click? In a browser the one of a text field only gives it the focus, and a page that waits
+    /// for a click hears of none.
+    fn only_focus(&self) -> bool {
+        self.web && self.primary.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("activate"))
+    }
+
     fn put(&self, send: &mut Send) {
         send.insert("element_index".into(), Val::Num(self.index as f64));
         send.insert("snapshot_id".into(), self.snapshot.clone());
@@ -153,8 +166,25 @@ impl Mcp {
         let keyed = then.is_some();
         // Some: the text was pasted, and what to say about the clipboard
         let mut pasted = None;
+        let mut boxed = None;
+        let mut filled_here = None;
         let sent = match &target {
-            Some(t) => self.on_element(at, tool, t, &send, tree, cancel).map(|(r, f)| (r, Some(f))),
+            Some(t) if tool == CLICK_OCR => {
+                let (reply, title) = self.click_box(at, &t.name, t.nth, tree, cancel)?;
+                boxed = Some(title);
+                Ok((reply, None))
+            }
+            Some(t) => {
+                let what = send.get("value").or(send.get("text")).and_then(Val::as_str).filter(|_| matches!(tool, "set_value" | "type_text")).map(str::to_string);
+                match what.map_or(Ok(None), |v| self.fill(at, t, &v, cancel))? {
+                    // a key after it is for the window: the element's own action would open the list again
+                    Some(done) => {
+                        filled_here = Some(done);
+                        Ok((Val::Null, None))
+                    }
+                    None => self.on_element(at, tool, t, &send, tree, cancel).map(|(r, f)| (r, Some(f))),
+                }
+            }
             None => match self.paste(at, tool, &send, None, cancel)? {
                 Some(p) => {
                     pasted = Some(p.lost);
@@ -165,7 +195,7 @@ impl Mcp {
         };
         let (mut reply, found, mut done) = match sent {
             Ok((reply, found)) => {
-                let on = found.as_ref().map_or(String::new(), |f| format!(" on {}", f.title));
+                let on = found.as_ref().map(|f| f.title.clone()).or(boxed).map_or(String::new(), |t| format!(" on {}", t));
                 (reply, found, format!("{}: done{}", tool, on))
             }
             Err(No::NotDone(why)) if tool == "scroll" => {
@@ -183,10 +213,14 @@ impl Mcp {
             Err(e) => return Err(e.into()),
         };
         done += pasted.unwrap_or_default();
-        self.did(at, target.is_none());
+        let ordinary = filled_here.is_none();
+        if let Some(how) = filled_here {
+            done = how;
+        }
+        self.did(at, target.is_none() || tool == CLICK_OCR);
         if let Some(b) = &mut self.desk.batch {
             // (the program itself confirms no paste)
-            b.filled = fills && target.is_some() && pasted.is_none() && confirmed(&reply);
+            b.filled = fills && target.is_some() && pasted.is_none() && ordinary && confirmed(&reply);
         }
         if let Some(t) = args.word("value").or(args.word("text")) {
             self.desk.typed = Some((id, t));
@@ -296,6 +330,9 @@ impl Mcp {
                 }
                 found => found.map_err(Fault::Mine)?,
             };
+            if let Some(date) = self.date_around(&found).filter(|_| tool == "click") {
+                return Err(No::Other(Fault::Mine(format!("{} is a part of {}. A click opens the browser's calendar, which takes the first key that is typed, so nothing was clicked. Call set_value on {} with {}, or on this part with its number", found.title, date.0, date.0, date.1))));
+            }
             let own = tool == "click" && !mouse && found.primary.is_some();
             let remote = if own { "perform_action" } else { tool };
             // the mouse goes to the place the element had when it was read
@@ -303,6 +340,13 @@ impl Mcp {
                 self.read_anew(at.server, at.id, cancel)?;
                 fresh = true;
                 continue;
+            }
+            if remote == "click" && self.desk.screen.as_ref().is_some_and(|s| s.pointer) {
+                self.click_place(at, found.index, &found.title, cancel)?;
+                return Ok((Val::Null, found));
+            }
+            if own && found.only_focus() && self.desk.screen.as_ref().is_some_and(|s| s.pointer) {
+                return self.click_field(at, target, found, cancel).map(|f| (Val::Null, f));
             }
             let mut args = send.clone();
             found.put(&mut args);
@@ -334,13 +378,58 @@ impl Mcp {
         }
     }
 
+    /// The date or time field of a web page that this is a part of, and how its value is written.
+    fn date_around(&self, found: &Found) -> Option<(String, &'static str)> {
+        let last = self.desk.last.as_ref().filter(|_| found.web)?;
+        let part = last.items.iter().find(|i| i.index == found.index && (i.editable || i.kind == Kind::Number))?;
+        let field = last.items.iter().find(|i| Some(i.index) == part.parent)?;
+        match field.kind {
+            Kind::Date => Some((field.title(), "YYYY-MM-DD")),
+            Kind::Time { .. } => Some((field.title(), "HH:MM")),
+            _ => None,
+        }
+    }
+
+    /// Click a field of a web page with the mouse. Where that cannot be done it gets the focus, which also brings it into
+    /// the visible part of the page, and the mouse has a second try there.
+    fn click_field(&mut self, at: At, target: &Target, mut found: Found, cancel: &AtomicBool) -> Result<Found, No> {
+        let mut focused = false;
+        loop {
+            let why = match self.click_place(at, found.index, &found.title, cancel) {
+                Ok(()) => return Ok(found),
+                Err(No::NotDone(why)) => why,
+                Err(e) => return Err(e),
+            };
+            if !focused {
+                let action = found.primary.clone().unwrap_or_default();
+                self.focus(at, &found, &action, cancel)?;
+                focused = true;
+                if let Some(l) = &mut self.desk.last {
+                    l.touched = true; // the page moves
+                }
+                self.read_anew(at.server, at.id, cancel)?;
+                // the page may have put something else there
+                if let Some(now) = self.find("click", target).ok().filter(|f| f.title == found.title && f.only_focus()) {
+                    found = now;
+                    continue;
+                }
+            }
+            found.title = format!("{}. It only got the focus: {}", found.title, why);
+            return Ok(found);
+        }
+    }
+
     pub(super) fn find(&self, tool: &str, target: &Target) -> Result<Found, String> {
         let last = self.desk.last.as_ref().ok_or("the window was not read; nothing was done")?;
         let item = pick(&last.items, &target.name, target.nth, matches!(tool, "set_value" | "type_text"))?;
         if tool == "type_text" && !item.editable {
             return Err(format!("{} is not a field for text, so nothing was done", item.title()));
         }
-        Ok(Found { title: item.title(), index: item.index, snapshot: last.snapshot.clone(), primary: item.primary.clone(), editable: item.editable, focused: item.focused, web: last.web })
+        Ok(self.found(last, item))
+    }
+
+    pub(super) fn found(&self, last: &Reading, item: &Item) -> Found {
+        Found { title: item.title(), index: item.index, snapshot: last.snapshot.clone(), primary: item.primary.clone(), editable: item.editable, focused: item.focused, web: last.web }
     }
 
     /// Give a field of a web page the focus, with its own action.

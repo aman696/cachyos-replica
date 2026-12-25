@@ -13,6 +13,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 
 mod goal;
+mod sure;
 
 struct Client<'a> {
     api: &'a Api,
@@ -264,6 +265,41 @@ fn messages_wait_while_qwen_works_and_start_in_order() {
 }
 
 #[test]
+fn the_page_works_while_the_first_model_loads() {
+    let (port, log) = mock_server_log(vec![reply(&["one"], 0), reply(&["two"], 0)]);
+    let (fake, go) = Fake::loading();
+    let (desk, fake, _) = session(Config { port, ..laptop("first") }, fake, &AtomicBool::new(false), |c| {
+        c.until("the start", |p| p.state.get("starting") == Some(&Val::Bool(true)));
+        assert_eq!((ok(c.send("first")), ok(c.send("second")), ok(c.send("/think high"))), (OK, OK, OK));
+        let no = c.send("/compact");
+        assert!(no.0 == 409 && error(&no).contains("needs the model"), "{:?}", no);
+        // the switch of a skill works, so a wrong name is what is wrong; a test run needs the model
+        let (skill, learn) = (c.act(r#"{"do":"skill","name":"nope","on":true}"#), c.send("/learn try x"));
+        assert!(skill.0 == 404 && error(&skill).contains("no skill named nope"), "{:?}", skill);
+        assert!(learn.0 == 409 && error(&learn).contains("needs the model"), "{:?}", learn);
+        c.catch_up();
+        assert_eq!((waiting(&c.page).len(), c.page.texts("user").len()), (2, 0), "nothing is asked before the model is there");
+        go.store(true, Ordering::SeqCst);
+        c.until("both answers", |p| p.texts("answer") == ["one", "two"] && p.state["busy"] == Val::Bool(false));
+        assert_eq!(c.page.state["starting"], Val::Bool(false));
+    });
+    assert_eq!((log.lock().unwrap().len(), desk.app.history.len()), (2, 2));
+    assert!(fake.now.is_some());
+}
+
+#[test]
+fn a_cancelled_first_start_sends_nothing() {
+    let (port, log) = mock_server_log(vec![reply(&["never"], 0)]);
+    let (desk, fake, _) = session(Config { port, ..laptop("firststop") }, Fake::loading().0, &AtomicBool::new(false), |c| {
+        c.send("hello");
+        c.act(r#"{"do":"stop"}"#);
+        c.until("the end", |p| p.state.get("no_model") == Some(&Val::Bool(true)) && p.state["busy"] == Val::Bool(false));
+        assert!(waiting(&c.page).is_empty() && c.page.texts("user").is_empty());
+    });
+    assert!(log.lock().unwrap().is_empty() && fake.now.is_none() && desk.app.history.is_empty());
+}
+
+#[test]
 fn stopping_and_clearing_empty_the_queue() {
     for how in [r#"{"do":"stop"}"#, r#"{"do":"send","text":" /stop "}"#, r#"{"do":"clear_queue"}"#] {
         let (port, log) = mock_server_log(vec![reply(&["a"; 10], 100), reply(&["never"], 0)]);
@@ -398,6 +434,10 @@ fn the_vm_modes_and_limited_tools_get_nothing_of_the_laptop() {
                 c.get("files", &[("q", "Cargo")]),
                 c.get("chats", &[]),
                 c.get("schedule", &[]),
+                c.get("skills", &[]),
+                c.get("packs", &[]),
+                c.get("learn", &[]),
+                c.act(r#"{"do":"skill","name":"helper","on":true}"#),
                 c.get("run", &[("name", "2026-01-01_0000_x.md")]),
                 c.call(req("POST", "/api/upload", &[("name", "a.png")], b"x")),
                 c.act(&format!(r#"{{"do":"resume","name":"{}"}}"#, old)),
@@ -471,6 +511,45 @@ fn the_chat_is_exported_in_laptop_mode_only() {
             assert!(no.0 == 403 && error(&no).contains("--tools"), "{:?}", no);
         });
     }
+}
+
+#[test]
+fn skills_are_switched_and_packs_listed() {
+    let cfg = laptop("skills");
+    let root = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    for (at, text) in [("skills/helper/SKILL.md", "---\nname: helper\ndescription: Helps.\n---\nx\n"), ("skills/bad/x", ""), ("packs/board.md", "# Board\nPin 17.")] {
+        std::fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+        std::fs::write(root.join(at), text).unwrap();
+    }
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let first = |v: &(u16, Val), k: &str| v.1.get(k).and_then(Val::as_arr).and_then(|a| a.first()).cloned().unwrap_or_else(|| panic!("{}: {:?}", k, v));
+        let v = c.get("skills", &[]);
+        assert_eq!((first(&v, "skills").get_str("name"), first(&v, "skills").get_str("state")), (Some("helper"), Some("off")));
+        assert_eq!(first(&v, "broken").get_str("name"), Some("bad"));
+        assert_eq!(c.act(r#"{"do":"skill","name":"helper","on":true}"#).0, 200);
+        assert_eq!(first(&c.get("skills", &[]), "skills").get_str("state"), Some("on"));
+        assert_eq!((c.act(r#"{"do":"skill","name":"nope","on":true}"#).0, c.act(r#"{"do":"skill","name":"helper"}"#).0), (404, 400));
+        c.send("/pack board");
+        c.catch_up();
+        assert!(c.last().get_str("text").unwrap().contains("is loaded"));
+        let v = c.get("packs", &[]);
+        assert_eq!((first(&v, "packs").get_str("about"), first(&v, "packs").get("loaded")), (Some("Board"), Some(&Val::Bool(true))));
+    });
+}
+
+#[test]
+fn failures_tests_and_rules_are_listed() {
+    let cfg = laptop("learn");
+    let root = cfg.memory.as_ref().unwrap().folder().to_path_buf();
+    crate::learn::failures::add(&root, vec![crate::learn::Failure::new(crate::learn::Kind::Undo, "", "", "c"); 2]).unwrap();
+    crate::learn::cases::save(&root, &std::env::temp_dir(), "one -- true", "q", None, &|_| None).unwrap();
+    session(cfg, Fake::new("qwen"), &AtomicBool::new(false), |c| {
+        let (code, v) = c.get("learn", &[]);
+        assert_eq!(code, 200);
+        let first = |k: &str| v.get(k).and_then(Val::as_arr).and_then(|a| a.first()).cloned();
+        assert_eq!(first("failures").and_then(|f| f.get("count").and_then(Val::as_u64)), Some(2));
+        assert!(first("tests").and_then(|t| t.as_str().map(str::to_string)) == Some("one".into()) && first("rules").is_none());
+    });
 }
 
 #[test]

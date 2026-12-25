@@ -17,7 +17,7 @@ use std::time::Duration;
 /// because nobody knows. Followed in all laptop turns, as computer use may be turned on in the middle of a chat.
 pub(super) struct WebSeen {
     pub(super) web: bool,
-    /// Hashes of the prompts of this chat.
+    /// Hashes of the user's words in the prompts of this chat: `/pack off` changes what stands behind them.
     prompts: BTreeSet<u64>,
     /// Names of files that `bash` downloaded in this chat.
     pub(super) downloads: BTreeSet<String>,
@@ -25,6 +25,8 @@ pub(super) struct WebSeen {
     strange: bool,
     /// Local text got into this chat: files, output of commands, notes and old chats, windows.
     local: bool,
+    /// A skill was opened in this chat.
+    pub(super) skill: bool,
     /// What the user wrote in this chat, for the addresses in it.
     said: String,
     /// Addresses from search results and opened pages of earlier turns, and those of links on the pages.
@@ -48,6 +50,7 @@ impl WebSeen {
             downloads: BTreeSet::new(),
             strange: false,
             local: false,
+            skill: false,
             said: String::new(),
             found: Vec::new(),
             links: Vec::new(),
@@ -58,12 +61,27 @@ impl WebSeen {
 
 pub(super) static WEB_SEEN: Mutex<WebSeen> = Mutex::new(WebSeen::new());
 
+/// While a turn runs that does not belong to the user's chat. What was known comes back at its end.
+pub(super) struct Aside(Option<WebSeen>);
+
+pub(super) fn set_aside() -> Aside {
+    Aside(Some(std::mem::replace(&mut *super::lock(&WEB_SEEN), WebSeen::new())))
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            *super::lock(&WEB_SEEN) = old;
+        }
+    }
+}
+
 impl WebSeen {
     pub(super) fn start_turn(&mut self, past: Past, prompt: &str, history: &[Turn]) -> bool {
         if history.is_empty() && past == Past::New {
             *self = WebSeen::new();
         } else {
-            let known = |h: &Turn| h.user == compact::MARK || self.prompts.contains(&hash(&h.user));
+            let known = |h: &Turn| h.user == compact::MARK || self.prompts.contains(&asked(&h.user));
             // (a resumed chat can have the same questions as one that ran here, or none that are left)
             let resumed = past == Past::Resumed && !(self.web && self.local);
             let unknown = self.prompts.is_empty() || !history.iter().all(known) || resumed;
@@ -74,7 +92,7 @@ impl WebSeen {
             }
         }
         self.hear(prompt);
-        self.prompts.insert(hash(prompt));
+        self.prompts.insert(asked(prompt));
         self.web
     }
 
@@ -100,9 +118,20 @@ impl WebSeen {
         self.strange = true;
     }
 
+    /// The text of a skill is in the chat now. The user turned it on, but a stranger wrote it: it counts as text from the web.
+    pub(super) fn note_skill(&mut self) {
+        (self.web, self.skill) = (true, true);
+    }
+
     /// Any text of strangers.
     pub(super) fn has_strange(&self) -> bool {
         self.web || self.strange
+    }
+
+    /// Can code of strangers be in the project, or code that Qwen wrote after reading a stranger's text? (A chat that was
+    /// resumed counts as one with web text.)
+    pub(super) fn code_of_strangers(&self) -> bool {
+        self.has_strange() || !self.downloads.is_empty()
     }
 
     /// Could a page make Qwen send local text away? Only with both in the chat.
@@ -136,6 +165,10 @@ impl WebSeen {
     }
 }
 
+fn asked(prompt: &str) -> u64 {
+    hash(crate::attach::typed(prompt))
+}
+
 pub(super) fn hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
@@ -167,7 +200,7 @@ pub(super) fn may_be_web(s: &Seen) -> bool {
     }
     let read = !s.result.starts_with("Error");
     (mcp::is_mutating(s.tool) && !acts_on_window(s.tool))
-        || (read && s.tool == mcp::READ_OCR)
+        || (read && [mcp::READ_OCR, mcp::SEE].contains(&s.tool))
         || s.app.map_or(read, is_web_app)
         || s.screen.len() >= mcp::RAW_CAP // cut, and nobody looked at the rest
         || [s.result, s.screen, s.window.unwrap_or("")].iter().any(|t| has_link(t) || shows_strangers_text(t))
@@ -216,10 +249,8 @@ pub(super) fn has_link(s: &str) -> bool {
 
 /// One line in which nothing is hidden: characters that are not seen, or that change how the rest looks, become codes.
 /// (Removing them, as `sanitize` does, would hide from the user what is really typed.)
-fn visible(s: &str) -> String {
-    let odd = |c: char| {
-        c.is_control() || matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xe0000..=0xe0fff)
-    };
+pub(super) fn visible(s: &str) -> String {
+    let odd = |c: char| c.is_control() || crate::sanitize::is_hidden(c);
     s.chars().map(|c| if odd(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
@@ -228,6 +259,9 @@ pub(super) const RUNS_DOWNLOAD: &str = "This runs a program from the internet wi
 
 pub(super) const SENDS: &str = "This can send something from your laptop to the internet. This chat has local text and text from strangers, which may have asked for it. Allow this one command?";
 pub(super) const OPENS: &str = "Qwen wants to open an address that is not from you, a search or a page as it stands there. It could carry text from your laptop to that site. Open it?";
+
+pub(super) const OWN_FILES: &str = "This is about kestrel's own files that tell Qwen how to work: skills, packs, and the rules and tests of /learn. Allow it?";
+pub(super) const PRIVATE: &str = "This can read or change passwords, keys or other private data, and this chat has the text of a skill, which may have asked for it. Allow it?";
 
 pub(super) const SCHEDULES: &str = "This changes your scheduled tasks, which run by themselves later, and a web page may have asked for it. Allow it?";
 

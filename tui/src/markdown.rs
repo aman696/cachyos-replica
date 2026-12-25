@@ -168,6 +168,28 @@ pub fn wrap_plain(text: &str, first_prefix: &str, cont_prefix: &str, style: Styl
     out
 }
 
+/// Plain text with lists of kestrel's own, such as `  /pack     your own notes`: the space at the start of a line stays, and
+/// what does not fit goes on under the text of its row.
+pub fn wrap_list(text: &str, prefix: &str, style: Style, width: u16) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let most = width as usize * 2 / 5;
+    let mut out = Vec::new();
+    for line in crate::sanitize::clean(text).split('\n') {
+        let row = line.trim_start_matches(' ');
+        let start = line.len() - row.len();
+        // the first column ends at two spaces; a wide one would leave too little room for the text
+        let column = row.find("  ").map(|i| start + row[..i].width() + row[i..].len() - row[i..].trim_start_matches(' ').len());
+        let next = match column {
+            Some(c) if c <= most => c,
+            Some(_) => start + 2,
+            None => start,
+        };
+        let pad = |n: usize| format!("{}{}", prefix, " ".repeat(n.min(most)));
+        out.extend(wrap_plain(row, &pad(start), &pad(next), style, style, width));
+    }
+    out
+}
+
 #[allow(unused_assignments)] // the last flush!() resets need_blank
 pub fn render(md: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd, TextMergeStream};
@@ -374,6 +396,17 @@ mod tests {
     fn md_link_keeps_url() {
         let all: String = render("see [docs](https://example.org/x)", 80, &C).iter().map(text).collect();
         assert!(all.contains("docs") && all.contains("https://example.org/x"), "{}", all);
+    }
+
+    #[test]
+    fn a_list_keeps_its_columns() {
+        let rows = |t: &str, w| wrap_list(t, "  ", Style::default(), w).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(rows("Commands:\n  /pack     your own notes for a subject", 36), ["  Commands:", "    /pack     your own notes for a", "              subject"]);
+        // a wide first column, and a line without columns
+        assert_eq!(rows("  /mode chat|auto|web   switch the mode", 30), ["    /mode chat|auto|web   ", "      switch the mode"].map(|l| if l.ends_with("   ") { l.trim_end() } else { l }));
+        assert_eq!(rows("     one two three four", 20), ["       one two three", "       four"]);
+        assert_eq!(rows("a\n\nb", 20), ["  a", "  ", "  b"]);
+        assert!(rows(&format!("{}x {}", " ".repeat(70), "y".repeat(50)), 24).iter().all(|l| l.chars().count() <= 24));
     }
 
     #[test]

@@ -22,16 +22,18 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use crate::vision::ScreenOcr;
 use desktop::Fault;
-pub use desktop::{fence, RAW_CAP, READ_OCR};
+pub use desktop::pointer::there as pointer_there;
+pub use desktop::{fence, is_unchanged, BRIEF, CLICK_OCR, HINT, RAW_CAP, READ_OCR, SEE, WAIT_CHANGE};
 use tools::{clip, obj, result_text, text};
 
 const PRESET: &str = "computer-use-linux";
 /// From the README of github.com/agent-sh/computer-use-linux; not tried here with the real program.
 const PRESET_ARGS: [&str; 1] = ["mcp"];
-pub const PRESET_READS: [&str; 5] = ["list_windows", "focused_window", "get_app_state", "wait_for", READ_OCR];
-pub const PRESET_ACTS: [&str; 7] = ["activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"];
+pub const PRESET_READS: [&str; 7] = ["list_windows", "focused_window", "get_app_state", "wait_for", READ_OCR, WAIT_CHANGE, SEE];
+pub const PRESET_ACTS: [&str; 8] = ["activate_window", "click", CLICK_OCR, "set_value", "perform_action", "type_text", "press_key", "scroll"];
 const INDICATOR: &str = "KESTREL_GUI_INDICATOR";
-/// Screenshots are not offered to the model, and always off.
+/// Screenshots of the program are not offered to the model, and always off. (`click_ocr` asks it for a tiny one, only for
+/// the size of a window as the program counts it.)
 const SHOT_ON: &str = "include_screenshot";
 
 /// May this tool change something? Only the preset's reading tools may not; configured servers cannot take their
@@ -103,7 +105,7 @@ impl Mcp {
         Mcp::with_screen(specs, limits, None, cancel)
     }
 
-    /// `screen`: what `read_screen_ocr` needs; without it that tool is not offered.
+    /// `screen`: what pictures of windows need; without it those tools are not offered.
     fn with_screen(specs: Vec<Spec>, limits: Limits, screen: Option<ScreenOcr>, cancel: &AtomicBool) -> (Mcp, Vec<String>) {
         let mut mcp = Mcp { servers: Vec::new(), tools: Vec::new(), limits, desk: desktop::Desk::new(screen) };
         let mut problems = Vec::new();
@@ -138,7 +140,8 @@ impl Mcp {
     /// message acts on the same window, so the result need not say yet what changed; the last one, or one that fails,
     /// reports for all.
     pub fn run_step(&mut self, call: &ToolCall, more: bool, cancel: &AtomicBool) -> (String, String) {
-        let args = clip(&call.arguments, 80);
+        // (`brief` and mostly `full` are kestrel's own words, not Qwen's)
+        let args = clip(&call.arguments.replace("\"brief\":true,", "").replace("\"full\":true,", ""), 80);
         let label = format!("⚙ {} {}", clip(&call.name, 64), if args == "{}" { "" } else { &args }).trim_end().to_string();
         match self.call(call, more, cancel) {
             Ok(out) => (label, out),

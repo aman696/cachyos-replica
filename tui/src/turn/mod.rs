@@ -5,29 +5,38 @@ mod chat;
 mod consent;
 mod context;
 mod edits;
+mod first_look;
 mod gate;
+mod own_check;
 mod goal;
 mod gui;
 mod guard;
 mod laptop;
+mod notice;
 mod plan;
 mod prompt;
 mod research;
 mod restricted;
 mod see;
+mod skills;
 mod steps;
+mod sure;
 mod terminal;
+mod trial;
 #[cfg(test)]
 mod testutil;
 mod verify;
 
 pub(crate) use consent::confirmed;
+pub(crate) use edits::wanted as is_on;
 pub use context::{compact_limit, compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;
 pub(crate) use research::footprint;
 pub use see::{see_now, See};
+pub use trial::{trial, Trial};
+pub use sure::COMMAND as SURE;
 pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]
 pub use research::answer_inline;
@@ -40,6 +49,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard};
+
+/// The line below an answer whose code kestrel checks by itself.
+pub const OWN_CHECK: &str = "code changed: kestrel runs the project's check";
 
 /// What a turn in laptop mode may use. Scheduled tasks run with nobody watching, so they never get Full.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,12 +112,16 @@ pub struct Config {
     /// project::context, read once per chat: a changed prompt start would make the engine read everything again.
     /// Used in laptop mode only.
     pub project: String,
+    /// The skills and packs of the present chat. Use `own_skills()`.
+    pub skills: crate::skills::InChat,
     /// Laptop mode only: offer the GUI tools of `computer-use-linux` (mcp.rs).
     pub computer_use: bool,
     /// Is it on in laptop mode? `computer_use` follows the mode, this stays.
     pub gui_in_chat: bool,
     /// Start Qwen with the launcher's low-RAM profile.
     pub low_ram: bool,
+    /// --keep: how long the model stays loaded after the last kestrel; Some(None): off. None: as settings.toml says.
+    pub keep: Option<Option<std::time::Duration>>,
     /// --tools; laptop mode only.
     pub tools: ToolScope,
     /// Where file tools start, for a scheduled task with its own folder; None: the present folder.
@@ -118,8 +134,12 @@ pub struct Config {
     pub no_open: bool,
     /// `/goal`: the goal of the present chat, also a paused one. While it is active every turn is one of its rounds.
     pub goal: Option<crate::goal::Shared>,
+    /// This turn is a `/sure`, and that is its time. Only `sure::turn` sets it.
+    pub sure: Option<sure::Clock>,
     /// Use `terminals()`. `App` puts them here; a run without the user's own chat has none.
     pub terminals: Option<crate::agent::Terminals>,
+    /// This turn is a run of a test of `/learn try`.
+    pub trial: Option<Trial>,
 }
 
 impl Config {
@@ -138,8 +158,36 @@ impl Config {
         self.chat && matches!(self.tools, ToolScope::Full | ToolScope::Readonly)
     }
 
-    /// The project notes as they are now.
+    /// Where skills and packs are, if this session may use them: in laptop mode with all tools only. A run that nobody
+    /// watches never has all tools.
+    pub fn skills_data(&self) -> Option<&std::path::Path> {
+        self.mem().filter(|_| self.tools == ToolScope::Full && self.force_net.is_none()).map(|m| m.folder())
+    }
+
+    pub fn own_skills(&self) -> Option<&crate::skills::InChat> {
+        self.skills_data().map(|_| &self.skills)
+    }
+
+    /// Where failures, tests and rules of `/learn` are, if this session has them: also not in plain mode, where a program
+    /// can be the one that asks.
+    pub fn learn_data(&self) -> Option<&std::path::Path> {
+        self.skills_data().filter(|_| !self.plain && crate::learn::on())
+    }
+
+    /// The folder whose own files Qwen must not change.
+    fn guarded_data(&self) -> Option<&std::path::Path> {
+        self.trial.as_ref().map(|t| t.data.as_path()).or(self.skills_data())
+    }
+
+    /// The rules of `/learn` as they are now, for a chat that begins.
+    pub fn load_rules(&mut self) {
+        self.skills.rules = self.learn_data().map(crate::learn::rules::for_chat).unwrap_or_default();
+    }
+
+    /// The project notes, and the skills that are on, as they are now. For a new chat: it has no packs yet.
     pub fn load_project(&mut self) {
+        self.skills = self.skills_data().map(crate::skills::InChat::new).unwrap_or_default();
+        self.load_rules();
         self.project = if self.wants_project() { crate::project::context(&std::env::current_dir().unwrap_or_default()) } else { String::new() };
     }
 
@@ -154,6 +202,7 @@ const NO_MODEL: &str = "no model is running. /model NAME starts one, /model list
 const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
 
 const NO_GOAL: &str = "a goal runs in laptop mode with all tools only, never with the VM or the dark web";
+const NO_SURE: &str = "/sure runs in laptop mode with all tools only, where you can answer its questions; never with the VM, the dark web or in plain mode";
 const NO_SCOPE: &str = "limited tools (--tools) are for laptop mode only, never with the VM or the dark web";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +220,8 @@ pub type Page = (String, String, Vec<String>, String);
 pub enum TurnEvent {
     Stage { id: &'static str, label: String, state: StageState },
     Log(String),
+    /// How far the first model of this kestrel is (`ui/work.rs`).
+    Loading(String),
     /// A web tool step in chat mode, e.g. `⌕ search "x"`.
     Activity(String),
     Thinking(String),
@@ -213,8 +264,12 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
         Err(NO_GUI.into())
     } else if (limited || !cfg.chat || cfg.plain) && goal::round(cfg).is_some() {
         Err(NO_GOAL.into())
+    } else if (limited || !cfg.chat || cfg.plain || goal::round(cfg).is_some()) && sure::is(prompt) {
+        Err(NO_SURE.into())
     } else if cfg.no_model {
         Err(NO_MODEL.into())
+    } else if sure::is(prompt) {
+        sure::turn(cfg, prompt, history, cancel, tx)
     } else if cfg.chat {
         laptop::laptop_turn(cfg, prompt, history, cancel, tx)
     } else {

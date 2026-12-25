@@ -107,6 +107,29 @@ pub fn is_private_path(p: &Path, data: &Path) -> bool {
     [plain(p), real(p)].iter().any(|p| private_name(p) || places.iter().any(|x| p.starts_with(x)))
 }
 
+/// Does this call reach a private place? For all laptop tools; a command is judged by its words, so it can be hidden in one.
+pub fn reaches_private(call: &ToolCall, cwd: &Path) -> bool {
+    let args = json::parse(&call.arguments).unwrap_or(Val::Null);
+    if is_readonly_tool(&call.name) {
+        return is_private_call(call, cwd);
+    }
+    args.get_str("path").is_some_and(|p| private_word(p, cwd, true)) || args.get_str("command").is_some_and(|c| command_reaches_private(c, cwd))
+}
+
+pub fn command_reaches_private(command: &str, cwd: &Path) -> bool {
+    let plain: String = command.chars().filter(|c| !"\"'\\".contains(*c)).collect();
+    plain.split(|c: char| c.is_whitespace() || ";|&<>()`=,@{}".contains(c)).filter(|w| !w.is_empty()).any(|w| private_word(w, cwd, false))
+}
+
+/// `sure`: this is a path. Else a word without a slash counts only if there is such a file.
+fn private_word(word: &str, cwd: &Path, sure: bool) -> bool {
+    let (home, data) = own_folders();
+    let word = word.strip_prefix("$HOME").map_or(word.to_string(), |rest| format!("~{}", rest));
+    let p = resolve(&word, cwd, home.as_deref());
+    let harmless = ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].iter().any(|d| p == Path::new(d)) || p.starts_with("/dev/null");
+    !harmless && (sure || word.contains('/') || p.exists()) && is_private_path(&p, &data.unwrap_or_default())
+}
+
 fn refused(call: &ToolCall, cwd: &Path, home: Option<&Path>, data: Option<&Path>) -> bool {
     if !is_readonly_tool(&call.name) {
         return is_agent_tool(&call.name);
@@ -258,6 +281,12 @@ mod tests {
 
     fn read(h: &Path, cwd: &Path, path: &str) -> bool {
         check(h, cwd, "read", &format!(r#"{{"path":"{}"}}"#, path))
+    }
+
+    #[test]
+    fn the_way_that_keeps_no_bytecode_is_not_private() {
+        assert!(!command_reaches_private("PYTHONPYCACHEPREFIX=/dev/null/none python3 -m unittest", Path::new("/")));
+        assert!(command_reaches_private("cat /dev/nvme0n1", Path::new("/")));
     }
 
     #[test]

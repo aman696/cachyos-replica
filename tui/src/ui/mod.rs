@@ -71,6 +71,7 @@ fn run_on<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, engine
 
 fn event_loop<B: Backend, S: Switcher>(term: &mut Terminal<B>, app: &mut App, keys: &Receiver<Event>, w: &mut Work<S>, stop: &AtomicBool) -> io::Result<()> {
     app.meta("kestrel — local Qwen with offline engine gate. /help for commands.");
+    w.load_first(app);
     let mut dirty = true;
     let mut last_draw = Instant::now() - FRAME;
     loop {

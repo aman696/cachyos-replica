@@ -21,7 +21,7 @@ fn root() -> Option<PathBuf> {
 }
 
 /// The folder of this kestrel.
-pub(super) fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     let own = root()?.join(std::process::id().to_string());
     // tests run side by side in one process, each in a thread with its name
     Some(if cfg!(test) { own.join(std::thread::current().name().unwrap_or("worker")) } else { own })

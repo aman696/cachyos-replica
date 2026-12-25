@@ -4,13 +4,13 @@
 
 use super::app::{Action, App};
 use super::catchup::CatchUp;
-use crate::engine::{self, Model, SwitchFailed};
+use crate::engine::{self, progress, Model, SwitchFailed};
 use crate::handoff::Draft;
 use crate::model::{self, Switched, Switcher};
 use crate::turn::{self, Page, TurnEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,12 @@ pub enum Job {
     Compact,
     Handoff(Box<Draft>),
     Switch(Model),
+    /// The first model of this kestrel. The bool: --restart.
+    First(Model, bool),
     /// A round of the goal that no message of the user starts.
     Round,
     Footprint(Box<crate::footprint::Ask>),
+    Learn(String),
 }
 
 /// What the threads beside the screen do.
@@ -69,8 +72,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         match &job {
             Job::Turn(p) => app.start_turn(p),
             Job::See(p, _) => app.start_see(p),
-            Job::Compact | Job::Handoff(_) | Job::Footprint(_) => app.start_job(),
+            Job::Compact | Job::Handoff(_) | Job::Footprint(_) | Job::Learn(_) => app.start_job(),
             Job::Switch(m) => app.start_switch(m),
+            Job::First(m, _) => app.start_first(m),
             Job::Round => app.start_round(),
         }
         self.catchup.pause();
@@ -89,7 +93,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
             Some(Job::Compact) => self.start_compact(app),
             Some(Job::Handoff(d)) => self.start_handoff(app, d),
             Some(Job::Switch(m)) => self.start_switch(app, m),
+            Some(Job::First(m, restart)) => self.start_first(app, m, restart),
             Some(Job::Footprint(a)) => self.start_footprint(app, a),
+            Some(Job::Learn(what)) => self.start_learn(app, what),
             None => {}
         }
     }
@@ -102,6 +108,9 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
                 let now = (!app.cfg.no_model).then(|| app.cfg.engine.clone());
                 let res = Err(SwitchFailed { why: "Cancelled".into(), running: now.clone().map(Box::new) });
                 app.end_switch(&Switched { want, res, now });
+            }
+            Some(Job::First(want, _)) => {
+                app.end_switch(&Switched { want, res: Err(SwitchFailed { why: "Cancelled".into(), running: None }), now: None });
             }
             Some(_) => app.apply(TurnEvent::Error("stopped".into())),
         }
@@ -119,6 +128,11 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
     }
 
     fn start_turn(&mut self, app: &mut App, prompt: String) {
+        // a round of a goal has no words of the user
+        let along = match if prompt == crate::goal::GO_ON { Ok(String::new()) } else { app.along(&prompt) } {
+            Ok(a) => a,
+            Err(e) => return app.apply(TurnEvent::Error(e)), // such as a skill that has just been removed
+        };
         let (cfg, hist, tx, c) = (app.cfg.clone(), app.history.clone(), self.tx.clone(), self.new_cancel());
         if let (Some(n), false) = (engine::battery_note(), cfg!(test)) {
             app.apply(TurnEvent::Activity(n.into()));
@@ -131,6 +145,10 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
                 let _ = tx.send(TurnEvent::Attached(full.clone()));
                 full
             });
+            let prompt = if along.is_empty() { prompt } else { prompt + &along };
+            if !along.is_empty() {
+                let _ = tx.send(TurnEvent::Attached(prompt.clone()));
+            }
             turn::execute_turn(&cfg, &prompt, &hist, &c, &tx)
         });
     }
@@ -155,11 +173,55 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         thread::spawn(move || crate::footprint::run(&cfg, *ask, &c, &tx));
     }
 
+    fn start_learn(&mut self, app: &App, what: String) {
+        let (cfg, tx, c) = (app.cfg.clone(), self.tx.clone(), self.new_cancel());
+        thread::spawn(move || crate::learn::cycle::run(&cfg, &what, &c, &tx));
+    }
+
     fn start_switch(&mut self, app: &App, want: Model) {
         let (engine, low_ram, tx, c) = (self.engine, app.cfg.low_ram, self.tx.clone(), self.new_cancel());
         self.switch = Some(self.sc.spawn(move || {
             model::switch(engine, want, low_ram, &c, &mut |s| {
                 let _ = tx.send(TurnEvent::Log(s.to_string()));
+            })
+        }));
+    }
+
+    /// The screen or the page has just opened. Loads the model if there is none yet.
+    pub fn load_first(&mut self, app: &mut App) {
+        if self.engine.lock().unwrap_or_else(PoisonError::into_inner).current().is_none() {
+            let (m, restart) = (app.cfg.engine.clone(), app.cfg.restart);
+            self.begin(app, Job::First(m, restart));
+        }
+    }
+
+    fn start_first(&mut self, app: &App, want: Model, restart: bool) {
+        let (engine, how, port, tx, c) = (self.engine, (app.cfg.low_ram, restart), app.cfg.port, self.tx.clone(), self.new_cancel());
+        self.switch = Some(self.sc.spawn(move || {
+            let (over, name, t0) = (AtomicBool::new(false), want.name.clone(), Instant::now());
+            let data = crate::settings::data_dir().filter(|_| !cfg!(test));
+            thread::scope(|sc| {
+                sc.spawn(|| {
+                    let last = data.as_deref().and_then(|d| progress::last_start(d, &name));
+                    let next = || {
+                        let end = Instant::now() + progress::EVERY;
+                        while Instant::now() < end && !over.load(Ordering::SeqCst) {
+                            thread::sleep(FRAME);
+                        }
+                        !over.load(Ordering::SeqCst) && !c.load(Ordering::SeqCst)
+                    };
+                    while next() {
+                        let _ = tx.send(TurnEvent::Loading(progress::describe(progress::read_so_far(port), last)));
+                    }
+                });
+                let done = model::first(engine, want, how, &c, &mut |s| {
+                    let _ = tx.send(TurnEvent::Log(s.to_string()));
+                });
+                over.store(true, Ordering::SeqCst);
+                if let (Ok(true), Some(d), Some(bytes)) = (&done.res, &data, progress::read_so_far(port)) {
+                    progress::keep_start(d, &name, progress::Start { bytes, secs: t0.elapsed().as_secs() });
+                }
+                done
             })
         }));
     }
@@ -220,11 +282,16 @@ impl<'scope, 'env, S: Switcher> Work<'scope, 'env, S> {
         }
         if let Some(done) = switched {
             self.cancel = None;
+            let first = app.starting;
             app.end_switch(&done);
             r.changed = true;
             if self.quit_after_stop {
                 r.leave = true;
                 return r;
+            }
+            // what the user wrote meanwhile; after a failure it goes back into the input line below
+            if first && done.res.is_ok() {
+                self.start_queued(app);
             }
         }
         if ended_well {
@@ -285,7 +352,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
     match action {
         // Leaving, and only a scheduled task has to end yet: nothing new starts, and a second "quit" does not wait.
         Action::Quit if w.quit_after_stop && !app.busy => return true,
-        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) | Action::Footprint(_) | Action::Round if w.quit_after_stop => return false,
+        Action::Submit(_) | Action::See(_) | Action::Compact | Action::Handoff(_) | Action::Switch(_) | Action::RunTask(_) | Action::Footprint(_) | Action::Learn(_) | Action::Round if w.quit_after_stop => return false,
         Action::Submit(p) => w.begin(app, Job::Turn(p)),
         // "/stop" while nothing of the user runs
         Action::Cancel if !app.busy => {
@@ -326,6 +393,7 @@ pub fn act<S: Switcher>(app: &mut App, action: Action, w: &mut Work<S>) -> bool 
         Action::Switch(m) => w.begin(app, Job::Switch(*m)),
         Action::Round => w.begin(app, Job::Round),
         Action::Footprint(a) => w.begin(app, Job::Footprint(a)),
+        Action::Learn(what) => w.begin(app, Job::Learn(what)),
         Action::RunTask(name) => w.catchup.run_task(app, name),
         Action::Confirm(_) | Action::None => {}
     }

@@ -128,6 +128,11 @@ impl Desk {
         }
     }
 
+    /// The same for what needs no model: while the first one loads, it works already.
+    fn no_turn(&self) -> Result<(), Refused> {
+        if self.app.starting { Ok(()) } else { self.idle() }
+    }
+
     /// One request of the page. The bool: leave now.
     fn handle<S: Switcher>(&mut self, ask: Ask, w: &mut Work<S>) -> (Reply, bool) {
         match self.do_it(ask, w) {
@@ -158,14 +163,15 @@ impl Desk {
                     let (line, action) = res.map_err(status(code))?;
                     return Ok((Told::Text(line), act(app, action, w)));
                 }
-                if app.busy && app.switching.is_none() {
+                let free = app.starting && App::works_without_model(&text);
+                if app.busy && !free && (app.switching.is_none() || (app.starting && !App::wants_to_quit(&text))) {
                     // what would refuse it later refuses it now
                     let res = app.queue_from_page(&text);
                     let code = if !is_command(&text) && app.names_a_file(&text).is_some() { 403 } else { 409 };
                     return res.map(|()| (Told::Done, false)).map_err(status(code));
                 }
                 // leaving works while a model starts, as on the screen
-                if app.switching.is_none() || !App::wants_to_quit(&text) {
+                if !free && (app.switching.is_none() || !App::wants_to_quit(&text)) {
                     self.idle()?;
                 }
                 return self.send(&text, w);
@@ -183,7 +189,7 @@ impl Desk {
                 return self.ask_again(turn, &text, w);
             }
             Ask::New => {
-                self.idle()?;
+                self.no_turn()?;
                 return self.send("/clear", w);
             }
             Ask::See { path, name, question } => {
@@ -207,7 +213,7 @@ impl Desk {
             }
             Ask::Confirm { id, yes } => app.answer_question(id, yes).map(|()| Told::Done).map_err(status(409))?,
             Ask::Resume(name) => {
-                self.idle()?;
+                self.no_turn()?;
                 rules::chats(&self.app.cfg).map_err(status(403))?;
                 self.app.open_chat(&name).map(|()| Told::Done).map_err(status(404))?
             }
@@ -216,7 +222,7 @@ impl Desk {
                 let open = m.is_open(&name);
                 // a turn that runs is on no list yet, and it can use the files of another chat
                 if open || files {
-                    self.idle()?;
+                    self.no_turn()?;
                 }
                 if open && !self.app.queued().is_empty() {
                     return refuse(409, "Messages are waiting in this chat. Remove them first.");
@@ -228,7 +234,7 @@ impl Desk {
                 Told::Done
             }
             Ask::SaveDossier(name) => {
-                self.idle()?;
+                self.no_turn()?;
                 rules::dossiers(&self.app.cfg).map_err(status(403))?;
                 Told::Text(self.app.save_last_answer(&name).map_err(status(400))?)
             }
@@ -236,6 +242,11 @@ impl Desk {
                 rules::schedule_root(&app.cfg).map_err(status(403))?;
                 let name = app.scheduled(&name).map_err(status(404))?;
                 w.catchup.ask_for(&app.cfg, name).map_err(status(409))?.map_or(Told::Done, Told::Text)
+            }
+            Ask::Skill { name, on } => {
+                rules::skills(&app.cfg, "skills").map_err(status(403))?;
+                self.no_turn()?;
+                Told::Text(self.app.switch_skill(&name, on).map_err(status(404))?)
             }
             Ask::Snippet { lang, text } => {
                 if !app.cfg.chat {
@@ -343,6 +354,7 @@ fn serve<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, w: &mut Work<S
 fn serve_with<S: Switcher>(desk: &Mutex<Desk>, calls: &Receiver<Call>, engine: &Mutex<S>, catchup: CatchUp, stop: &AtomicBool, push: &dyn Fn(&str)) {
     thread::scope(|sc| {
         let mut w = Work::new(sc, engine, catchup);
+        w.load_first(&mut lock(desk).app);
         serve(desk, calls, &mut w, stop, push);
         w.end();
         lock(desk).app.end_terminals();

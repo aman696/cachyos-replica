@@ -2,10 +2,13 @@
 //! second a page). Without RapidOCR, PaddleOCR-VL does (1.8 GB, much slower).
 //! The same for a part of the screen, with a picture from `grim`.
 
-use super::crop::{page_of, Page};
+use super::crop::{page_of, part_of, Page};
+use super::glance::{at_most, still_there, Glance, Piece};
 use super::service::{run, run_on_desktop, Job};
 use super::{copy_image, is_image, Temp, Tools, GIB};
+use crate::json::{self, Val};
 use crate::pdf;
+use ::image::{DynamicImage, GrayImage, ImageFormat};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -234,8 +237,13 @@ impl Tools {
     /// What this reader sees in one image, and what Qwen has to know about that. A model that is not installed is replaced
     /// by the fast reader, and Qwen is told.
     pub(super) fn look(&self, reader: Reader, image: &Path, cancel: &AtomicBool) -> Result<(String, Option<String>), String> {
+        self.look_for(reader, image, "What does it show?", cancel)
+    }
+
+    /// The same; `question`: what the model that describes pictures is asked.
+    fn look_for(&self, reader: Reader, image: &Path, question: &str, cancel: &AtomicBool) -> Result<(String, Option<String>), String> {
         let slow = match reader {
-            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => Some(self.describe(image, "What does it show?", cancel)?),
+            Reader::Picture if self.light.is_none() || self.ready(&self.vision).is_ok() => Some(self.describe(image, question, cancel)?),
             Reader::Careful if self.light.is_none() || self.ready(&self.ocr).is_ok() => Some(self.large(image, cancel)?),
             Reader::Text if self.light.is_none() => return self.large(image, cancel).map(|t| (t, None)),
             _ => None,
@@ -277,10 +285,29 @@ impl Tools {
 
     /// RapidOCR: the text, and how sure it is.
     fn fast(&self, image: &Path, cancel: &AtomicBool) -> Result<(String, f64), String> {
+        self.light(image, false, cancel)
+    }
+
+    /// The text of a picture, and where its pieces are.
+    fn fast_boxes(&self, image: &Path, cancel: &AtomicBool) -> Result<(String, Vec<Piece>), String> {
+        let (all, _) = self.light(image, true, cancel)?;
+        // the first line is one JSON list, whatever the picture says
+        let Some((first, text)) = all.split_once('\n').or(Some((&all, ""))).filter(|l| l.0.starts_with('[')) else { return Ok((all, Vec::new())) };
+        let Some(list) = json::parse(first).ok().and_then(|v| v.as_arr().map(<[Val]>::to_vec)) else { return Ok((all, Vec::new())) };
+        let piece = |p: &Val| {
+            let p = p.as_arr()?;
+            let place: Option<Vec<f64>> = p.get(..4)?.iter().map(Val::as_f64).collect();
+            Some(Piece { place: place?.try_into().ok()?, text: crate::sanitize::clean(p.get(4)?.as_str()?) })
+        };
+        Ok((text.chars().take(super::TEXT_MAX).collect(), list.iter().filter_map(piece).collect()))
+    }
+
+    fn light(&self, image: &Path, boxes: bool, cancel: &AtomicBool) -> Result<(String, f64), String> {
         let python = self.light.as_deref().ok_or("RapidOCR is not installed")?;
         self.has_room(GIB)?;
         // -I: nothing from the folder it runs in or from the user's own Python
-        let args = vec!["-I".into(), "-B".into(), "-c".into(), LIGHT.into(), image.into()];
+        let mut args = vec!["-I".into(), "-B".into(), "-c".into(), LIGHT.into(), image.into()];
+        args.extend(boxes.then(|| "boxes".into()));
         let out = run(&Job { prog: python, args, limit: LIGHT_LIMIT, mem: 2 * GIB }, cancel)?;
         let log = crate::sanitize::clean(&out.err);
         let last = log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
@@ -288,7 +315,9 @@ impl Tools {
             return Err(format!("RapidOCR failed: {}", last.chars().take(200).collect::<String>()));
         }
         let sure = last.strip_prefix("sure ").and_then(|n| n.parse().ok()).unwrap_or(1.0);
-        Ok((crate::sanitize::clean(&out.out).trim_end().chars().take(super::TEXT_MAX).collect(), sure))
+        let text = crate::sanitize::clean(&out.out);
+        // (with the boxes it is cut later)
+        Ok((if boxes { text.trim_end().into() } else { text.trim_end().chars().take(super::TEXT_MAX).collect() }, sure))
     }
 }
 
@@ -301,24 +330,71 @@ pub struct Area {
     pub h: i64,
 }
 
-/// Reads a part of the screen on Hyprland.
+/// Looks at a part of the screen on Hyprland.
 #[derive(Clone)]
 pub struct ScreenOcr {
     tools: Tools,
     grim: PathBuf,
     hyprctl: PathBuf,
+    /// Can it read text, and describe a picture? Looked up once: the tools that Qwen is offered must stay the same.
+    pub reads: bool,
+    pub sees: bool,
+    /// Can kestrel move the mouse itself, or else the program for windows? That one only through this device.
+    pub pointer: bool,
+    pub mouse: bool,
+}
+
+/// What a picture of a window says.
+#[derive(Debug)]
+pub struct ScreenRead {
+    pub text: String,
+    /// Where the pieces of the text are, in reading order; only RapidOCR tells.
+    pub pieces: Vec<Piece>,
+    /// Pixels of the picture for one unit of the desktop.
+    pub scale: f64,
+    /// Kept in memory to see later whether a piece is still there.
+    picture: Option<GrayImage>,
+}
+
+impl ScreenRead {
+    /// Is this piece still where it was read? `now`: the same part of the screen a moment ago.
+    pub fn still_there(&self, now: &GrayImage, piece: &Piece) -> bool {
+        self.picture.as_ref().is_some_and(|p| still_there(p, now, piece))
+    }
+}
+
+/// Its helper has the device for it.
+fn ydotool_runs() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::os::unix::net::UnixStream::connect(PathBuf::from(d).join(".ydotool_socket")).is_ok())
 }
 
 impl ScreenOcr {
-    /// None unless this is Hyprland and the programs and the OCR model are all there.
+    /// None unless this is Hyprland and its programs are there.
     pub fn find() -> Option<ScreenOcr> {
         std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|v| !v.is_empty())?;
         // a test must never look at the real screen: only the programs in its own folder count
         let path = if cfg!(test) { PathBuf::from(std::env::var_os("KESTREL_TEST_DIR")?).join("bin").into() } else { std::env::var_os("PATH")? };
         let prog = |name| crate::mcp::on_path_in(&path, name);
-        let found = ScreenOcr { tools: Tools::find(), grim: prog("grim")?, hyprctl: prog("hyprctl")? };
-        found.tools.can(Reader::Text).ok()?;
-        Some(found)
+        Some(ScreenOcr::with(Tools::find(), prog("grim")?, prog("hyprctl")?))
+    }
+
+    /// The real screen, for the tests that need a desktop and that nobody runs by accident.
+    #[cfg(test)]
+    pub fn live() -> Option<ScreenOcr> {
+        std::env::var_os("KESTREL_LIVE_SCREEN")?;
+        Some(ScreenOcr { pointer: crate::mcp::pointer_there(), ..ScreenOcr::with(Tools::find(), "/usr/bin/grim".into(), "/usr/bin/hyprctl".into()) })
+    }
+
+    fn with(tools: Tools, grim: PathBuf, hyprctl: PathBuf) -> ScreenOcr {
+        let (reads, sees) = (tools.can(Reader::Text).is_ok(), tools.ready(&tools.vision).is_ok());
+        let pointer = crate::mcp::pointer_there();
+        let mouse = cfg!(test) || pointer || std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok() || ydotool_runs();
+        ScreenOcr { tools, grim, hyprctl, reads, sees, pointer, mouse }
+    }
+
+    /// Does its reader tell where the text is?
+    pub fn boxes(&self) -> bool {
+        self.tools.light.is_some()
     }
 
     /// What Hyprland says about its `clients` or `monitors`, as JSON.
@@ -327,23 +403,69 @@ impl ScreenOcr {
         run_on_desktop(&job, cancel).map(|out| out.out)
     }
 
-    /// The text in this part of the screen; `scale`: pixels per unit of the desktop there. `check` runs when the picture is
-    /// taken: if it fails, nobody reads the picture. The picture is gone when this returns.
-    pub fn read(&self, area: Area, scale: f64, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<String, String> {
-        let tmp = Temp::new()?;
+    /// A picture of this part of the screen in `tmp`. `scale`: pixels per unit of the desktop. `check` runs when it is taken:
+    /// if that fails, nobody reads the picture.
+    fn shot(&self, area: Area, scale: f64, kind: &str, tmp: &Temp, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<PathBuf, String> {
         // made here first, so that only the user can read it
-        let png = tmp.write("screen.png", b"")?;
-        let scale = scale.min(f64::from(LONG_SIDE) / area.w.max(area.h).max(1) as f64);
+        let file = tmp.write(&format!("screen.{}", kind), b"")?;
         let place = format!("{},{} {}x{}", area.x, area.y, area.w, area.h);
-        let mut args: Vec<OsString> = ["-s", &format!("{:.4}", scale), "-g", &place, "-t", "png"].map(OsString::from).to_vec();
-        args.push(png.clone().into());
+        let mut args: Vec<OsString> = ["-s", &format!("{:.4}", scale), "-g", &place, "-t", kind].map(OsString::from).to_vec();
+        args.push(file.clone().into());
         let out = run_on_desktop(&Job { prog: &self.grim, args, limit: Duration::from_secs(20), mem: GIB }, cancel)?;
-        if !out.ok || !png.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= super::IMAGE_CAP) {
+        // (a PPM of a 4K screen has 25 MB, and more on a 5K one)
+        if !out.ok || !file.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= 4 * super::IMAGE_CAP) {
             let why = crate::sanitize::clean(&out.err);
             return Err(format!("cannot take a picture of the window: {}", why.lines().next().unwrap_or("grim failed").chars().take(160).collect::<String>()));
         }
         check()?;
-        self.tools.read_image(&png, cancel)
+        Ok(file)
+    }
+
+    /// Small enough for the readers.
+    fn reading_scale(area: Area, scale: f64) -> f64 {
+        scale.min(f64::from(LONG_SIDE) / area.w.max(area.h).max(1) as f64)
+    }
+
+    /// The text in this part of the screen; `scale`: pixels per unit of the desktop there. The file is gone when this returns.
+    pub fn read(&self, area: Area, scale: f64, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<ScreenRead, String> {
+        let tmp = Temp::new()?;
+        let scale = ScreenOcr::reading_scale(area, scale);
+        let png = self.shot(area, scale, "png", &tmp, check, cancel)?;
+        if self.tools.light.is_none() {
+            return Ok(ScreenRead { text: self.tools.read_image(&png, cancel)?, pieces: Vec::new(), scale, picture: None });
+        }
+        let (text, pieces) = self.tools.fast_boxes(&png, cancel)?;
+        Ok(ScreenRead { text, pieces, scale, picture: self.grey(&png).ok() })
+    }
+
+    /// The same part once more, to compare with what was read.
+    pub fn again(&self, area: Area, scale: f64, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<GrayImage, String> {
+        let tmp = Temp::new()?;
+        self.grey(&self.shot(area, ScreenOcr::reading_scale(area, scale), "png", &tmp, check, cancel)?)
+    }
+
+    fn grey(&self, png: &Path) -> Result<GrayImage, String> {
+        part_of(png, None, self.tools.free).map(DynamicImage::into_luma8)
+    }
+
+    /// A small picture to compare with a later one. It takes about 50 ms.
+    pub fn glance(&self, area: Area, scale: f64, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<Glance, String> {
+        let tmp = Temp::new()?;
+        let ppm = self.shot(area, scale, "ppm", &tmp, check, cancel)?;
+        Glance::from_ppm(&fs::read(ppm).map_err(|e| e.to_string())?).ok_or_else(|| "the picture of the window cannot be read".into())
+    }
+
+    /// Let the model that describes pictures answer `question` about this part of the screen, or about a box in it (x1, y1,
+    /// x2, y2 as fractions), which is enlarged. The text by OCR comes with it.
+    pub fn see(&self, area: Area, scale: f64, part: Option<[f64; 4]>, question: &str, check: impl FnOnce() -> Result<(), String>, cancel: &AtomicBool) -> Result<String, String> {
+        self.tools.ready(&self.tools.vision)?;
+        let tmp = Temp::new()?;
+        // with all its pixels, because a part can be small
+        let png = self.shot(area, scale, "png", &tmp, check, cancel)?;
+        let img = part_of(&png, part, self.tools.free)?;
+        let file = tmp.0.join("part.png");
+        at_most(img, LONG_SIDE).save_with_format(&file, ImageFormat::Png).map_err(|e| format!("cannot make a PNG: {}", e))?;
+        self.tools.look_for(Reader::Picture, &file, question, cancel).map(|r| r.0)
     }
 }
 
@@ -424,7 +546,7 @@ fn pages(t: &Tools, path: &Path, reader: Reader, first: u64, count: u64, cancel:
 impl super::testutil::Fakes {
     /// With the fake `grim` and `hyprctl` in this folder.
     pub(crate) fn screen(&self) -> ScreenOcr {
-        ScreenOcr { tools: self.tools(), grim: self.0.join("grim"), hyprctl: self.0.join("hyprctl") }
+        ScreenOcr::with(self.tools(), self.0.join("grim"), self.0.join("hyprctl"))
     }
 }
 
@@ -591,7 +713,7 @@ mod tests {
     fn a_part_of_the_screen_is_read_and_its_picture_is_gone() {
         let f = Fakes::installed("screen", "Volt\x1b[2Jage 5 V").add("grim", SHOOTS);
         let read = |w, scale, cancel: &AtomicBool| f.screen().read(Area { x: -10, y: 20, w, h: 300 }, scale, || Ok(()), cancel);
-        assert_eq!(read(400, 1.5, &GO).unwrap(), "Voltage 5 V");
+        assert_eq!(read(400, 1.5, &GO).unwrap().text, "Voltage 5 V");
         assert!(f.read("shot").starts_with("-s 1.5000 -g -10,20 400x300 -t png /"), "{}", f.read("shot"));
         assert!(f.read("prompt") == "OCR:" && f.read("image").ends_with("screen") && f.read("rights") == "600\n700\n");
         assert!(f.read("args").contains("--device\nnone"), "on the CPU");

@@ -1,6 +1,7 @@
 //! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`, `symbols`, and terminals (`pty/`). Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
+mod broken;
 mod command_rules;
 mod download_rules;
 mod file_tools;
@@ -17,10 +18,11 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
-pub use private::{is_private_call, is_private_path};
+pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
+pub(crate) use root::names_root;
 #[cfg(test)]
 pub(crate) use spill::crops;
-pub use spill::{clean_up, forget_crops};
+pub use spill::{clean_up, folder as output_folder, forget_crops};
 pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -147,6 +149,11 @@ impl Agent {
         self.panel = Some(p);
     }
 
+    /// The side panel hears nothing of these files: a run that the user does not see as part of the chat.
+    pub fn leave_panel(&mut self) {
+        self.panel = None;
+    }
+
     /// Keep long output in files, for the user's own chat.
     pub fn keep_long_output(&mut self) {
         self.spill = spill::folder();
@@ -218,6 +225,7 @@ impl Agent {
                     step.record(&full);
                 }
                 let new = !full.exists();
+                let old = if call.name == "read" { None } else { broken::text_of(&full) };
                 // a file that cannot be looked at was there before
                 let before = if call.name == "read" || full.try_exists().is_ok_and(|there| !there) { None } else { Some(crate::memory::mark(&full).unwrap_or_default()) };
                 let num = |k: &str| args.get(k).and_then(|v| v.as_u64());
@@ -249,7 +257,8 @@ impl Agent {
                 if let Some(w) = self.panel.as_ref().filter(|_| call.name != "read" && res.is_ok()) {
                     w.wrote(&full, new, &label);
                 }
-                (label, res)
+                let told = if call.name != "read" && res.is_ok() { broken::note(&full, old.as_deref(), cancel) } else { None };
+                (label, res.map(|r| told.map_or(r.clone(), |t| format!("{}\n{}", r, t))))
             }
             "open_result" => match self.open_target(&args) {
                 Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),

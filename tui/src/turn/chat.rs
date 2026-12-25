@@ -1,9 +1,10 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
-use super::edits::{Edits, RUN_A_CHECK};
+use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::guard::{LoopGuard, REPEATED};
+use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::verify::{self, Did};
@@ -11,7 +12,8 @@ use super::{deep, Config, TurnEvent};
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::think::{LongChat, Think};
-use crate::{compact, json, sanitize};
+use crate::{compact, json, mcp, sanitize};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -26,7 +28,7 @@ const REPLY_SECS: u64 = 600;
 
 /// Runs a tool call and returns the line for the UI and the result for Qwen. The flag: the next call acts on the same
 /// window, so this one need not look yet at what changed.
-type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
+pub(super) type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
 
 const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
 
@@ -34,7 +36,7 @@ const ROW_ENDED: &str = "Error: not run, because an earlier action of this messa
 fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
     // Qwen sometimes sends the number as text
     let window = |c: &engine::ToolCall| {
-        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name) || [LOOK, WAIT, steps::NAME].contains(&c.name.as_str()))?;
+        let args = json::parse(&c.arguments).ok().filter(|_| acts_on_window(&c.name) || [LOOK, WAIT, steps::NAME].contains(&c.name.as_str()) || c.name == mcp::WAIT_CHANGE)?;
         let id = args.get("window_id")?;
         id.as_u64().or_else(|| id.as_str()?.trim().parse().ok())
     };
@@ -69,6 +71,10 @@ struct ChatTurn<'a> {
     empty: u32,
     edits: Edits,
     did: Did,
+    notice: Notice,
+    /// After compacting, the lists of windows are gone from the chat: these windows have been read in full since. None: not
+    /// compacted.
+    read_since: Option<BTreeSet<String>>,
 }
 
 impl ChatTurn<'_> {
@@ -93,6 +99,7 @@ impl ChatTurn<'_> {
             }
             if compact::est_tokens(&self.msgs) != before {
                 self.counted = (0, 0); // the messages are others now
+                self.read_since = Some(BTreeSet::new());
                 self.guard = LoopGuard::default(); // results are gone, so asking for them again is right
                 if super::goal::round(self.cfg).is_some() {
                     // the checklist as it is now: the calls that changed it can be gone
@@ -104,7 +111,7 @@ impl ChatTurn<'_> {
     }
 
     /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
-    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>) -> Result<Option<String>, String> {
+    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>, tools: &mut Tools) -> Result<Option<String>, String> {
         let mut text = text.trim().to_string();
         if text.is_empty() {
             if self.cancel.load(Ordering::SeqCst) {
@@ -144,6 +151,13 @@ impl ChatTurn<'_> {
             let _ = self.tx.send(TurnEvent::Token(note.clone()));
             text.push_str(note.trim_end());
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) {
+            match self.own_check(&text, tools) {
+                Some(true) => return Ok(Some(text)),
+                Some(false) => return Ok(None),
+                None => {}
+            }
+        }
         if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask(&text) {
             let _ = self.tx.send(TurnEvent::Retract);
             let _ = self.tx.send(TurnEvent::Activity("code changed without a check; asking Qwen to run one".into()));
@@ -152,6 +166,35 @@ impl ChatTurn<'_> {
             return Ok(None);
         }
         Ok(Some(text))
+    }
+
+    /// Changed code that was not run: kestrel runs the project's usual check. Some(true): it passed, so the answer stands.
+    /// Some(false): it failed, and Qwen has to go on. None: there is no such check, or it said nothing.
+    fn own_check(&mut self, answer: &str, tools: &mut Tools) -> Option<bool> {
+        // a check runs what is in the project. That can be a stranger's code, or code that a stranger's text asked for
+        // (in /sure the user's tests decide, in a copy)
+        if self.cfg.sure.is_some() || super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
+            return None;
+        }
+        let top = self.cfg.work_dir();
+        let agent = crate::agent::Agent::new(top.clone());
+        let command = self.edits.own_check(|p| agent.path(p), &top)?;
+        let c = engine::ToolCall { id: format!("check{}", self.msgs.len()), name: "bash".into(), arguments: json::Val::Obj([("command".to_string(), json::Val::Str(command))].into()).to_json() };
+        let _ = self.tx.send(TurnEvent::Activity(super::OWN_CHECK.into()));
+        let result = self.run_call(&c, false, tools);
+        if self.cancel.load(Ordering::SeqCst) || !super::own_check::says_something(&result) {
+            return None;
+        }
+        if !result.starts_with("Error") {
+            return Some(true);
+        }
+        let _ = self.tx.send(TurnEvent::Retract);
+        self.msgs.push(crate::web::assistant_calls_msg(answer, std::slice::from_ref(&c)));
+        self.msgs.push(crate::web::tool_result_msg(&c, &result));
+        self.msgs.push(engine::msg("user", CHECK_FAILED));
+        self.did.note(&c, &result);
+        self.edits.keep(answer);
+        Some(false)
     }
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
@@ -197,10 +240,75 @@ impl ChatTurn<'_> {
                 return Ok(why);
             }
         };
+        let (label, no) = tools(c, false, self.cancel);
+        if !label.is_empty() {
+            let _ = self.tx.send(TurnEvent::Activity(label));
+        }
+        if no.starts_with("Error") {
+            return Ok(no);
+        }
         let results = self.run_row(&list, tools)?;
         let lines: Vec<String> = results.iter().enumerate().map(|(i, r)| format!("{}. {}", i + 1, r)).collect();
-        let bad = results.iter().position(|r| r.starts_with("Error"));
-        Ok(bad.map_or(String::new(), |i| format!("Error in step {}:\n", i + 1)) + &lines.join("\n"))
+        let Some(bad) = results.iter().position(|r| r.starts_with("Error")) else { return Ok(lines.join("\n")) };
+        let left = results.iter().filter(|r| *r == ROW_ENDED).count();
+        let what = json::parse(&list[bad].arguments).ok().and_then(|a| ["target", "text", "key"].iter().find_map(|k| Some(format!(" {}", a.get(k)?.to_json()))));
+        let what: String = sanitize::clean(&what.unwrap_or_default()).chars().take(80).collect();
+        let mut out = format!("Error in step {} of {} ({}{}): {} done before it, {} not run.\n{}", bad + 1, list.len(), list[bad].name, what, bad, left, lines.join("\n"));
+        // so that Qwen need not ask in a message of its own what the window shows now
+        if results.last().is_some_and(|r| r.starts_with("Error")) {
+            if let Some(now) = self.look_after(&list[bad], &results[bad], tools) {
+                out += &format!("\nThe window now:\n{}", now);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What the window shows after a step failed, as short as possible. None: Qwen knows it already, or the step was
+    /// refused and nothing was done.
+    fn look_after(&mut self, step: &engine::ToolCall, error: &str, tools: &mut Tools) -> Option<String> {
+        let refused = error == super::laptop::DECLINED || error == REPEATED || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
+        let blind = error.contains(mcp::HINT);
+        let told = error.contains("What changed so far: ") && !blind;
+        // no such window, no answer from the program, or it was a reading that failed
+        let gone = ["There is no window", "no answer within", "stopped by user"].iter().any(|s| error.contains(s)) || step.name == LOOK;
+        if refused || told || gone || self.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let window = json::parse(&step.arguments).ok()?.get("window_id")?.to_json();
+        let mut look = |name: &str, more: &str| {
+            let c = engine::ToolCall { id: step.id.clone(), name: name.into(), arguments: format!("{{{}\"window_id\":{}}}", more, window) };
+            let (label, out) = self.run_tool(&c, false, tools);
+            let _ = self.tx.send(TurnEvent::Activity(label));
+            out
+        };
+        let now = if blind { String::new() } else { look(LOOK, &format!("\"{}\":true,", mcp::BRIEF)) };
+        if blind || now.contains(mcp::HINT) {
+            return Some(look(mcp::READ_OCR, "")).filter(|o| !o.starts_with("Error"));
+        }
+        Some(now).filter(|n| !n.starts_with("Error"))
+    }
+
+    /// Run it. A window that is read again gives only what is different, and that is of no use when the list from before is
+    /// gone from the chat.
+    fn run_tool(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> (String, String) {
+        let Some((window, args)) = self.read_since.as_ref().filter(|_| c.name == LOOK).and_then(|read| {
+            let json::Val::Obj(mut args) = json::parse(&c.arguments).ok()? else { return None };
+            let window = args.get("window_id")?.to_json().trim_matches('"').to_string();
+            // a part of the window is always shown as it is
+            let part = args.contains_key("find") || args.contains_key("offset");
+            (!part && !read.contains(&window)).then(|| {
+                args.insert("full".into(), json::Val::Bool(true));
+                (window, json::Val::Obj(args).to_json())
+            })
+        }) else {
+            return tools(c, more, self.cancel);
+        };
+        let brief = args.contains(mcp::BRIEF);
+        let out = tools(&engine::ToolCall { arguments: args, ..c.clone() }, more, self.cancel);
+        if let Some(read) = self.read_since.as_mut().filter(|_| !brief && !out.1.starts_with("Error")) {
+            read.insert(window);
+        }
+        out
     }
 
     /// Run one call, unless it is a repetition or arrived incomplete, and return its result.
@@ -211,7 +319,7 @@ impl ChatTurn<'_> {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
-            let out = tools(c, more, self.cancel);
+            let out = self.run_tool(c, more, tools);
             if more && !out.1.starts_with("Error") {
                 self.guard.note_step(c);
             } else {
@@ -223,6 +331,7 @@ impl ChatTurn<'_> {
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
         };
         self.edits.note(c, &result);
+        self.notice.note(c, &result);
         super::goal::note(self.cfg, c, &result);
         let _ = self.tx.send(TurnEvent::Activity(label));
         result
@@ -230,7 +339,7 @@ impl ChatTurn<'_> {
 }
 
 /// Chat mode: Qwen answers directly and calls tools itself (at most CHAT_MAX_STEPS tool steps). `mcp`: definitions of the
-/// tools from MCP servers.
+/// tools from MCP servers. `first`: calls that kestrel makes itself before Qwen is asked, because Qwen would begin with them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_chat(
     cfg: &Config,
@@ -241,6 +350,7 @@ pub(super) fn run_chat(
     tools: &mut Tools,
     unread: &dyn Fn(&str) -> Vec<String>,
     mcp: &[json::Val],
+    first: &[engine::ToolCall],
 ) -> Result<(RouteDecision, String), String> {
     let mut msgs = chat_msgs(cfg, history);
     let turn_start = msgs.len(); // where the current prompt is
@@ -287,10 +397,18 @@ pub(super) fn run_chat(
         empty: 0,
         edits: Edits::new(&wanted),
         did: Did::default(),
+        notice: Notice::default(),
+        read_since: None,
     };
+    if !first.is_empty() {
+        turn.msgs.push(crate::web::assistant_calls_msg("", first));
+        turn.run_calls(first, tools)?;
+    }
     let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };
     let check = may_check.then_some(prompt);
-    let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e))?;
+    let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e));
+    turn.notice.finish(cfg, text.is_ok());
+    let text = text?;
     let dec = RouteDecision { route: "chat".into(), profile: "plain".into(), query: String::new(), needs_research: "none".into(), reason: "chat".into() };
     Ok((dec, text))
 }
@@ -316,6 +434,7 @@ fn ask_until_done(
     for step in 0..=CHAT_MAX_STEPS {
         let last = step == CHAT_MAX_STEPS;
         if last {
+            turn.notice.step_limit();
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;
@@ -327,7 +446,7 @@ fn ask_until_done(
             .map_err(|e| if e == "timed out" { format!("Qwen reply timed out after {}s", REPLY_SECS) } else { e })?;
         let (text, calls) = (reply.answer, reply.calls);
         if calls.is_empty() {
-            let Some(text) = turn.check_reply(&text, last, unread)? else { continue };
+            let Some(text) = turn.check_reply(&text, last, unread, tools)? else { continue };
             let whole = turn.rewrites == 0 && !last && qwen.written.get() < ANSWER_MAX + think.budget();
             let Some(prompt) = check.filter(|_| whole) else { return Ok(text) };
             let unsure = reply.confidence.is_some_and(|c| c.low_confidence());
@@ -366,7 +485,7 @@ mod tests {
         let res = run_chat(&cfg, "rbi rate?", &[], &AtomicBool::new(false), &tx, &mut |c, _, _| {
             seen.push(c.name.clone());
             ("⌕ search \"rbi rate\"".into(), "1. RBI — https://rbi.org.in/".into())
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         drop(tx);
         assert_eq!(res.unwrap().1, "It is 5.25% [1].");
         assert_eq!(seen, vec!["search"]);
@@ -420,7 +539,7 @@ mod tests {
         run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             ran = true;
             ("".into(), "".into())
-        }, &|_| Vec::new(), &[])
+        }, &|_| Vec::new(), &[], &[])
         .unwrap();
         drop(tx);
         assert!(!ran, "half a call is never run");
@@ -434,7 +553,7 @@ mod tests {
             let port = mock_server(replies.into_iter().map(|r| done(r, 0)).collect());
             let (tx, rx) = mpsc::channel();
             let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
-            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("".into(), "".into()), &bad, &[]);
+            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("".into(), "".into()), &bad, &[], &[]);
             drop(tx);
             (res.unwrap().1, rx.into_iter().filter(|e| matches!(e, TurnEvent::Retract)).count())
         };
@@ -517,7 +636,7 @@ mod tests {
             run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |c, more, _| {
                 ran.push((c.name.clone(), more));
                 ("".into(), if c.arguments.contains(bad) { "Error: no".into() } else { "done".into() })
-            }, &|_| Vec::new(), &[])
+            }, &|_| Vec::new(), &[], &[])
             .unwrap();
             let sent = json::parse(&log.lock().unwrap()[1]).unwrap();
             let results: Vec<(String, String)> = sent.get("messages").unwrap().as_arr().unwrap().iter().filter(|m| m.get_str("role") == Some("tool"))
@@ -561,7 +680,7 @@ mod tests {
         let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("a".into(), format!("r{}", n))
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         assert_eq!(n, CHAT_MAX_STEPS);
         assert!(res.is_err());
     }
@@ -589,7 +708,7 @@ mod tests {
         let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("$ make x ✗".into(), format!("Error: no rule  in 0.{}s\n[exit code 2]", n))
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         drop(tx);
         assert_eq!((n, res.unwrap().1.as_str()), (3, "I am stuck."));
         assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("↻ bash") && a.contains("not run again"))).count(), 2);

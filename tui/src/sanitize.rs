@@ -10,6 +10,11 @@ enum St {
     StrEsc,
 }
 
+/// Is this a character that no reader sees, or that changes how the text beside it looks?
+pub fn is_hidden(c: char) -> bool {
+    matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xe0000..=0xe0fff)
+}
+
 pub fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut st = St::Normal;

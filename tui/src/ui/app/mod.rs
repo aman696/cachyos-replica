@@ -4,7 +4,7 @@
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `footprint.rs` the check of what the public can find about the user, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
-//! again, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`.
+//! again, `skills.rs` skills and packs, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`, `sure.rs` the start of `/sure`, `learn.rs` rules from failures.
 
 mod commands;
 mod dropped;
@@ -12,6 +12,7 @@ mod edit;
 mod footprint;
 mod goal;
 mod keys;
+mod learn;
 pub use keys::is_command;
 #[cfg(test)]
 pub use keys::WHEEL_LINES;
@@ -26,6 +27,8 @@ pub(crate) mod rules;
 pub(crate) mod saved;
 pub(crate) mod schedule;
 mod see;
+pub(crate) mod skills;
+mod sure;
 mod terminals;
 mod voice;
 
@@ -71,6 +74,8 @@ pub enum Action {
     See(Box<crate::turn::See>),
     Switch(Box<Model>),
     Footprint(Box<crate::footprint::Ask>),
+    /// `/learn try`: the name of a test, the number of a failure, or nothing.
+    Learn(String),
     /// `/schedule run`: the name of a task that exists.
     RunTask(String),
     /// The next round of the goal.
@@ -119,6 +124,8 @@ pub struct App {
     vm_pages: Vec<crate::turn::Page>,
     /// What the last turns changed, newest last.
     undo: Vec<Snapshot>,
+    /// The newest of them is from the last turn, and still there.
+    fresh_changes: bool,
     /// The names behind the numbers of the last `/resume` list.
     listed: Vec<String>,
     /// The same for `/footprint list`.
@@ -130,6 +137,8 @@ pub struct App {
     pub notice: Option<String>,
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
+    /// `switching` is the first model of this kestrel: messages wait for it, and commands that need no model work.
+    pub starting: bool,
     pub clipboard: Clipboard,
     pub picker: picker::Picker,
     /// What a step changed; its line comes after it.
@@ -153,6 +162,8 @@ pub struct App {
     pub goal_open: bool,
     /// The goal as it was written into the chat file last.
     goal_saved: String,
+    /// The same for the packs.
+    packs_saved: String,
     /// engine::find_model; tests have their own.
     find: fn(&str) -> Result<Model, String>,
 }
@@ -191,12 +202,14 @@ impl App {
             turn_start: 0,
             current_prompt: String::new(),
             undo: Vec::new(),
+            fresh_changes: false,
             listed: Vec::new(),
             footprints: Vec::new(),
             queue: Vec::new(),
             queue_id: 0,
             notice: None,
             switching: None,
+            starting: false,
             clipboard: Clipboard::default(),
             picker: Default::default(),
             step_diff: None,
@@ -210,10 +223,21 @@ impl App {
             voice: Default::default(),
             goal_open: false,
             goal_saved: "null".into(),
+            packs_saved: "[]".into(),
             find: engine::find_model,
         }
+        .with_skills_banner()
+        .with_settings_note()
         .with_schedule_banner()
     }
+    /// Else a feature would be off without a word.
+    fn with_settings_note(mut self) -> Self {
+        if let Some(e) = crate::settings::problem() {
+            self.push(Block::Error(crate::sanitize::clean(&e)));
+        }
+        self
+    }
+
     /// With the models of model::testutil.
     #[cfg(test)]
     pub fn for_tests(cfg: Config) -> Self {
@@ -241,6 +265,7 @@ impl App {
         self.left_out = 0;
         self.leave_goal();
         self.goal_saved = "null".into();
+        self.packs_saved = "[]".into();
         (self.last_usage, self.first_prompt) = (None, None);
         self.compacted = 0; // a resumed chat has its turns again, not the summary
         self.cfg.past = Past::New;
@@ -298,11 +323,14 @@ impl App {
         }
     }
 
-    /// The answer at the end, also when the line about its check stands below it.
+    /// The answer at the end, also when the lines about its checks stand below it.
     fn last_answer(&self) -> Option<usize> {
-        let below = matches!(self.blocks.last(), Some(Block::Stage { id: crate::turn::CHECK_STAGE, .. })) as usize;
-        let i = self.blocks.len().checked_sub(1 + below)?;
-        matches!(self.blocks[i], Block::Answer(_)).then_some(i)
+        let i = self.blocks.iter().rposition(|b| matches!(b, Block::Answer(_))).filter(|&i| i >= self.turn_start)?;
+        match &self.blocks[i + 1..] {
+            [] | [Block::Stage { id: crate::turn::CHECK_STAGE, .. }] => Some(i),
+            [Block::Activity(a), ..] if a == crate::turn::OWN_CHECK => Some(i),
+            _ => None,
+        }
     }
 
     fn end_running_stages(&mut self, to: StageState) {
@@ -338,6 +366,7 @@ impl App {
 
     fn begin_turn(&mut self, prompt: &str) {
         self.vm_pages.clear();
+        self.fresh_changes = false;
         self.notice = None;
         self.turn_start = self.blocks.len();
         self.current_prompt = prompt.to_string();
@@ -366,6 +395,7 @@ impl App {
                     None => self.push(Block::Stage { id, label, state }),
                 }
             }
+            TurnEvent::Loading(how) => self.first_stage(&how),
             TurnEvent::Log(l) => {
                 if let Some(Block::Log(prev)) = self.blocks.last_mut() {
                     *prev = l;
@@ -417,11 +447,13 @@ impl App {
                 }
                 self.last_route = route.route.clone();
                 self.history.push(Turn { user: std::mem::take(&mut self.current_prompt), assistant: answer });
+                self.save_packs();
                 self.goal_turn_over(Ok(()));
             }
             TurnEvent::Compacted { turns, summary } => {
                 self.compact_asked(turns);
                 crate::compact::apply(&mut self.history, turns, &summary);
+                self.packs_after_cut();
                 self.compacted += 1;
                 (self.last_usage, self.first_prompt) = (None, None); // the next request counts the shorter chat
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
@@ -429,6 +461,7 @@ impl App {
             TurnEvent::Unfinished(t) => self.history.push(t),
             TurnEvent::Files(s) => {
                 self.undo.push(s);
+                self.fresh_changes = true;
                 if self.undo.len() > MAX_UNDO {
                     self.undo.remove(0);
                 }
@@ -448,6 +481,7 @@ impl App {
                 let stopped = self.blocks[start..].iter().any(|b| matches!(b, Block::Stage { state: StageState::Stopped, .. }));
                 self.end_running_stages(if stopped { StageState::Stopped } else { StageState::Done });
                 self.busy = false;
+                self.rules_changed(); // `/learn try` can have kept one
             }
             TurnEvent::Error(e) => {
                 self.close_thinking();
@@ -455,6 +489,10 @@ impl App {
                 self.busy = false;
                 self.confirm = None;
                 self.give_back();
+                // a turn that did nothing is not in the history, and packs that came with it are not either
+                self.current_prompt.clear();
+                self.packs_after_cut();
+                self.save_packs();
                 self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e.clone() }));
                 self.goal_turn_over(Err(&e));
             }
@@ -484,6 +522,7 @@ impl App {
     pub fn model_label(&self) -> String {
         let name = &self.cfg.engine.name;
         match self.cfg.abliterated && !name.contains("abliterated") {
+            _ if self.starting => format!("loading {}", name),
             _ if self.cfg.no_model => "no model".into(),
             true => format!("{} (abliterated)", name),
             false => name.clone(),
@@ -641,6 +680,23 @@ mod tests {
         };
         assert_eq!(shown(vec![TurnEvent::Retract, TurnEvent::Token("right".into())]), ["right"]);
         assert_eq!(shown(vec![TurnEvent::Token(" and more".into())]), ["draft and more"]);
+    }
+
+    #[test]
+    fn an_answer_goes_also_after_kestrels_own_check() {
+        let answers = |a: &App| a.blocks.iter().filter_map(|b| if let Block::Answer(t) = b { Some(t.clone()) } else { None }).collect::<Vec<_>>();
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("First I look.".into()));
+        a.apply(TurnEvent::Activity("write a.py".into()));
+        a.apply(TurnEvent::Token("Done.".into()));
+        a.apply(TurnEvent::Activity(crate::turn::OWN_CHECK.into()));
+        a.apply(TurnEvent::Activity("$ pytest".into()));
+        a.apply(TurnEvent::Retract);
+        assert_eq!(answers(&a), ["First I look."]);
+        a.apply(TurnEvent::Retract); // nothing was written since
+        a.apply(TurnEvent::Token("Fixed.".into()));
+        assert_eq!(answers(&a), ["First I look.", "Fixed."]);
     }
 
     #[test]

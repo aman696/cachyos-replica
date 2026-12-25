@@ -115,11 +115,17 @@ impl App {
     /// the text.
     pub(super) fn queue_line(&mut self, text: &str) -> Result<(), String> {
         if is_command(text) {
+            if self.starting {
+                if let Some((name, _)) = crate::skills::command(text) {
+                    return self.may_choose(name).and_then(|()| self.queue(text));
+                }
+                return Err("This command needs the model. Send it when the model is ready.".into());
+            }
             return Err("Commands wait until Qwen is done. Esc or /stop stops it.".into());
         }
         match self.names_a_file(text) {
             Some(why) => Err(why),
-            None => self.queue(text),
+            None => self.queue_with_skill(text),
         }
     }
 
@@ -146,7 +152,7 @@ impl App {
             self.line_taken(text);
             return Action::None;
         }
-        if self.switching.is_none() {
+        if self.switching.is_none() || self.starting {
             match self.queue_line(&text) {
                 Ok(()) => self.line_taken(text),
                 Err(why) => self.notice = Some(why),
@@ -178,7 +184,7 @@ impl App {
             self.start_voice();
             return Action::None;
         }
-        if self.busy {
+        if self.busy && !(self.starting && App::works_without_model(&text)) {
             return self.submit_later(text);
         }
         // before anything keeps the line: it says who is looked for
@@ -186,6 +192,7 @@ impl App {
             return self.footprint(arg);
         }
         self.line_taken(text.clone());
+        self.top = None; // what comes now is at the end, also after reading further up
         if App::wants_to_stop(&text) {
             return Action::Cancel;
         }
@@ -202,6 +209,9 @@ impl App {
             if cmd.eq_ignore_ascii_case("goal") {
                 return self.goal_command(arg.trim());
             }
+            if cmd.eq_ignore_ascii_case("sure") {
+                return self.sure(&text, arg.trim());
+            }
             if cmd.eq_ignore_ascii_case("schedule") {
                 return self.schedule(arg.trim());
             }
@@ -210,6 +220,12 @@ impl App {
             }
             if ["see", "paste-img"].iter().any(|c| cmd.eq_ignore_ascii_case(c)) {
                 return self.see(arg.trim());
+            }
+            if cmd.eq_ignore_ascii_case("learn") {
+                return self.learn_command(arg.trim());
+            }
+            if cmd.eq_ignore_ascii_case("skill") {
+                return self.skill_command(&text);
             }
             self.run_slash(cmd, arg.trim());
             return if self.quit { Action::Quit } else { Action::None };
@@ -223,7 +239,7 @@ impl App {
         if !self.cfg.chat && self.save_by_words(&text).is_some() {
             return Action::None;
         }
-        Action::Submit(text)
+        Action::Submit(self.with_next_skill(text))
     }
 
     /// The mouse wheel moves the chat, or a long question. Without this, terminals send Up and Down for it.
@@ -420,6 +436,19 @@ mod tests {
         assert_eq!(a.blocks.len(), blocks, "the running answer is not cut in two");
         assert_eq!(send(&mut a, "  "), Action::None);
         assert_eq!(a.queued().len(), 5);
+    }
+
+    #[test]
+    fn a_command_shows_its_answer_after_scrolling_up() {
+        let mut a = App::new(Config::default());
+        a.top = Some(0);
+        send(&mut a, "/status");
+        assert_eq!(a.top, None);
+        // a message that only waits leaves the reader where they are
+        a.start_turn("q");
+        a.top = Some(0);
+        send(&mut a, "next");
+        assert_eq!((a.top, waiting(&a)), (Some(0), vec!["next"]));
     }
 
     #[test]

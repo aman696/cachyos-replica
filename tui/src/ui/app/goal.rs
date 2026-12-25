@@ -99,7 +99,14 @@ impl App {
         let g = self.cfg.goal.clone();
         let open = g.as_ref().is_some_and(|g| g.get().open());
         if let Order::New(_) = order {
-            return Err(if open { "There is a goal already. End it first with /goal cancel." } else { "A goal can start when Qwen is done. Esc or /stop stops it." }.into());
+            return Err(if open {
+                "There is a goal already. End it first with /goal cancel."
+            } else if self.starting {
+                "A goal can start when the model is ready."
+            } else {
+                "A goal can start when Qwen is done. Esc or /stop stops it."
+            }
+            .into());
         }
         let g = g.ok_or(NONE)?;
         let active = g.get().active();
@@ -172,7 +179,10 @@ impl App {
         match res {
             Ok(()) => g.get().round_over(waiting),
             Err("stopped") => g.get().pause("You stopped it."),
-            Err(e) => g.get().pause(&format!("The round failed: {}", e)),
+            Err(e) => g.get().round_failed(e),
+        }
+        if let Some(why) = g.get().failed().filter(|_| was_active) {
+            self.note_failure(crate::learn::Kind::Goal, &why);
         }
         // what waits was meant for the goal, and the user should look at it again
         if was_active && g.get().open() && !g.get().active() {

@@ -76,6 +76,9 @@ impl Lent {
             }
             lent.mcp = Some(m);
         }
+        if let Some(m) = &mut lent.mcp {
+            m.new_turn();
+        }
         Ok(lent)
     }
 

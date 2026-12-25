@@ -44,7 +44,7 @@ pub struct Snapshot {
 }
 
 /// Follows links, also when the file or its folder does not exist yet.
-fn real(p: &Path) -> PathBuf {
+pub(crate) fn real(p: &Path) -> PathBuf {
     let there = p.ancestors().find_map(|a| Some((a, a.canonicalize().ok()?)));
     match there {
         Some((a, c)) if a == p => c,
@@ -99,6 +99,16 @@ impl Snapshot {
         }
         self.files.retain(|f| f.start != f.end);
         (!self.files.is_empty()).then_some(self)
+    }
+
+    /// What this file held at the start of the turn. None: it was not changed.
+    pub fn before(&self, p: &Path) -> Option<Result<Vec<u8>, &'static str>> {
+        let path = real(p);
+        self.files.iter().find(|f| f.path == path).map(|f| match &f.before {
+            Before::New => Err("was made by the last answer, so the question does not need it"),
+            Before::Old(b, _) => Ok(b.clone()),
+            Before::TooLarge => Err("was changed by the last answer and is too large to know what it was before"),
+        })
     }
 
     /// The files at the start of the turn against the files now.

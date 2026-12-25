@@ -27,6 +27,14 @@ pub fn goal(cfg: &Config) -> Result<(), String> {
     laptop_with_all_tools(cfg, "goal")
 }
 
+/// `/sure`: it runs tests and programs, and the user is there to answer its questions.
+pub fn sure(cfg: &Config) -> Result<(), String> {
+    if cfg.plain {
+        return Err("/sure works on the full screen and in kestrel gui only, where you see its questions and can stop it.".into());
+    }
+    laptop_with_all_tools(cfg, "sure")
+}
+
 /// Files of the laptop go only to a chat that has the laptop's tools.
 pub fn files(cfg: &Config) -> Result<(), String> {
     match cfg.chat && cfg.tools == ToolScope::Full {
@@ -64,6 +72,24 @@ pub fn chats(cfg: &Config) -> Result<&Memory, String> {
 pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     laptop_with_all_tools(cfg, "schedule").map_err(|e| if cfg.chat { format!("{} Start kestrel without --tools.", e) } else { e })?;
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
+}
+
+/// `/skills`, `/skill` and `/pack`: the data folder that holds them.
+pub fn skills(cfg: &Config, cmd: &str) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, cmd)?;
+    cfg.skills_data().map(|d| d.to_path_buf()).ok_or("There is no data folder for skills.".into())
+}
+
+/// `/learn`: the data folder that holds its files. Only for a user who sits at the screen or the page.
+pub fn learn(cfg: &Config) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, "learn")?;
+    if cfg.plain {
+        return Err("/learn is used by you in the terminal or in kestrel gui, not in plain mode.".into());
+    }
+    if !crate::learn::on() {
+        return Err("/learn is turned off (KESTREL_LEARN=off).".into());
+    }
+    cfg.learn_data().map(|d| d.to_path_buf()).ok_or("There is no data folder for /learn.".into())
 }
 
 /// `/terminals`, and the terminals in `kestrel gui`.

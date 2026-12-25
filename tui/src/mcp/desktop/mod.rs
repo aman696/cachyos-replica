@@ -4,15 +4,23 @@
 //!
 //! - `definitions`: what Qwen is offered
 //! - `actions`: the changing tools
+//! - `fill`: values for lists, sliders, numbers, dates and times
 //! - `paste`: long text by the clipboard
+//! - `pointer`: a mouse, where Hyprland lets kestrel have one
 //! - `reading`: what is in a window
-//! - `ocr`: what a picture of a window says, for one that offers no text
+//! - `delta`: a window that is read again gives only what is different
+//! - `ocr`: what a picture of a window says, for one that offers no text, and clicks on it
+//! - `eyes`: what changed in the picture of a window, and what the model for pictures sees in it
 //! - `windows`: which windows there are
 
 mod actions;
 mod definitions;
+mod delta;
+mod eyes;
+mod fill;
 mod ocr;
 mod paste;
+pub mod pointer;
 mod reading;
 #[cfg(test)]
 mod tests;
@@ -29,6 +37,8 @@ use definitions::takes;
 use reading::{keep_raw, Reading, SETTLE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
+pub use delta::is_unchanged;
+pub use ocr::HINT;
 
 /// Most bytes of screen text kept for the check for web text. A longer text is cut to exactly this and counts as web text.
 pub const RAW_CAP: usize = 512 * 1024;
@@ -36,8 +46,17 @@ pub const RAW_CAP: usize = 512 * 1024;
 pub(super) const WAIT_FOR: &str = "wait_for";
 /// Made here from a picture of the screen.
 pub const READ_OCR: &str = "read_screen_ocr";
+/// Waits until the picture of a window changes.
+pub const WAIT_CHANGE: &str = "wait_for_change";
+/// Asks the model for pictures about a window.
+pub const SEE: &str = "see_window";
+/// Clicks a piece of text from `READ_OCR`.
+pub const CLICK_OCR: &str = "click_ocr";
 /// Tools that the program does not have, or that are never its own.
-pub(super) const MADE_HERE: [&str; 2] = [WAIT_FOR, READ_OCR];
+pub(super) const MADE_HERE: [&str; 5] = [WAIT_FOR, READ_OCR, WAIT_CHANGE, SEE, CLICK_OCR];
+/// kestrel's own look after a step failed: short, and not in the description for Qwen.
+pub const BRIEF: &str = "brief";
+const BRIEF_LINES: usize = 40;
 const WAIT_SECS: u64 = 5;
 const WAIT_MAX: u64 = 10;
 
@@ -59,8 +78,20 @@ pub(super) struct Desk {
     raw: String,
     /// For long texts.
     clipboard: Clipboard,
-    /// For `read_screen_ocr`; None: not offered.
+    /// For pictures of windows; None: there are none.
     screen: Option<ScreenOcr>,
+    /// What Qwen was shown of windows, to tell it only the news.
+    shown: delta::Lists,
+    /// The last window that was read from a picture.
+    boxes: Option<ocr::Boxes>,
+    /// How a window looked before the last action in it.
+    before: Option<eyes::Look>,
+    /// Pictures that `see_window` asked about in this turn.
+    seen: u32,
+    /// Which entries of a list may not be taken, because the user was not asked about them.
+    refused: Option<fn(&str) -> bool>,
+    /// Windows whose text Qwen asked for in this turn, whether there was any or not.
+    tried: BTreeSet<u64>,
 }
 
 impl Desk {
@@ -69,7 +100,18 @@ impl Desk {
     }
 
     pub(super) fn reads_screen(&self) -> bool {
-        self.screen.is_some()
+        self.screen.as_ref().is_some_and(|s| s.reads)
+    }
+
+    /// Can this tool of `MADE_HERE` work here? `clicks`: the program has a tool for the mouse.
+    pub(super) fn can(&self, tool: &str, clicks: bool) -> bool {
+        match tool {
+            READ_OCR => self.reads_screen(),
+            CLICK_OCR => clicks && self.screen.as_ref().is_some_and(|s| s.mouse && s.reads && s.boxes()),
+            WAIT_CHANGE => self.screen.is_some(),
+            SEE => self.screen.as_ref().is_some_and(|s| s.sees),
+            _ => true,
+        }
     }
 
     pub(super) fn new_call(&mut self) {
@@ -79,9 +121,12 @@ impl Desk {
 }
 
 /// Text of a window between two lines that say whose text it is; no line in it can look like one of them. An action's
-/// first line (what was done) is kestrel's own and stays in front, as do the one of `read_screen_ocr` and the line with an error.
+/// first line (what was done) is kestrel's own and stays in front, as do the one of a picture, the line with an error, and
+/// the one that says that only the news follow.
 pub fn fence(tool: &str, result: &str) -> String {
-    let own = result.starts_with("Error") || super::PRESET_ACTS.contains(&tool) || tool == READ_OCR;
+    let own = result.starts_with("Error") || super::PRESET_ACTS.contains(&tool)
+        || [READ_OCR, SEE, WAIT_CHANGE].contains(&tool)
+        || (tool == "get_app_state" && delta::is_own(result.lines().next().unwrap_or("")));
     let (head, text) = if own { result.split_once('\n').unwrap_or((result, "")) } else { ("", result) };
     if text.trim().is_empty() {
         return result.to_string();
@@ -164,6 +209,14 @@ impl Args<'_> {
 }
 
 impl Mcp {
+    /// Another turn begins. Qwen keeps no results of tools from the last one, so it must get windows in full again, and the
+    /// numbers of boxes are gone.
+    pub fn new_turn(&mut self) {
+        self.desk.shown.clear();
+        (self.desk.boxes, self.desk.before, self.desk.seen) = (None, None, 0);
+        self.desk.tried.clear();
+    }
+
     /// All text that the last call read from the screen, also what was left out of its result.
     pub fn screen_text(&self) -> &str {
         &self.desk.raw
@@ -171,7 +224,7 @@ impl Mcp {
 
     /// `more`: another action on the same window follows at once, so this one need not say what changed.
     pub(super) fn desktop_call(&mut self, server: usize, tool: &str, args: &BTreeMap<String, Val>, more: bool, cancel: &AtomicBool) -> Result<String, String> {
-        if let Some(k) = args.keys().find(|k| !takes(tool, k)) {
+        if let Some(k) = args.keys().find(|k| !takes(tool, k) && !(tool == "get_app_state" && *k == BRIEF)) {
             // through the same way out: the steps before may have changed something
             let e = Fault::Mine(format!("{} has no parameter {}; nothing was done", tool, clip(k, 40)));
             return self.finish(server, args, Err(e), more, cancel);
@@ -222,6 +275,9 @@ impl Mcp {
             return if failed(&res) { Err(Fault::Mine(out)) } else { Ok(out) };
         }
         let id = args.get("window_id").and_then(whole).ok_or("window_id is missing: take it from list_windows")?;
+        if matches!(tool, "get_app_state" | READ_OCR) {
+            self.desk.tried.insert(id);
+        }
         match tool {
             "get_app_state" => {
                 let find = args.word("find").unwrap_or_default();
@@ -232,8 +288,18 @@ impl Mcp {
                     Ok(now) => now,
                 };
                 let mut out = listing(&now.items, &view);
-                if now.items.is_empty() && self.desk.reads_screen() {
-                    out += ocr::HINT;
+                let whole = find.trim().is_empty() && offset == 0;
+                let (only, full) = (view.interactive_only, args.yes("full")?);
+                if now.items.is_empty() {
+                    out += if self.desk.reads_screen() { ocr::HINT } else { "" };
+                } else if args.yes(BRIEF)? && (full || !self.desk.shown.knows(id, only)) {
+                    // (it is not remembered: Qwen has not seen all of it)
+                    let more = out.lines().count().saturating_sub(BRIEF_LINES);
+                    if more > 0 {
+                        out = format!("{}\n[... {} more lines: get_app_state shows them ...]", out.lines().take(BRIEF_LINES).collect::<Vec<_>>().join("\n"), more);
+                    }
+                } else if whole {
+                    out = self.desk.shown.show(id, only, out, now.hash(), full);
                 }
                 self.desk.last = Some(now);
                 Ok(out)
@@ -244,7 +310,19 @@ impl Mcp {
                 self.wait_for(server, id, &want, secs, cancel)
             }
             READ_OCR => self.read_screen(server, id, cancel),
-            _ => self.act(server, tool, id, args, more, cancel),
+            WAIT_CHANGE => self.wait_for_change(server, id, args, cancel),
+            SEE => self.see_window(server, id, args, cancel),
+            _ => {
+                // a picture costs time, so only where text may not tell: for the last of a row, or in a window without text
+                let blind = self.desk.last.as_ref().is_some_and(|l| l.window == id && l.items.is_empty());
+                let before = if blind || !more { self.look(id, cancel) } else { None };
+                let out = self.act(server, tool, id, args, more, cancel)?;
+                if !blind && !out.contains(reading::NOTHING) && !out.contains(reading::NO_TEXT) {
+                    self.desk.before = before;
+                    return Ok(out);
+                }
+                Ok(self.with_visual(before, out, more, cancel))
+            }
         }
     }
 }

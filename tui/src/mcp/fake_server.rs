@@ -61,10 +61,13 @@ if MODE == "stubborn": time.sleep(300)
 /// Behaves like computer-use-linux with a calculator, window 7. `set` changes how, and `log` returns the calls that act or
 /// read, each as "tool key=value ...". `fields` adds that many named fields, `opens` lets the next action open windows,
 /// and `inert` lets actions change nothing. `notext`: fields take no text directly; `takes_focus`: they can get the focus;
+/// `paint`: pairs of files; the next action moves each first one to the second, `behind` seconds later. `nomouse`: no clicks by position.
+/// `form`: a list, a slider, a number, a date and a time, which say "set" and stay as they are, like those of Firefox.
 /// `clip`: the folder of the clipboard that ctrl+v pastes from, after `slow` seconds. Element numbers move with every reading and are only good with its snapshot_id.
 const DESK: &str = r#"
-import sys, json, time, threading
+import sys, json, time, threading, os
 F = {}; log = []; typed = shown = prev = ""; acted = 0; pending = 0; snap = 0; nodes = {}; noticed = False; vals = {}; wins = []
+form = {"at": "", "open": False, "City": "Berlin", "Volume": 10, "Count": "1"}; PARTS = ["Month", "Day", "Year", "Hours", "Minutes", "AM/PM"]; form.update({p: "--" for p in PARTS}); CITIES = ["Berlin", "Delhi", "Kassel", "Kassi"]
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 TOOLS = ["list_windows", "focused_window", "get_app_state", "activate_window", "click", "set_value", "perform_action", "type_text", "press_key", "scroll"]
 def tree():
@@ -83,12 +86,21 @@ def tree():
         if F["appear"] == 0: F["ready"] = 1
     if F.get("ready"): t.append({"index": base + 8, "role": "label", "name": "Page ready"})
     t += [{"index": base + 20 + j, "role": "text box", "name": "Field %d" % j, "states": ["editable", "sensitive"] + ["focused"] * (F.get("at") == "Field %d" % j), "text": {"content": vals.get("Field %d" % j, "")}, "actions": ["activate"]} for j in range(F.get("fields", 0))]
+    if F.get("form"):
+        num = lambda v: {"current": float(v), "minimum": 0.0, "maximum": 100.0, "minimum_increment": None if F.get("nostep") else 1.0}
+        t += [{"index": base + 40, "role": "combo box", "name": "City", "actions": ["open"]}, {"index": base + 41, "role": "slider", "name": "Volume", "actions": ["clickAncestor"], "value": num(form["Volume"])},
+              {"index": base + 42, "role": "spin button", "name": "Count", "states": ["editable"], "actions": ["activate"], "text": {"content": form["Count"]}},
+              {"index": base + 43, "role": "date editor", "name": "Date", "states": ["editable"], "text": {"content": "\ufffc/\ufffc/\ufffc"}},
+              {"index": base + 44, "role": "panel", "name": "Time", "states": ["editable"], "text": {"content": "\ufffc:\ufffc \ufffc"}}]
+        t += [{"index": base + 60 + j, "parent_index": base + (43 if j < 3 else 44), "role": "spin button" if j < 5 else "entry", "name": p if "german" not in F else "Teil %d" % j, "states": ["editable"] * (j == 5), "text": {"content": form[p]}} for j, p in enumerate(PARTS)]
+        if form["open"]: t += [{"index": base + 50 + j, "role": "menu item", "name": c, "actions": ["click"]} for j, c in enumerate(CITIES)]
     if F.get("huge"): t.append({"index": base + 7, "role": "label", "name": "big", "description": "\u00e9" * 100000})
     nodes = {e["index"]: e["name"] if "name" in e else "field" for e in t}
     return t
 def act(new):
     global typed, pending, prev, acted
     wins.extend({"window_id": i, "app_id": a, "pid": i, "title": t} for i, a, t in F.pop("opens", []))
+    if "paint" in F: threading.Timer(F.get("wet", 0), lambda pairs: [os.replace(*p) for p in pairs], [F.pop("paint")]).start()
     if F.get("inert"): return
     prev = typed; typed = new; acted = time.time(); pending = F.get("late", 0)
 def run(n, a):
@@ -103,6 +115,10 @@ def run(n, a):
     if a.get("window_id") != here: return no("No window matched window_id %s. Re-run list_windows and pass a current window_id." % a.get("window_id"))
     if n == "get_app_state" and F.get("blind"): return {"accessibility_tree": [], "accessibility_error": "no tree" if F["blind"] == "error" else None, "snapshot_id": "b", "window_context": {"app_id": "org.calc", "pid": 5, "title": "Calc"}}
     if n == "get_app_state": return {"accessibility_tree": tree(), "snapshot_id": "s%d" % snap, "window_context": {"app_id": F.get("app", "org.calc"), "pid": 5, "title": "Calc"}}
+    if n == "screenshot": return dict({"coordinate_width": 900, "coordinate_height": 600, "cropped_to_window": True, "width": 32}, **F.get("shot", {}))
+    if n == "click" and "x" in a:
+        if F.get("nomouse"): return no("Input was not sent: /dev/uinput: Permission denied")
+        act(typed + "@%g,%g" % (a["x"], a["y"])); return {"ok": True, "message": "done"}
     el = None
     if "element_index" in a:
         if a.get("snapshot_id") != "s%d" % snap: return no(n + ' was not sent: snapshot_id "x" is not the cached snapshot: a later get_app_state replaced it')
@@ -115,6 +131,20 @@ def run(n, a):
     if F.get("closes"): F["gone"] = 1
     if F.get("notext") and n == "type_text" and "delivery" in a: return no("type_text was not sent: the element does not expose AT-SPI EditableText")
     if F.get("takes_focus") and n == "perform_action" and a["action"] == "activate": F["focused"] = int(el == "field"); F["at"] = el
+    if F.get("form") and a.get("key") == "Escape": form["open"] = False; return r
+    if F.get("form") and (el in form or el in CITIES or (el is None and form["at"])):
+        if n == "set_value": r["message"] = "AT-SPI numeric value set to %s." % a["value"]; return r
+        if n == "perform_action" and el == "City": form["open"] = "noentries" not in F
+        elif n == "perform_action": form["City"] = el; form["open"] = False
+        if n == "press_key":
+            if el: form["at"] = el
+            k = a["key"]
+            if form["at"] == "Volume": form["Volume"] = max(0, min(100, form["Volume"] + {"Right": 1, "Left": -1, "Page_Up": 10, "Page_Down": -10}[k] * (0 if F.get("stuck") else 1)))
+            elif form["at"] == "Count": form["Count"] = form["Count"] if F.get("stuck") else ""
+            elif not F.get("stuck"): form[form["at"]] = (form[form["at"]] if not el else "") + k if k not in ("a", "A", "p", "P") else k.upper() + "M"
+        if n == "type_text":
+            if not F.get("stuck") and form["at"] != "AM/PM": form[form["at"]] += a["text"]
+        return r
     if str(el).startswith("Field") and n in ("set_value", "type_text"):
         vals[el] = a.get("value", vals.get(el, "") + a.get("text", "")); r["message"] = F.get("says", "done"); r["verified"] = "unverified" not in F
     elif n == "perform_action":
@@ -151,6 +181,7 @@ for line in sys.stdin:
         n = p["name"]; a = p["arguments"]
         if n == "set": F.update(a); snap += F.pop("bump", 0); v = {}
         elif n == "log": v = log[:]; log.clear()
+        elif n == "form": v = ["%s=%s" % (k, form[k]) for k in ["City", "Volume", "Count"] + PARTS]
         else:
             skip = ("window_id", "snapshot_id", "include_screenshot", "max_nodes", "tree_detail")
             shown_args = ["%s=%s" % (k, nodes.get(v) if k == "element_index" else v) for k, v in sorted(a.items()) if k not in skip]
@@ -183,6 +214,10 @@ pub(super) fn set(m: &mut Mcp, how: &str) {
 /// What the desktop server was asked since the last time.
 pub(super) fn log(m: &mut Mcp) -> Vec<String> {
     ask(m, "log", obj([])).as_arr().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect()
+}
+/// The fields of `form`.
+pub(super) fn form(m: &mut Mcp) -> Vec<String> {
+    ask(m, "form", obj([])).as_arr().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect()
 }
 /// One call; `more`: another one on the same window follows.
 pub(super) fn step(m: &mut Mcp, name: &str, args: &str, more: bool) -> String {
