@@ -29,7 +29,7 @@ impl App {
                 if let Some(t) = self.history.last_mut() {
                     t.assistant.push_str(&format!("\n\n[Afterwards the user undid file changes with /undo: {}]", files));
                 }
-                self.meta(format!("Undone: {}. Files changed by shell commands are not covered. {} more turns can be undone.", files, self.undo.len()));
+                self.meta(format!("Undone: {}. Files that a script changed by itself are not covered. {} more turns can be undone.", files, self.undo.len()));
             }
             Err(e) => self.push(Block::Error(e)),
         }
