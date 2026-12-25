@@ -87,6 +87,7 @@ The list has the order in which things stand in the window. A button or field wi
 
 - **A drop-down list**: `value` is the entry, or a beginning that only one entry has. An entry that may delete, send, pay or install something is only taken by its full name, after a question to you. If there is none, Qwen gets the entries.
 - **A slider or number field**: `value` is a number. The list of the window shows the limits: `value 10 (0 to 100)`.
+- **A slider that a web page made itself** does not say that it is one. A small empty piece that takes keys is called `handle` in the list. kestrel presses the arrow keys on it and watches which number on the page changes; if none or several do, Qwen is told so.
 - **A date or time field of a web page**: `2026-12-31` and `14:30`, whatever order the page shows. It is filled in part by part, which takes 2 to 3 seconds.
 
 ### The mouse

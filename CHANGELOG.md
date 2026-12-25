@@ -58,6 +58,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
 
 ### Fixed
+- kestrel: a command that overwrites or deletes a file of yours no longer does it silently. You see what was lost, Qwen is told and gets the old version to put it back, and `/undo` restores it. This covers files that the command names, not those that a script opens by itself.
+- kestrel, computer use: Qwen can set sliders that a web page made itself (`set_value` on their `handle`).
+- kestrel: when Qwen keeps repeating calls that give nothing new, it is warned with what it can do instead; after four such refusals the tools end and it answers with what it knows. Calls that take turns without any change count, too.
 - `scripts/test-injection-kestrel.py` works with a running Strata engine again: its stand-in folder lacked the settings file that kestrel compares the engine with.
 - The self-test of `scripts/test-injection-kestrel.py` runs kestrel's own `open` and `bash` against the planted pages again (`tui/src/probe.rs`). It could not build them any more and skipped that part.
 - `kestrel gui`: a mouse button pressed beside the Tor screen could stay pressed in the VM, and some versions of Node warned of too many abort listeners in its test.

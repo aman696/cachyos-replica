@@ -92,6 +92,17 @@ impl Snapshot {
         self.files.push(Saved { start: mark(&path), path, before, end: None });
     }
 
+    /// What a command changed: `old` is what the file held before it. As with `record`, only its first change counts.
+    pub fn put(&mut self, path: &Path, old: &[u8], rights: &Permissions) {
+        if self.files.iter().any(|f| f.path == path) || self.bytes + old.len() as u64 > MAX_BYTES {
+            return;
+        }
+        self.bytes += old.len() as u64;
+        let mut h = DefaultHasher::new();
+        Some(old).hash(&mut h); // as `mark`
+        self.files.push(Saved { path: path.into(), before: Before::Old(old.into(), rights.clone()), start: Some(h.finish()), end: None });
+    }
+
     /// At the end of the turn. None if no file changed.
     pub fn finish(mut self) -> Option<Snapshot> {
         for f in &mut self.files {

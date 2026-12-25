@@ -3,6 +3,9 @@
 //! In Firefox the program says "value set" for a slider or a number while the page still has the old one, so what is
 //! reported here was read back. What it cannot do directly goes with the focus on the element and keys, as a person
 //! without a mouse would do it.
+//!
+//! A slider that a web page made itself says neither that it is one nor its value (`Kind::Handle`). Its handle takes the
+//! arrow keys, and the value is the number on the page that changes with them.
 
 use super::super::screen::{pick, Item, Kind};
 use super::super::tools::text;
@@ -19,6 +22,8 @@ const FOCUS_WAIT: Duration = Duration::from_millis(150);
 /// Rounds of keys for a slider, and keys in one round.
 const ROUNDS: usize = 6;
 const KEYS: f64 = 12.0;
+/// The same for a handle; its page only shows the value.
+const HANDLE_ROUNDS: usize = 8;
 /// Entries of a list named in an error.
 const NAMED: usize = 40;
 
@@ -43,6 +48,7 @@ impl Mcp {
         let done = match item.kind {
             Kind::Choice => self.choose(at, target, found, value, cancel)?,
             Kind::Number => self.slide(at, target, found.put_in(at), item, value, cancel)?,
+            Kind::Handle => self.drag(at, target, &found, value, cancel)?,
             Kind::Date => match date(value) {
                 Some(parts) => self.fill_parts(at, target, &found.title, &parts, cancel)?,
                 None => return mine(format!("{} needs a date as YYYY-MM-DD; nothing was done", found.title)),
@@ -233,6 +239,70 @@ impl Mcp {
         mine(format!("{} did not take {}: {}. Check it before you go on", title, want, said))
     }
 
+    /// The numbers in the page of a handle, each line for itself. Err: it is gone, or does not have the focus.
+    fn page_numbers(&mut self, at: At, target: &Target, cancel: &AtomicBool) -> Result<(Send, Vec<f64>), No> {
+        self.read_anew(at.server, at.id, cancel)?;
+        let (found, item) = self.aim(target).map_err(|e| No::Other(Fault::Mine(e)))?;
+        if !item.focused {
+            return mine(format!("{} did not get the focus, so no more keys were pressed. Look at the window", found.title));
+        }
+        let all = self.desk.last.iter().flat_map(|l| &l.items).filter(|i| i.is_beside(&item)).flat_map(|i| numbers(&i.line())).collect();
+        Ok((found.put_in(at), all))
+    }
+
+    /// Move a handle with the arrow keys until the page shows the number.
+    fn drag(&mut self, at: At, target: &Target, found: &Found, value: &str, cancel: &AtomicBool) -> Result<String, No> {
+        let title = &found.title;
+        let Some(want) = value.trim_end_matches('%').trim().parse::<f64>().ok().filter(|v| v.is_finite()) else {
+            return mine(format!("{} takes a number; nothing was done", title));
+        };
+        // Shift goes nowhere and brings the focus
+        self.key_on(at, &found.put_in(at), "Shift_L", cancel)?;
+        self.did(at, true);
+        let (mut element, mut before) = self.page_numbers(at, target, cancel)?;
+        // which of the numbers it is, and what one key adds
+        let mut known: Option<(usize, f64)> = None;
+        for key in ["Right", "Left"] {
+            self.key_on(at, &element, key, cancel)?;
+            self.did(at, true);
+            let (now_at, now) = self.page_numbers(at, target, cancel)?;
+            let other = moved(&before, &now);
+            (element, before) = (now_at, now);
+            match other {
+                Moved::One(k, by) => {
+                    known = Some((k, if key == "Right" { by } else { -by }));
+                    break;
+                }
+                Moved::Many => return mine(format!("{} was moved with the key {}, but several numbers of the page changed, so its value is not known. It has the focus: go on with press_key Right or Left and look at the page", title, key)),
+                Moved::None => {}
+            }
+        }
+        let Some((k, step)) = known else {
+            return mine(format!("{} has the focus, but no number of the page changed with the keys Right and Left. If it is a slider, try press_key Right, Left, Home or End and look at the page; if not, use another element", title));
+        };
+        for _ in 0..HANDLE_ROUNDS {
+            let now = before[k];
+            let left = (want - now) / step;
+            if left.abs() <= 0.5 {
+                let near = if (want - now).abs() > 1e-9 { ", the nearest it takes" } else { "" };
+                return Ok(format!("set_value: {} was moved with the arrow keys, and the page shows {}{} now, read back", title, now, near));
+            }
+            let key = if left > 0.0 { "Right" } else { "Left" };
+            for _ in 0..left.abs().round().min(3.0 * KEYS) as usize {
+                self.key_on(at, &at.args(), key, cancel)?;
+                self.did(at, true);
+            }
+            let (_, after) = self.page_numbers(at, target, cancel)?;
+            if after.len() != before.len() || after[k] == now {
+                before = after;
+                break;
+            }
+            before = after;
+        }
+        let shows = before.get(k).map_or(String::new(), |n| format!(": the page shows {} now", n));
+        mine(format!("{} did not get to {}{}. Check it before you go on", title, want, shows))
+    }
+
     /// The parts of a date or time field, as they are now.
     fn parts(&self, target: &Target) -> Result<Vec<(Found, Item)>, No> {
         let (field, _) = self.aim(target).map_err(|e| No::Other(Fault::Mine(e)))?;
@@ -272,6 +342,55 @@ impl Mcp {
     }
 }
 
+/// What a key did to the numbers of a page.
+#[derive(Debug, PartialEq)]
+enum Moved {
+    None,
+    /// Which one, and by how much. A value that is shown twice counts once.
+    One(usize, f64),
+    Many,
+}
+
+fn moved(before: &[f64], now: &[f64]) -> Moved {
+    if before.len() != now.len() {
+        return Moved::Many;
+    }
+    let mut other = before.iter().zip(now).enumerate().filter(|(_, (a, b))| a != b);
+    match other.next() {
+        None => Moved::None,
+        Some((k, pair)) if other.all(|(_, p)| p == pair) => Moved::One(k, pair.1 - pair.0),
+        Some(_) => Moved::Many,
+    }
+}
+
+/// The numbers in a line. A minus only counts at the beginning of a word: 3-5 are two numbers.
+fn numbers(line: &str) -> Vec<f64> {
+    let c: Vec<char> = line.replace('\u{2212}', "-").chars().collect();
+    let digit = |k: usize| c.get(k).is_some_and(char::is_ascii_digit);
+    let (mut out, mut k) = (Vec::new(), 0);
+    while k < c.len() {
+        if !digit(k) {
+            k += 1;
+            continue;
+        }
+        let minus = k > 0 && c[k - 1] == '-' && (k < 2 || !c[k - 2].is_alphanumeric());
+        let mut n = String::from(if minus { "-" } else { "" });
+        while k < c.len() {
+            // 1,000 is a thousand, 1,5 is one and a half
+            let thousand = c[k] == ',' && (1..4).all(|x| digit(k + x)) && !digit(k + 4);
+            match c[k] {
+                d if d.is_ascii_digit() => n.push(d),
+                ',' if thousand => {}
+                '.' | ',' if digit(k + 1) && !n.contains('.') => n.push('.'),
+                _ => break,
+            }
+            k += 1;
+        }
+        out.extend(n.parse::<f64>().ok());
+    }
+    out
+}
+
 type Parts = Vec<(&'static str, String)>;
 
 fn date(s: &str) -> Option<Parts> {
@@ -302,6 +421,17 @@ fn time(s: &str, half: bool) -> Option<Parts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_of_a_page_are_compared() {
+        assert_eq!(numbers("text \"-10\""), [-10.0]);
+        assert_eq!(numbers("$1,250.50 - 3-5, 1,5 kg \u{2212}7% x2"), [1250.5, 3.0, 5.0, 1.5, -7.0, 2.0]);
+        assert!(numbers("no - number, .").is_empty());
+        assert_eq!(moved(&[1.0, 2.0], &[1.0, 2.0]), Moved::None);
+        assert_eq!(moved(&[1.0, 2.0, 2.0], &[1.0, 4.0, 4.0]), Moved::One(1, 2.0));
+        assert_eq!(moved(&[1.0, 2.0], &[2.0, 1.0]), Moved::Many);
+        assert_eq!(moved(&[1.0], &[1.0, 2.0]), Moved::Many);
+    }
 
     #[test]
     fn dates_and_times_are_checked() {
