@@ -7,7 +7,8 @@ use super::Sure;
 
 const ANSWERS: usize = 3;
 const MARK: &str = "SHORT";
-const REMARK: &str = "Answer only what is asked, in a few sentences. Look up with a tool what you do not know for certain. Change nothing on the laptop. End with one line, \
+const REMARK: &str = "Answer only what is asked, in a few sentences. What a program can settle (a number, a comparison, a date, what code does), settle with bash and not from memory; look up what you do not know for certain. \
+    Change nothing on the laptop. End with one line, \
     exactly in this form:\nSHORT: the answer in at most 12 words";
 const JUDGE: &str = "You get a question and numbered answers to it. Which of them say the same? Wording and extra details do not matter; another choice, number, name, date or yes instead of no does. \
     Reply with the groups of numbers only, separated by |, such as: 1 3 | 2";
@@ -16,7 +17,9 @@ const SHOWN: usize = 500;
 
 /// The answer in a few words, or else its start.
 pub(super) fn short(text: &str) -> String {
-    let marked = text.lines().rev().find_map(|l| marked(l, MARK)).filter(|s| !s.is_empty());
+    // a calculation without a number to compare ends with a RESULT line instead
+    let last = |mark: &str| text.lines().rev().find_map(|l| marked(l, mark)).filter(|s| !s.is_empty());
+    let marked = last(MARK).or_else(|| last(super::numbers::MARK));
     line(&marked.map_or_else(|| text.chars().take(SHOWN).collect(), str::to_string))
 }
 
@@ -118,6 +121,7 @@ mod tests {
     fn the_short_line_is_read_and_not_shown() {
         let t = "A proton is lighter.\n**SHORT:** the neutron";
         assert_eq!((short(t), long(t)), ("the neutron".into(), "A proton is lighter.".into()));
+        assert_eq!(short("So.\nRESULT: r = [1, 3]"), "r = [1, 3]");
         assert_eq!((short("No mark."), long("No mark."), long("SHORT: yes")), ("No mark.".into(), "No mark.".into(), "yes".into()));
     }
 

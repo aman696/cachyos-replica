@@ -4,6 +4,7 @@
 //!
 //! - here: one `/sure` from its start to its end, with the best answer so far for Esc and the time limit
 //! - `clock.rs`: the time limit, which stands still while a question to the user is open; `report.rs`: the three lines
+//! - `looks.rs`: which commands a round may run that only answers
 //! - `method.rs`: which method; `code.rs` with `copies.rs` and `project_tests.rs`, `maths.rs` with `numbers.rs`,
 //!   `documents.rs` with `quotes.rs`, `writing.rs`, `others.rs`: the methods
 //!
@@ -14,6 +15,7 @@ mod clock;
 mod code;
 mod copies;
 mod documents;
+mod looks;
 mod maths;
 mod method;
 mod numbers;
@@ -32,7 +34,7 @@ use super::gate::own_words;
 use super::{deep, laptop, stage, verify, Config, StageState, TurnEvent};
 use crate::engine::ToolCall;
 use crate::harness::{RouteDecision, Turn};
-use crate::json::Val;
+use crate::json::{self, Val};
 use crate::think::Think;
 use crate::{compact, sanitize};
 use method::Method;
@@ -150,7 +152,11 @@ impl Sure<'_, '_> {
             Some(m) => m,
             None => {
                 self.stage("sure: choosing how to check…", StageState::Running);
-                method::from_reply(&self.ask(method::ASK, &self.question, 200, None)?)
+                match self.ask(method::ASK, &self.question, 900, Some(300)) {
+                    Ok(reply) => method::from_reply(&reply),
+                    Err(e) if self.stopped() => return Err(e),
+                    Err(_) => Method::Others, // it fits every question
+                }
             }
         };
         match (method, tests) {
@@ -178,15 +184,21 @@ impl Sure<'_, '_> {
     /// The question once more in the chat as it was before, with an instruction at its end. Rounds know nothing of each
     /// other. Only tools that look may run.
     fn round(&mut self, remark: &str) -> Result<Round, String> {
-        self.round_with(remark, |c| LOOKS.contains(&c.name.as_str()))
+        self.round_with(&format!("{} {}", looks::RULE, remark), |c| {
+            if !LOOKS.contains(&c.name.as_str()) {
+                return Err(ONLY_LOOKS);
+            }
+            let command = json::parse(&c.arguments).ok().filter(|_| c.name == "bash").and_then(|a| a.get_str("command").map(str::to_string));
+            if command.is_some_and(|c| looks::changes(&c)) { Err(looks::REFUSED) } else { Ok(()) }
+        })
     }
 
-    fn round_with(&mut self, remark: &str, may: impl Fn(&ToolCall) -> bool) -> Result<Round, String> {
+    fn round_with(&mut self, remark: &str, may: impl Fn(&ToolCall) -> Result<(), &'static str>) -> Result<Round, String> {
         let mut steps = Vec::new();
         let (prompt, tools) = (self.with_remark(remark), &mut *self.tools);
         let text = chat(&self.cfg, &prompt, &mut self.history, self.stop, self.tx, self.unread, self.mcp, &mut |c, more, cancel| {
-            if !may(c) {
-                return (format!("{}: not in /sure ✗", sanitize::clean(&c.name)), ONLY_LOOKS.into());
+            if let Err(why) = may(c) {
+                return (format!("{}: only looking is allowed here ✗", sanitize::clean(&c.name)), why.into());
             }
             let out = tools(c, more, cancel);
             steps.push(Step { name: c.name.clone(), args: c.arguments.clone(), result: out.1.clone() });
@@ -207,7 +219,7 @@ impl Sure<'_, '_> {
     /// A change of files without a test that could check it: a normal turn, and the end says so.
     fn change(&mut self) -> Result<Report, String> {
         self.working("no test command is known here, so this is a normal answer…");
-        let r = self.round_with("No test command is known for this project. Do what the user asks, run what you can to check it, and say what you did not check.", |_| true)?;
+        let r = self.round_with("No test command is known for this project. Do what the user asks, run what you can to check it, and say what you did not check.", |_| Ok(()))?;
         let ran = r.steps.iter().filter(|s| s.name == "bash" && s.worked()).count();
         Ok(Report::new(&r.text)
             .checked("nothing by kestrel: it knows no test command for this folder")

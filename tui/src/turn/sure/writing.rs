@@ -86,7 +86,7 @@ impl Sure<'_, '_> {
         self.working("listing what is asked for…");
         let words = words_wanted(&self.question);
         // kestrel counts the words itself
-        let points: Vec<String> = self.ask(LIST, &self.question, 500, None)?.lines().filter_map(|l| l.trim().strip_prefix("- ")).filter(|p| words.is_none() || !p.to_lowercase().contains("words")).map(|p| p.trim().to_string()).take(10).collect();
+        let points: Vec<String> = self.ask(LIST, &self.question, 1200, Some(500)).or_else(|e| if self.stopped() { Err(e) } else { Ok(String::new()) })?.lines().filter_map(|l| l.trim().strip_prefix("- ")).filter(|p| words.is_none() || !p.to_lowercase().contains("words")).map(|p| p.trim().to_string()).take(10).collect();
         self.working("writing…");
         let draft = self.round(DRAFT)?.text;
         let counted = |t: &str| words.map_or(String::new(), |_| format!("kestrel counted {} words; ", words_in(t)));

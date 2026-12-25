@@ -44,7 +44,7 @@ impl Sure<'_, '_> {
         self.working("2 of 2, computing in another way…");
         let remark = format!(
             "Compute it with python3 in bash in another way than the usual formula: put unknowns into the original equations and solve them, simulate it step by step, count all cases, or use another \
-             theorem. Take each given value and unit from the question again. {}\n{}",
+             theorem. First write down for each given value what it means and where it acts, from the question alone. At the end check a balance that must hold (energy or power in and out, currents at a node, probabilities that add up to 1). {}\n{}",
             LAST_WORDS, form(&a)
         );
         let second = self.round(&remark)?;

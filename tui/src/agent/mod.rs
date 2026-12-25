@@ -17,6 +17,7 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
+pub(crate) use root::names_root;
 pub use private::{is_private_call, is_private_path};
 #[cfg(test)]
 pub(crate) use spill::crops;

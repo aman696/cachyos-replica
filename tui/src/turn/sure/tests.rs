@@ -102,6 +102,14 @@ fn only_quotes_that_stand_in_the_text_count() {
     assert!(a.contains("Rev B needs 5.0 V (spec.md).") && a.contains("> The supply voltage is 5.0 V. (spec.md)") && !a.contains("6 V"), "{}", a);
     assert!(a.contains("**Checked:** 1 of 2 quotes stand word for word") && a.contains(report::CLEAN), "{}", a);
     assert!(reqs.len() == 3 && reqs[2].contains("# Rev B") && !reqs[2].contains("6 V") && !reqs[2].contains("3.3 V.\\n# Rev A"), "the last call sees only what was found: {}", reqs[2]);
+    // the quotes alone lead to something else: the text decides, and the first answer is not lost
+    let read = || tool("read", r#"{"path":"spec.md"}"#, 0);
+    let good = "QUOTE: \"The supply voltage is 5.0 V.\" (spec.md)\nIt is 5.0 V.\nSHORT: 5.0 V";
+    let q = "what voltage does Rev B in spec.md need?";
+    let (a, reqs, ..) = sure("surequote", q, vec![read(), done(good, 0), done("SHORT: 3.3 V", 0), done("1 | 2", 0), read(), done(good, 0), done("1 3 | 2", 0)], Some(&d), None);
+    assert!(a.starts_with("It is 5.0 V.") && a.contains("2 of 3 answers: 5.0 V") && a.contains("from the quotes alone: 3.3 V") && !a.contains(report::CLEAN) && reqs[4].contains("- 3.3 V"), "{}", a);
+    let (a, ..) = sure("surequote", q, vec![read(), done(good, 0), done("SHORT: 3.3 V", 0), done("1 | 2", 0), done("It is 9 V.\nSHORT: 9 V", 0)], Some(&d), None);
+    assert!(a.starts_with("It is 5.0 V.") && a.contains("**Agreed:** no"), "no quote for the new answer: {}", a);
     // none is there, twice; and a command that prints the quote is no proof
     let echo = tool("bash", r#"{"command":"echo 'Rev B takes up to 6 V.'"}"#, 0);
     let lie = || done("QUOTE: \"Rev B takes up to 6 V.\" (spec.md)\nIt is 6 V.\nSHORT: 6 V", 0);
@@ -129,6 +137,11 @@ fn three_answers_that_agree_or_not() {
     let (a, reqs, ..) = sure("sureother", q, vec![done("other", 0), s("the neutron"), s("the proton"), s("the neutron"), done("1 3 | 2", 0), done("Looked again.\nSHORT: the neutron", 0), done("1 3 4 | 2", 0)], None, None);
     assert!(a.starts_with("Looked again.") && a.contains("**Agreed:** 3 of 4 answers: the neutron") && a.contains("**Unsure:** other answers were: the proton"), "{}", a);
     assert!(reqs[5].contains("- the proton"), "{}", reqs[5]);
+    // the choice of the method fails: it still answers
+    let mut cut = done("other", 0);
+    cut[1].0 = cut[1].0.replace("\"completion_tokens\":5", "\"completion_tokens\":5000");
+    let (a, ..) = sure("sureother", q, vec![cut, s("the neutron"), s("neutron"), s("neutron")], None, None);
+    assert!(a.contains("3 of 3 answers"), "{}", a);
     // the judge overlooks a number
     let (a, ..) = sure("sureother", "Is it so?", vec![done("other", 0), s("in 1969"), s("in 1968"), s("in 1969"), done("1 2 3", 0), s("in 1969"), done("1 2 3 4", 0)], None, None);
     assert!(a.contains("3 of 4") && a.contains("in 1968"), "{}", a);
@@ -150,8 +163,11 @@ fn a_text_is_read_against_what_was_asked() {
 fn a_round_that_answers_changes_nothing() {
     let d = folder("looks");
     let write = tool("write", r#"{"path":"x.txt","content":"x"}"#, 0);
-    let (a, reqs, ..) = sure("surelooks", OHM, vec![write, done("RESULT: I = 1 A", 0), done("RESULT: I = 1 A", 0)], Some(&d), None);
-    assert!(!d.join("x.txt").exists() && reqs[1].contains("no step may change anything"), "{}", a);
+    let shell = |c: &str| tool("bash", &format!(r#"{{"command":"{}"}}"#, c), 0);
+    fs::write(d.join("keep.txt"), "x").unwrap();
+    let (a, reqs, ..) = sure("surelooks", OHM, vec![write, shell("rm keep.txt"), shell("echo x >> keep.txt"), done("RESULT: I = 1 A", 0), done("RESULT: I = 1 A", 0)], Some(&d), None);
+    assert!(!d.join("x.txt").exists() && fs::read_to_string(d.join("keep.txt")).unwrap() == "x" && reqs[1].contains("no step may change anything"), "{}", a);
+    assert!(reqs[3].matches("a command may only look or compute").count() == 2 && reqs.iter().all(|r| r.contains("No command may change files")), "{}", a);
     fs::remove_dir_all(d).unwrap();
 }
 

@@ -31,7 +31,7 @@ fn value(s: &str) -> Option<Value> {
     let right = right.trim().trim_start_matches(['~', '≈', ' ']);
     let (number, len, whole) = number(right)?;
     // "3.3 V (rounded)"
-    let unit = right[len..].split(['(', ',', ';']).next().unwrap_or("").trim().trim_end_matches('.').to_string();
+    let unit = right[len..].split(['(', ',', ';']).next().unwrap_or("").trim().trim_end_matches(['.', ')']).to_string();
     let text = line(format!("{} {}", right[..len].trim(), unit).trim());
     Some(Value { name: line(name), text, unit, number, whole })
 }
@@ -102,8 +102,8 @@ fn plain_number(s: &str) -> Option<(f64, usize, bool)> {
 /// The only number in a few words, with its unit: "about 5 V at most".
 pub(super) fn only_number(s: &str) -> Option<Value> {
     let words: Vec<&str> = s.split_whitespace().collect();
-    let digits = |w: &&str| w.trim_start_matches(['-', '−', '(', '~', '≈']).starts_with(|c: char| c.is_ascii_digit());
-    let at = words.iter().position(|w| digits(&w)).filter(|_| words.iter().filter(|w| digits(w)).count() == 1)?;
+    let digits = |w: &str| w.trim_start_matches(['-', '−', '(', '~', '≈']).starts_with(|c: char| c.is_ascii_digit());
+    let at = words.iter().position(|w| digits(w)).filter(|_| words.iter().filter(|w| digits(w)).count() == 1)?;
     let unit = words.get(at + 1).map(|w| w.trim_end_matches(['.', ',', ')'])).filter(|w| is_unit(w)).unwrap_or("");
     value(&format!("{} {}", words[at].trim_start_matches(['(', '~', '≈']), unit))
 }
@@ -204,7 +204,7 @@ mod tests {
         for (s, want, unit) in [
             ("I = 21.8182 mA", 21.8182, "mA"), ("= -3", -3.0, ""), ("x = −1,234.5 V", -1234.5, "V"), ("x = 0,25", 0.25, ""), ("p = 1/6", 1.0 / 6.0, ""), ("C = 1.5e-3 F", 1.5e-3, "F"),
             ("C = 1.5 × 10^-3 F", 1.5e-3, "F"), ("C = 2×10⁻⁹ F", 2e-9, "F"), ("n = 12,870", 12870.0, ""), ("V at R=5k = **3.3 V** (rounded)", 3.3, "V"), ("p ≈ 51.7747 %", 51.7747, "%"), ("t = 20 s.", 20.0, "s"),
-            ("42", 42.0, ""), ("v = 5 m/s", 5.0, "m/s"),
+            ("42", 42.0, ""), ("v = 5 m/s", 5.0, "m/s"), ("I = 2.1 A)", 2.1, "A"),
         ] {
             let v = one(s);
             assert!((v.number - want).abs() <= want.abs() * 1e-12 && v.unit == unit, "{}: {:?}", s, v);

@@ -71,15 +71,33 @@ impl Sure<'_, '_> {
         if second.to_uppercase().contains("NOT ENOUGH") {
             return Ok(Report::new(&self.with_quotes(&draft, &proofs)).checked(&checked).agreed("no: from the quotes alone the question could not be answered").unsure("what the quotes do not say"));
         }
-        let same = self.same_answers(&[short(&first.text), short(&second)])?;
+        let shorts = [short(&first.text), short(&second)];
+        let same = self.same_answers(&shorts)?;
+        if same[0] != same[1] {
+            return self.look_again(&draft, &proofs, &checked, shorts);
+        }
         // links that were never opened
         let text = if verify::has_new_links(&second, &format!("{}{}", self.prompt, first.text)) { draft } else { long(&second) };
-        let report = Report::new(&self.with_quotes(&text, &proofs)).checked(&checked);
-        Ok(if same[0] == same[1] {
-            report.agreed(&format!("the answer after reading and the one from the quotes alone: {}", short(&second))).clean("a passage that Qwen did not find would be missing here")
-        } else {
-            report.agreed("no").unsure(&format!("after reading, Qwen said: {}; from the quotes alone: {}", short(&first.text), short(&second)))
-        })
+        Ok(Report::new(&self.with_quotes(&text, &proofs)).checked(&checked).agreed(&format!("the answer after reading and the one from the quotes alone: {}", shorts[1])).clean("a passage that Qwen did not find would be missing here"))
+    }
+
+    /// The answer after reading and the one from the quotes alone differ. A quote can be missing as well as the answer be
+    /// wrong, so the text decides once more, and without a quote for something else the first answer stays.
+    fn look_again(&mut self, draft: &str, proofs: &[Proof], checked: &str, shorts: [String; 2]) -> Result<Report, String> {
+        let differ = format!("after reading, Qwen said: {}; from the quotes alone: {}", shorts[0], shorts[1]);
+        let kept = Report::new(&self.with_quotes(draft, proofs)).checked(checked).agreed("no").unsure(&differ);
+        self.best = Some(kept.clone());
+        self.working("the two answers differ, reading the text again…");
+        let last = self.round(&format!("Two answers to this differ:\n- {}\n- {}\nEither can be wrong. Read the passages about this point again, also exceptions, changes and dates further down. {}", shorts[0], shorts[1], REMARK))?;
+        let (new, n) = self.proofs(&last);
+        if new.is_empty() {
+            return Ok(kept);
+        }
+        let [a, b] = shorts;
+        let of = self.same_answers(&[a, b, short(&last.text)])?;
+        let agreed = if of[2] == of[0] || of[2] == of[1] { format!("2 of 3 answers: {}", short(&last.text)) } else { "no".into() };
+        let checked = format!("{}; read again where the answers differ, {} of {} there", checked, new.len(), count(n, "quote"));
+        Ok(Report::new(&self.with_quotes(&long(&without(&last.text)), &new)).checked(&checked).agreed(&agreed).unsure(&differ))
     }
 
     fn with_quotes(&self, text: &str, proofs: &[Proof]) -> String {
