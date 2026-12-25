@@ -27,6 +27,14 @@ pub fn goal(cfg: &Config) -> Result<(), String> {
     laptop_with_all_tools(cfg, "goal")
 }
 
+/// `/sure`: it runs tests and programs, and the user is there to answer its questions.
+pub fn sure(cfg: &Config) -> Result<(), String> {
+    if cfg.plain {
+        return Err("/sure works on the full screen and in kestrel gui only, where you see its questions and can stop it.".into());
+    }
+    laptop_with_all_tools(cfg, "sure")
+}
+
 /// Files of the laptop go only to a chat that has the laptop's tools.
 pub fn files(cfg: &Config) -> Result<(), String> {
     match cfg.chat && cfg.tools == ToolScope::Full {

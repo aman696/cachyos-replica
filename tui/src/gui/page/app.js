@@ -958,6 +958,7 @@ const mainRows = () => [
   allTools() && { name: 'Chats', keys: 'resume', page: CHATS },
   S.goal && { name: 'Goal', value: goalPlace() || cap(S.goal.state), keys: 'steps checklist', run: openGoal },
   allTools() && !goalOpen() && { name: 'Work towards a goal…', keys: 'goal', off: needsModel(), run: newGoal },
+  allTools() && { name: 'Ask for a checked answer…', keys: 'sure reliable verify', off: needsModel(), run: newSure },
   { name: 'Where Qwen works', value: modeName(S.mode), keys: 'mode', gap: true, page: WHERE },
   { name: 'Model', value: S.no_model ? 'none' : S.model, page: MODELS },
   { name: 'Thinking', value: cap(S.think), page: THINKING },
@@ -974,7 +975,7 @@ const mainRows = () => [
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
-const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|learn|clear|status|help|goal|setup)\b/;
+const COMMANDS = /^(footprint|osint|mode|model|profile|think|compact|open|copy|handoff|see|diff|undo|resume|memory|dossier|schedule|skills|skill|pack|learn|clear|status|help|goal|sure|setup)\b/;
 const MAIN = {
   find: 'Search, or choose',
   rows(q) {
@@ -1995,6 +1996,13 @@ async function newGoal() {
   follow = true;
   // A refusal can also come as an error in the chat, with an answer that is fine. Then no goal is there, and the words go into the input.
   if (!await run('/goal ' + text) || !await until(() => S.goal && S.goal !== before)) { giveBack(['/goal ' + text]); input.focus(); }
+  toBottom();
+}
+async function newSure() {
+  const text = await question('Ask for a checked answer', 'kestrel checks the answer with your tests, with a second calculation or with quotes, and says at the end what was checked, what agreed and what is unsure. It takes up to 4 minutes. If you stop it, the best answer so far stays.', 'Ask', { ask: 'What do you want to know or change?', need: true });
+  if (!text) return;
+  follow = true;
+  if (!await run('/sure ' + text)) { giveBack(['/sure ' + text]); input.focus(); }
   toBottom();
 }
 $('goal-open').onclick = () => { if (art === 'goal' && !$('panel').hidden) showPanel(false); else openGoal(); };

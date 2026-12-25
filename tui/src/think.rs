@@ -89,7 +89,7 @@ const FOLLOW_UP: &[&str] = &["continue", "go", "yes", "yeah", "yep", "ok", "okay
 /// the engine read the whole chat again.
 const KEEP_CHARS: usize = 40_000;
 
-fn has(text: &str, words: &[&str]) -> bool {
+pub(crate) fn has(text: &str, words: &[&str]) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     words.iter().any(|w| {
         let (w, stem) = w.strip_suffix('*').map_or((*w, false), |w| (w, true));
@@ -151,7 +151,7 @@ fn has_calculation(t: &str) -> bool {
 }
 
 /// /etc/x, ~/x, ./x, src/main.rs, src/, config.yaml, c:\x; not and/or, tcp/ip, </b>. `t` is in lower case.
-fn has_path(t: &str) -> bool {
+pub(crate) fn has_path(t: &str) -> bool {
     let quote = |c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}');
     t.contains(":\\") || t.split(|c: char| c.is_whitespace() || quote(c) || matches!(c, ',' | ';' | ':' | '=' | '|')).any(|w| {
         let w = w.trim_end_matches(['.', '?', '!']);

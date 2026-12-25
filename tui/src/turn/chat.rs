@@ -28,7 +28,7 @@ const REPLY_SECS: u64 = 600;
 
 /// Runs a tool call and returns the line for the UI and the result for Qwen. The flag: the next call acts on the same
 /// window, so this one need not look yet at what changed.
-type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
+pub(super) type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (String, String) + 'a;
 
 const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
 
@@ -172,7 +172,8 @@ impl ChatTurn<'_> {
     /// Some(false): it failed, and Qwen has to go on. None: there is no such check, or it said nothing.
     fn own_check(&mut self, answer: &str, tools: &mut Tools) -> Option<bool> {
         // a check runs what is in the project. That can be a stranger's code, or code that a stranger's text asked for
-        if super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
+        // (in /sure the user's tests decide, in a copy)
+        if self.cfg.sure.is_some() || super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
             return None;
         }
         let top = self.cfg.work_dir();

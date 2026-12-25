@@ -23,6 +23,8 @@ pub(super) struct Asked {
     image: bool,
     /// It started a goal or went into one: no question that can be asked again by itself.
     goal: bool,
+    /// It is a `/sure`, and commands cannot be edited.
+    sure: bool,
     /// The history before it, if the chat was compacted while this turn ran: the summary can tell of the turn itself.
     whole: Option<Vec<Turn>>,
     /// `App::compacted` before it.
@@ -31,7 +33,7 @@ pub(super) struct Asked {
 
 impl Asked {
     fn fixed(&self) -> bool {
-        self.image || self.goal
+        self.image || self.goal || self.sure
     }
 }
 
@@ -45,8 +47,9 @@ impl App {
     /// The newest block is a question of this chat.
     pub(super) fn add_asked(&mut self, before: usize, saved: usize, image: bool) {
         self.asked_id += 1;
-        let goal = self.goal_active() || matches!(self.blocks.last(), Some(Block::User(t)) if t.starts_with(crate::goal::COMMAND));
-        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, goal, whole: None, compacted: self.compacted });
+        let begins = |command: &str| matches!(self.blocks.last(), Some(Block::User(t)) if t.starts_with(command));
+        let (goal, sure) = (self.goal_active() || begins(crate::goal::COMMAND), begins(crate::turn::SURE));
+        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, goal, sure, whole: None, compacted: self.compacted });
     }
 
     /// `start_turn` for `/see`.
@@ -229,6 +232,14 @@ mod tests {
         assert_eq!((users(&a), shown(&a)), (vec!["one", "TWO"], vec![("one", true), ("TWO", true)]));
         assert!(a.rewind(two).is_err() && a.has_turn(two).is_err(), "an old page cannot cut the new question");
         assert_eq!(users(&a).len(), 2);
+    }
+
+    #[test]
+    fn a_sure_question_is_no_text_to_edit() {
+        let mut a = page("sure", true);
+        ask(&mut a, "one");
+        ask(&mut a, "/sure two");
+        assert!(shown(&a) == [("one", true), ("/sure two", false)] && !a.can_regenerate());
     }
 
     #[test]

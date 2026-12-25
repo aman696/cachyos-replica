@@ -4,7 +4,7 @@
 //! `commands.rs` slash commands, `saved.rs` the slash commands for file changes, chats, notes and dossiers, `model.rs`
 //! the one that switches the model, `picker.rs` the list of files for `@path`, `queue.rs` messages that wait for Qwen, `rules.rs`
 //! what a command needs of the mode, `footprint.rs` the check of what the public can find about the user, `page.rs` what only the page of `kestrel gui` does, `rewind.rs` asking an earlier question
-//! again, `skills.rs` skills and packs, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`, `learn.rs` rules from failures.
+//! again, `skills.rs` skills and packs, `voice.rs` speaking instead of typing, `goal.rs` the rounds of `/goal`, `sure.rs` the start of `/sure`, `learn.rs` rules from failures.
 
 mod commands;
 mod dropped;
@@ -28,6 +28,7 @@ pub(crate) mod saved;
 pub(crate) mod schedule;
 mod see;
 pub(crate) mod skills;
+mod sure;
 mod terminals;
 mod voice;
 

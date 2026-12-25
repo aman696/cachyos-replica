@@ -20,6 +20,7 @@ mod restricted;
 mod see;
 mod skills;
 mod steps;
+mod sure;
 mod terminal;
 mod trial;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub(crate) use plan::is_terminal;
 pub(crate) use research::footprint;
 pub use see::{see_now, See};
 pub use trial::{trial, Trial};
+pub use sure::COMMAND as SURE;
 pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]
 pub use research::answer_inline;
@@ -132,6 +134,8 @@ pub struct Config {
     pub no_open: bool,
     /// `/goal`: the goal of the present chat, also a paused one. While it is active every turn is one of its rounds.
     pub goal: Option<crate::goal::Shared>,
+    /// This turn is a `/sure`, and that is its time. Only `sure::turn` sets it.
+    pub sure: Option<sure::Clock>,
     /// Use `terminals()`. `App` puts them here; a run without the user's own chat has none.
     pub terminals: Option<crate::agent::Terminals>,
     /// This turn is a run of a test of `/learn try`.
@@ -198,6 +202,7 @@ const NO_MODEL: &str = "no model is running. /model NAME starts one, /model list
 const NO_GUI: &str = "computer use works in laptop mode only, never with the VM or the dark web; turn it off first";
 
 const NO_GOAL: &str = "a goal runs in laptop mode with all tools only, never with the VM or the dark web";
+const NO_SURE: &str = "/sure runs in laptop mode with all tools only, where you can answer its questions; never with the VM, the dark web or in plain mode";
 const NO_SCOPE: &str = "limited tools (--tools) are for laptop mode only, never with the VM or the dark web";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,8 +264,12 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
         Err(NO_GUI.into())
     } else if (limited || !cfg.chat || cfg.plain) && goal::round(cfg).is_some() {
         Err(NO_GOAL.into())
+    } else if (limited || !cfg.chat || cfg.plain || goal::round(cfg).is_some()) && sure::is(prompt) {
+        Err(NO_SURE.into())
     } else if cfg.no_model {
         Err(NO_MODEL.into())
+    } else if sure::is(prompt) {
+        sure::turn(cfg, prompt, history, cancel, tx)
     } else if cfg.chat {
         laptop::laptop_turn(cfg, prompt, history, cancel, tx)
     } else {

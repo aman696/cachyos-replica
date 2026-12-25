@@ -1,6 +1,6 @@
 # Usage
 
-For daily use you only need `kestrel`; `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel gui`, `kestrel watch` and `kestrel schedule` are shortcuts. More: [kestrel gui](gui.md) (the chat in a browser page), [kestrel watch](watch.md) (news and releases digest), [scheduled tasks](schedules.md) (prompts that run by themselves, read-only), [switching models](models.md), [skills and packs](skills.md) (instructions for special tasks, and your own notes), [learning](learn.md) (rules from failures, kept only if a test proves that they help), [computer use](computer-use.md) (on by default; `--no-computer-use` turns it off). The complete guide for the VMs is [`vm/USAGE.md`](../../vm/USAGE.md).
+For daily use you only need `kestrel`; `kestrel deep`, `kestrel dark`, `kestrel abl`, `kestrel gui`, `kestrel watch` and `kestrel schedule` are shortcuts. More: [kestrel gui](gui.md) (the chat in a browser page), [kestrel watch](watch.md) (news and releases digest), [scheduled tasks](schedules.md) (prompts that run by themselves, read-only), [/sure](sure.md) (a checked answer), [switching models](models.md), [skills and packs](skills.md) (instructions for special tasks, and your own notes), [learning](learn.md) (rules from failures, kept only if a test proves that they help), [computer use](computer-use.md) (on by default; `--no-computer-use` turns it off). The complete guide for the VMs is [`vm/USAGE.md`](../../vm/USAGE.md).
 
 | Task | Command |
 |---|---|

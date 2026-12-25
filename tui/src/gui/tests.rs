@@ -13,6 +13,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 
 mod goal;
+mod sure;
 
 struct Client<'a> {
     api: &'a Api,

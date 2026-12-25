@@ -30,6 +30,7 @@ It starts Qwen like the screen does. While the model loads (about 35 s, the page
 - **Skills and packs** (menu): turn skills on and off, load your own notes for a chat. See [skills and packs](skills.md).
 - **Learning** (menu): what went wrong lately, your tests and the rules. A click on a test looks for a rule that helps. See [learning](learn.md).
 - **Work towards a goal** (menu, or `/goal OBJECTIVE`): a line above the input shows the step and has Pause; a click on it opens all steps in the side panel. It turns yellow when Qwen needs you.
+- **Ask for a checked answer** (menu, or `/sure QUESTION`): kestrel checks the answer with your tests, a second calculation or quotes, for up to 4 minutes. See [/sure](sure.md).
 - **Terminals** that Qwen keeps open stand above the input. A click shows what they print. You can only read and stop them there.
 - **Check my public footprint** (menu: More) opens a form, and kestrel asks once more before it searches. See the [README](../../README.md#checking-your-own-footprint).
 - **Export Markdown** (menu: More) downloads the present chat as a `.md` file: questions, answers and one line per step. Lines that look like a password or key are left out. What Qwen is still working on is not in it. Only in laptop mode with all tools.

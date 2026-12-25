@@ -7,7 +7,7 @@ use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
 use super::steps;
-use super::{deep, lock, skills, terminal, trial, Config, ToolScope, TurnEvent};
+use super::{deep, lock, skills, sure, terminal, trial, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -39,13 +39,28 @@ fn command_of(c: &engine::ToolCall) -> Option<String> {
     args.get_str("command").map(str::to_string)
 }
 
+/// What the user is asked before this command runs, if anything. `web`: text from the web is in the chat.
+pub(super) fn question_before(cmd: &str, c: &engine::ToolCall, web: bool) -> Option<String> {
+    let (downloads, strange, may_leak) = {
+        let seen = lock(&WEB_SEEN);
+        (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
+    };
+    if (web || strange) && crate::agent::runs_download(cmd, &downloads) {
+        Some(describe_action(RUNS_DOWNLOAD, c, None))
+    } else if may_leak && crate::agent::sends_out(cmd) {
+        Some(describe_whole(SENDS, c))
+    } else {
+        None
+    }
+}
+
 /// The results of scheduled tasks are text from the web.
 pub(super) fn shows_task_results(input: &str, result: &str) -> bool {
     [input, result].iter().any(|s| s.contains("schedules/runs")) || result.contains(" · planned: ")
 }
 
 /// Is the file that `read` or `crop_image` was asked for a PDF? Those mostly come from others.
-fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
+pub(super) fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| agent.path(p)));
     let mut start = [0; 5];
     path.filter(|p| p.is_file()).and_then(|p| std::fs::File::open(p).ok()).is_some_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok() && start.starts_with(crate::pdf::MAGIC))
@@ -116,7 +131,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut plan = Plan::default();
     // (a round of a goal says nothing new about windows)
     let first = lent.mcp.as_mut().filter(|_| super::goal::round(cfg).is_none()).map_or(Vec::new(), |m| super::first_look::calls(m, own, cancel));
-    let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
+    let mut tools = |c: &engine::ToolCall, more: bool, cancel: &AtomicBool| {
         let no = trial::refused(cfg, &agent, c);
         let mut out = match (cfg.mem(), lent.mcp.as_mut()) {
             _ if no.is_some() => no.unwrap_or_default(),
@@ -142,21 +157,13 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
             _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(cfg, &mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
-                let (downloads, strange, may_leak) = {
-                    let seen = lock(&WEB_SEEN);
-                    (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
-                };
                 let own_files = skills::question(cfg, &agent, c);
                 let about_skills = own_files.is_some();
                 chat_web |= lock(&WEB_SEEN).skill; // the call can be the first that reads one
                 let why = if about_skills {
                     own_files
-                } else if (from_web || chat_web || strange) && crate::agent::runs_download(&cmd, &downloads) {
-                    Some(describe_action(RUNS_DOWNLOAD, c, None))
-                } else if may_leak && crate::agent::sends_out(&cmd) {
-                    Some(describe_whole(SENDS, c))
                 } else {
-                    None
+                    question_before(&cmd, c, from_web || chat_web)
                 };
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
                 if why.is_some_and(|q| !confirmed(tx, q, cancel)) {
@@ -273,7 +280,11 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         }
         did.extend(Some(out.0.clone()).filter(|l| !l.is_empty()));
         out
-    }, &unread, &mcp_defs, &first);
+    };
+    let res = match &cfg.sure {
+        Some(clock) => sure::run(cfg, clock, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs),
+        None => run_chat(cfg, prompt, history, cancel, tx, &mut tools, &unread, &mcp_defs, &first),
+    };
     lock(&WEB_SEEN).keep_addresses(&web.borrow());
     // without a step there is nothing to know: often the user only stops to ask in other words
     let note = res.as_ref().err().filter(|_| !did.is_empty()).map(|e| unfinished(if cancel.load(Ordering::SeqCst) { "stopped" } else { e }, &did));

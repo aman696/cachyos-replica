@@ -19,9 +19,10 @@ mod symbols;
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
 pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
+pub(crate) use root::names_root;
 #[cfg(test)]
 pub(crate) use spill::crops;
-pub use spill::{clean_up, forget_crops};
+pub use spill::{clean_up, folder as output_folder, forget_crops};
 pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -148,7 +149,7 @@ impl Agent {
         self.panel = Some(p);
     }
 
-    /// For a run that the user does not see as part of the chat.
+    /// The side panel hears nothing of these files: a run that the user does not see as part of the chat.
     pub fn leave_panel(&mut self) {
         self.panel = None;
     }

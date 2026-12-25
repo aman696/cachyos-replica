@@ -209,6 +209,9 @@ impl App {
             if cmd.eq_ignore_ascii_case("goal") {
                 return self.goal_command(arg.trim());
             }
+            if cmd.eq_ignore_ascii_case("sure") {
+                return self.sure(&text, arg.trim());
+            }
             if cmd.eq_ignore_ascii_case("schedule") {
                 return self.schedule(arg.trim());
             }
