@@ -11,7 +11,10 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel, computer use: a simple task needs two requests to Qwen instead of four. The window that you name is read before the first one, and a list of steps asks you by itself, showing exactly these steps, instead of a plan in words.
 - kestrel: a source file that no longer parses after an edit is reported to Qwen at once, with the line. Before an answer about changed code kestrel runs the project's usual check itself (`cargo check`, pytest or unittest, `go vet`, `tsc`, `bash -n`; at most 60 s).
 - kestrel, computer use: where no text changed after an action, the result says how much of the window's picture changed and where, or that nothing did; `wait_for_change` waits for that in windows without text.
-- kestrel, computer use: `read_screen_ocr` numbers each piece of text with its place, and `click_ocr` clicks one, with the same questions as every action. It needs a mouse device and is offered only with one.
+- kestrel, computer use: `read_screen_ocr` numbers each piece of text with its place, and `click_ocr` clicks one, with the same questions as every action.
+- kestrel, computer use: a mouse without root or access to `/dev/uinput`. On Hyprland kestrel uses a virtual pointer of its own for `click_ocr` and for elements that have no action for a click.
+- kestrel, computer use: `set_value` also chooses from drop-down lists and sets sliders, number fields, dates (`2026-12-31`) and times (`14:30`), and reads the result back.
+- kestrel, computer use: a window is listed from top to bottom as on the screen, and buttons without a name say what they follow (`button #1 (after "Ann", 1 of 2)`).
 - kestrel, computer use: `see_window` asks the small vision model about a window or a part of it, at most twice for a question.
 - kestrel, computer use: a list of steps that fails says how many were done and what the window shows now.
 - kestrel: files dropped on the terminal are attached (`@path`). Pictures and scanned PDFs can be named with `@` too: Qwen looks at them itself. In `kestrel gui` several pictures, or pictures with other files, go with one question; before, a second picture replaced the first without a word.

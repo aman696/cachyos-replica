@@ -148,7 +148,8 @@ host (Linux)                                         guest (KVM, direct kernel b
   A browser, mail or chat window counts as web text when it is read or used, not when it is only open. Several actions on one window in one
   message run as a row that ends at the first error (`turn/chat.rs`). A window that is read again gives only the news (`desktop/delta.rs`; the lists are
   forgotten with each turn and after compacting, because Qwen's copy is gone then). Pictures of windows (`desktop/eyes.rs`, `ocr.rs`): what an action
-  changed, `wait_for_change`, `see_window`, and `click_ocr`, the only click by position. It compares the place with the picture that was read right before
+  changed, `wait_for_change`, `see_window`, and `click_ocr`. The mouse is kestrel's own Wayland pointer (`desktop/pointer.rs`); it checks place, lock and
+  windows right before the press. `desktop/fill.rs` sets lists, sliders, numbers, dates and times and reads them back. `click_ocr` compares the place with the picture that was read right before
   the click, and its text goes through the check for risky words. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).

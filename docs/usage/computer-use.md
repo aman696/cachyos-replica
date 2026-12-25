@@ -21,7 +21,7 @@ On Hyprland (version 0.7.73) it needs:
 
 - `computer-use-linux setup` once. It turns on the desktop's accessibility setting, through which windows are read. Apps that were open before may need a restart. Undo: `gsettings set org.gnome.desktop.interface toolkit-accessibility false`.
 - the package `wtype` for `type_text` and `press_key`; `wl-clipboard` to paste long texts. Setting a text field directly (`set_value`) works without it.
-- access to `/dev/uinput` for clicks by position. That lets every program of the user send input, so it is not recommended; named buttons and fields do not need it.
+- nothing for the mouse: kestrel has its own (see "The mouse"). Access to `/dev/uinput`, which lets every program of the user send input, is only needed for `scroll` with a wheel and is not recommended.
 
 `computer-use-linux doctor` shows what is missing. Its files have checksums but no signature. While Qwen acts, a small indicator program shows it on the screen; it ends by itself after ten idle minutes.
 
@@ -48,8 +48,8 @@ Changing something. Qwen does not get these one by one, but as the steps of one 
 |---|---|---|
 | `activate_window` | `window_id` | Brings a window to the front |
 | `click` | `window_id`, `target`, `nth` | Presses a button or another element by its name |
-| `click_ocr` | `window_id`, `target`, `nth` | Clicks a piece of text that `read_screen_ocr` found. Needs a mouse device (see "Clicking text in a picture") |
-| `set_value` | `window_id`, `target`, `value`, `nth`, `press_after` | Replaces the text of a field. Qwen is told if reading it back did not confirm the text |
+| `click_ocr` | `window_id`, `target`, `nth` | Clicks a piece of text that `read_screen_ocr` found (see "Clicking text in a picture") |
+| `set_value` | `window_id`, `target`, `value`, `nth`, `press_after` | Replaces the text of a field, or sets a list, slider, number, date or time (see "Lists, sliders, dates and times"). Qwen is told if reading it back did not confirm the text |
 | `type_text` | `window_id`, `text`, `target`, `nth`, `press_after` | Types into the field with the focus, or into `target` |
 | `press_key` | `window_id`, `key` | Presses a key or a combination |
 | `perform_action` | `window_id`, `target`, `action`, `nth` | Runs another action of an element |
@@ -78,6 +78,22 @@ The program numbers all elements of a window, and the numbers change whenever th
 5. The result says what was clicked and what changed in the window, so that Qwen can notice a mistake. If nothing changed there but a new window opened, such as a dialog, its id, program and title are named.
 
 Elements that offer an action of their own are pressed through it, without the mouse; the mouse is only the second choice.
+
+The list has the order in which things stand in the window. A button or field without a name gets a number and what it follows: `button #1 (after "Ann", 1 of 2)`.
+
+### Lists, sliders, dates and times
+
+`set_value` handles them like a text field, and kestrel reads the value back:
+
+- **A drop-down list**: `value` is the entry, or a beginning that only one entry has. If there is none, Qwen gets the entries.
+- **A slider or number field**: `value` is a number. The list of the window shows the limits: `value 10 (0 to 100)`.
+- **A date or time field of a web page**: `2026-12-31` and `14:30`, whatever order the page shows. It is filled in part by part, which takes 2 to 3 seconds.
+
+### The mouse
+
+Some elements, mostly on web pages, have no action for a click. For them and for `click_ocr` kestrel moves the mouse and presses the left button. On Hyprland it uses a virtual pointer (Wayland protocol `wlr-virtual-pointer-unstable-v1`), which needs no root and no `/dev/uinput`. The mouse pointer you see moves there and stays there. On a computer without any mouse or touchpad a program can miss the click, because it only listens once there is a pointer.
+
+Qwen names the element and never a position. Right before the button is pressed kestrel asks Hyprland whether the pointer is at the right place, the screen is not locked, and the window has not moved and has nothing floating above that place. Otherwise nothing is clicked. It also refuses if another element lies above the one that Qwen means, or if it is outside the visible part of the window.
 
 If a window's id is no longer valid, Qwen is told to list the windows again, or gets the new id.
 
@@ -132,7 +148,7 @@ With RapidOCR, `read_screen_ocr` also lists each piece of text with a number and
 
 - **It asks like every other action**: the picture counts as web text, so your yes to the steps is needed first. Risky words ask by themselves, also if they were misread ("De1ete"). The question shows the text, not only the number.
 - **A position is only a number, so kestrel looks once more right before the click.** It is not done if the text and its surroundings look different by a single pixel, if more than a quarter of the window changed, if the window moved, or if a floating window may lie above the place. A text that is there several times is not guessed.
-- **It needs a mouse device.** On Hyprland `computer-use-linux` has one only with access to `/dev/uinput`, which is not recommended (see above). Without it `click_ocr` is not offered.
+- **It needs a mouse** (see "The mouse"). Without one `click_ocr` is not offered.
 
 ### Asking about a picture
 
