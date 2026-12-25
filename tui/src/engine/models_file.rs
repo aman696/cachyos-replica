@@ -27,7 +27,7 @@ pub(super) struct File {
     pub(super) entries: Vec<Entry>,
 }
 
-enum Value {
+pub(crate) enum Value {
     Text(String),
     Number(u32),
     Flag(bool),
@@ -128,12 +128,12 @@ fn check(e: &Entry) -> Result<(), String> {
 }
 
 /// Nothing more but a comment.
-fn is_end(s: &str) -> bool {
+pub(crate) fn is_end(s: &str) -> bool {
     let s = s.trim_start();
     s.is_empty() || s.starts_with('#')
 }
 
-fn parse_value(s: &str) -> Result<Value, String> {
+pub(crate) fn parse_value(s: &str) -> Result<Value, String> {
     let s = s.trim();
     let (value, rest) = match s.chars().next() {
         Some(q @ ('"' | '\'')) => {

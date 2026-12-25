@@ -99,7 +99,14 @@ impl App {
         let g = self.cfg.goal.clone();
         let open = g.as_ref().is_some_and(|g| g.get().open());
         if let Order::New(_) = order {
-            return Err(if open { "There is a goal already. End it first with /goal cancel." } else { "A goal can start when Qwen is done. Esc or /stop stops it." }.into());
+            return Err(if open {
+                "There is a goal already. End it first with /goal cancel."
+            } else if self.starting {
+                "A goal can start when the model is ready."
+            } else {
+                "A goal can start when Qwen is done. Esc or /stop stops it."
+            }
+            .into());
         }
         let g = g.ok_or(NONE)?;
         let active = g.get().active();

@@ -24,7 +24,7 @@ Other Strata run configs in `strata-linux/install/strata-*.json` are found by th
 - A switch is refused while another kestrel uses the model.
 - A Qwen that you started by hand is stopped by a switch. The new one then belongs to kestrel and stops with it.
 - With a smaller context, an older part of a long chat is summarised first; the very oldest turns may be left out.
-- `--low-ram` works with Strata models only.
+- `--low-ram` and `--keep` work with Strata models only. A kept model that nobody uses gives way to another one without `--restart`.
 
 ## Your own models: `models.toml`
 

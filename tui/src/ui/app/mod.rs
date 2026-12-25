@@ -137,6 +137,8 @@ pub struct App {
     pub notice: Option<String>,
     /// The model that is being started (`busy` is set, too).
     pub switching: Option<String>,
+    /// `switching` is the first model of this kestrel: messages wait for it, and commands that need no model work.
+    pub starting: bool,
     pub clipboard: Clipboard,
     pub picker: picker::Picker,
     /// What a step changed; its line comes after it.
@@ -207,6 +209,7 @@ impl App {
             queue_id: 0,
             notice: None,
             switching: None,
+            starting: false,
             clipboard: Clipboard::default(),
             picker: Default::default(),
             step_diff: None,
@@ -224,8 +227,17 @@ impl App {
             find: engine::find_model,
         }
         .with_skills_banner()
+        .with_settings_note()
         .with_schedule_banner()
     }
+    /// Else a feature would be off without a word.
+    fn with_settings_note(mut self) -> Self {
+        if let Some(e) = crate::settings::problem() {
+            self.push(Block::Error(crate::sanitize::clean(&e)));
+        }
+        self
+    }
+
     /// With the models of model::testutil.
     #[cfg(test)]
     pub fn for_tests(cfg: Config) -> Self {
@@ -380,6 +392,7 @@ impl App {
                     None => self.push(Block::Stage { id, label, state }),
                 }
             }
+            TurnEvent::Loading(how) => self.first_stage(&how),
             TurnEvent::Log(l) => {
                 if let Some(Block::Log(prev)) = self.blocks.last_mut() {
                     *prev = l;
@@ -506,6 +519,7 @@ impl App {
     pub fn model_label(&self) -> String {
         let name = &self.cfg.engine.name;
         match self.cfg.abliterated && !name.contains("abliterated") {
+            _ if self.starting => format!("loading {}", name),
             _ if self.cfg.no_model => "no model".into(),
             true => format!("{} (abliterated)", name),
             false => name.clone(),

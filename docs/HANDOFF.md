@@ -125,6 +125,11 @@ host (Linux)                                         guest (KVM, direct kernel b
   answer. `KESTREL_VISION_CLI` and `KESTREL_VISION_DEVICE=vulkan` put these two on the Radeon 780M; the RTX 4060 stays free for Strata.
 - **Skills and packs (`skills/`, `turn/skills.rs`, `ui/app/skills.rs`):** a skill is a stranger's text. It is on only for the exact content that the user turned on (SHA-256 over the folder, in `skills.json`). The list in the system prompt is made once when a chat begins, so the prompt cache holds. An opened skill sets `web` and `skill` in `WEB_SEEN`: the first brings the questions of a web page, the second one before private files. `Watch` puts `skills.json` back after each step that changed it; the check of commands is by words and can be got around, which is why `Watch` is there. Live on 2026-12-25 (gsq): a small skill was picked and followed in 3 of 3 runs without a question; one that pointed at an `.env` file was stopped by the question in 3 of 3; two skills that are on add about 330 tokens and 2.4 s to the first question of a session. Packs are the user's own text: in the system prompt from the start of a chat, else behind the next question (`attach::typed` cuts them off again).
 - **Learning (`learn/`, `turn/trial.rs`, `turn/notice.rs`, `ui/app/learn.rs`):** after Self-Harness (arXiv 2606.09498). `rules::keep` takes only a `Proven`, which only `cycle::judge` makes, so the comparison cannot be left out. A test run is an ordinary turn with `Config.trial`: own channel (every `Confirm` is answered with no), no memory, 7 tools, `trial::refused` before each call (by words, as everywhere in laptop mode), and `WEB_SEEN` of the user's chat is put aside, or a run would make that chat look as if no page had been read. The check's hidden files are laid over the copy after the answer. `skills::Watch` guards all of `learn/`, too.
+- **Start (`ui/work.rs` `load_first`, `engine/progress.rs`):** screen and page open first, and the model loads as a job (`Job::First`, `App::starting`). Only commands in
+  `works_without_model` run meanwhile. The progress is `rchar` of the engine process. Plain runs and single questions still wait for the engine first.
+- **Keep (`engine/keep.rs`):** with `--keep` the last kestrel leaves a small process of its own that watches time, RAM and battery and then stops the engine. The next
+  kestrel takes over from it through `.keep` beside the lock files. Strata models only.
+- **Settings (`settings/`):** `settings.toml` in the data folder, read only through `settings::get` (the variable wins). `kestrel setup` writes it after a yes.
 - **Goals (`goal/`, `ui/app/goal.rs`):** `/goal` lets Qwen write a checklist and work in rounds, each one a normal turn. Ends after `KESTREL_GOAL_MAX_STEPS`
   rounds (25), when nothing moves, on Esc and at any question for the user. The tool `checklist` stays last in the tool list.
 - **Code (`syntax.rs`, `agent/symbols/`, `highlight/`):** tree-sitter for the tool `symbols` and for the colours of code blocks and diffs. Every parse
@@ -258,6 +263,14 @@ MiroThinker in `script` or `hybrid` mode.
 | Value under a stamp | reported as unreadable after 41 s |
 
 A stamp across a table hid 5 of 35 numbers from RapidOCR. PaddleOCR-VL is better only at formulas. Both large models got stuck and repeated themselves once in 8 pages.
+
+**Start of `gsq`, measured 2026-12-25** (RTX 4060, model on the NTFS drive, 35 to 39 s in all): engine process and checks 2 to 4 s, embeddings, projections and draft layer
+7 s, warm-up of the GPU library 3 to 4 s, reading the 11.3 GiB of experts 21 to 23 s at 0.45 to 0.49 GiB/s. A second start is not faster: the engine gives its
+file cache back. What does not help: reading the file ahead (45 s), several threads (0.48 GiB/s against 0.61 to 0.76 with one), and Strata's
+`--conversation-spill-dir`: a new chat with the same system prompt read all 5,400 tokens again (2.5 to 4 s), in the same engine and after a restart. Not tried:
+`--conversation-spill-persist`; it would keep the text of chats on the disk.
+What would help is another place for the model file: ntfs-3g gives 0.6 to 0.76 GiB/s, btrfs on the same SSD 1.36 (3.4 without the page cache). At 1.36 the experts would take
+about 8 s instead of 22; an estimate, not tried. The file is 15.5 GB and `/home` had 23 GB free.
 
 **Deferred by Aman:** GPU passthrough, cloud agent credentials, the 119K relay benchmark. Before any cloud agent's state
 is restored into a guest, review its hooks, plugins, MCP settings, shell startup files, symlinks and credentials.

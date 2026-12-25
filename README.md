@@ -22,7 +22,8 @@ Paths, images and the model launcher are set up for the owner's laptop. On anoth
 | `kestrel schedule` | Prompts that run by themselves at set times, read-only ([guide](docs/usage/schedules.md)) |
 | `kestrel "question"` | One answer in the terminal, then exit |
 | `kestrel models` | Lists the models ([guide](docs/usage/models.md)) |
-| `kestrel engine`, `kestrel stop` | Starts only the model for other programs, and stops it |
+| `kestrel engine`, `kestrel stop` | Starts only the model for other programs, and stops it (also one that `--keep` kept) |
+| `kestrel setup` | Finds the optional parts on this laptop, tries each one, and turns on what you say yes to; `--check` only shows them ([below](#optional-parts-kestrel-setup)) |
 
 A command counts only as the first word. For a prompt that starts with one: `kestrel -- dark matter?`
 
@@ -32,6 +33,7 @@ A command counts only as the first word. For a prompt that starts with one: `kes
 | `--low-ram` | Starts Qwen with less RAM: about 7 GiB more stays free, at 63 instead of 89 tokens/s (measured with the normal model only) |
 | `--no-computer-use` | Laptop mode without desktop windows. They are on by default, if `computer-use-linux` is installed; this repo does not install it ([guide](docs/usage/computer-use.md)) |
 | `--restart` | Stops a running Qwen first. Needed to start with another model than the running one, or to turn on `--low-ram` |
+| `--keep 30m` | The model stays loaded for so long after you leave, and the next kestrel is ready at once. Off by default, at most `12h`. It holds about 15 GB of RAM, and ends early on battery, when less than 4 GiB of RAM stay free, or with `kestrel stop` |
 | `--profile plain\|short\|deep` | How deep research goes |
 | `--think auto\|off\|low\|normal\|high` | How much Qwen thinks in laptop mode (default `auto`) |
 | `--tools full\|readonly\|web\|none` | What Qwen may use in laptop mode (default `full`). `readonly`: web and reading files; `web`: web only, plus looking up saved notes |
@@ -63,11 +65,12 @@ Inside kestrel:
 | `/footprint` | What the public web says about you, or an adult who agreed, or your child: `/footprint "FULL NAME" USERNAME EMAIL PHONE about: CITY, SCHOOL`. Also `/osint`; `list`, `show N`, `delete N`. See [below](#checking-your-own-footprint) |
 | `/schedule` | Lists scheduled tasks; also `/schedule inbox`, `open N`, `run NAME`, `pause NAME`, `resume NAME`, `delete NAME` (L) |
 | `/stop` | Stops Qwen, like Esc |
+| `/setup` | What is installed for kestrel, and what of it is on. `kestrel setup` in a terminal changes it |
 | `/clear`, `/status`, `/help`, `/quit` | New chat, settings and free RAM, help, exit |
 
 (L) = laptop mode only. `/copy`, `/handoff` and `/resume` also need `--tools full`, and so do `/goal`, `/skills`, `/pack`, `/learn`, `/terminals` and `/footprint`. Keys: Esc stops, the mouse wheel and PgUp/PgDn scroll the chat (hold Shift to select text with the mouse), Ctrl-T shows the thinking, Alt-Enter makes a new line. `@path` puts a file into the question: a list opens while you type, Up/Down choose, Tab or Enter insert, Esc closes it; a file dropped on the terminal becomes such an `@path`, also a picture or a scanned PDF, which Qwen then looks at itself; `@path:10-20` takes only these lines (L, `--tools full`). Pasted text, also with several lines, waits in the input line until you press Enter. While Qwen works, Enter puts a message into a queue (at most 5; above the input line you see how many wait and the oldest one). They are sent one after the other, but only after an answer that ended well: Esc or `/stop` stops Qwen and gives them back to you. Up on an empty line takes back the newest one. Commands wait until Qwen is done. Up and Down move between lines, then through the history; Ctrl-A, Ctrl-E, Ctrl-W and Ctrl-Left/Right work as in a shell.
 
-Qwen starts by itself and stops when you leave. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`. VM modes keep only the answers you save (in `vm/dossiers/` there); their research files are deleted after each answer.
+Qwen starts by itself and stops when you leave. Loading takes 35 to 39 s, most of it reading the model from the disk. The screen and the page are open meanwhile: write already, and it is sent when the model is ready. Esc cancels. Notes, chats, dossiers and handoffs are plain files in `~/.local/share/kestrel`. VM modes keep only the answers you save (in `vm/dossiers/` there); their research files are deleted after each answer.
 
 In laptop mode a new chat starts with the project's own instructions: from the root of the git repository and from the working folder, the first of `KESTREL.md`, `.kestrel.md`, `AGENTS.md` and `CLAUDE.md` that is there (12,000 bytes together). `KESTREL.md` is for rules that only kestrel should follow.
 
@@ -141,6 +144,17 @@ More: [SECURITY.md](SECURITY.md).
 | `docs/` | [Usage](docs/usage/README.md), [installation](docs/installation/README.md), [architecture](docs/architecture/README.md), [decisions](docs/decisions/README.md), [handoff](docs/HANDOFF.md) |
 | `trust/` | Hashes of trusted VM images (the real records are not in git) |
 
+## Optional parts: `kestrel setup`
+
+```bash
+kestrel setup          # shows a table, then asks what to turn on
+kestrel setup --check  # only shows it; exit 1 if something that is on does not work
+```
+
+It looks for the picture model, the OCR readers, voice, finding by meaning, computer use, mouse access, web search and the VM parts: on `PATH`, in `~/.local/bin`, `/mnt/shared/AI/tools` and `KESTREL_MODELS_DIR`. Each find gets a short harmless test without network. It downloads and installs nothing, and never uses the NVIDIA card. Without your yes nothing is written.
+
+What you turn on goes into `~/.local/share/kestrel/settings.toml`, one line per setting, for example `vision_device = "vulkan"`. You can edit it by hand; a wrong line is named, and then none of the file is used. An environment variable from the table below wins over the file, and an empty one turns the line of the file off. The key is the variable without `KESTREL_`, in small letters: `vision_cli`, `vision_model`, `vision_mmproj`, `vision_device`, `ocr_model`, `ocr_mmproj`, `rapidocr_dir`, `whisper_cli`, `whisper_model`, `embed_server`, `embed_model`, `keep`.
+
 ## Environment variables
 
 You need none of these for daily use. An empty default means "not set".
@@ -151,6 +165,7 @@ You need none of these for daily use. An empty default means "not set".
 |---|---|---|
 | `KESTREL_QWEN_DIR` | `/mnt/shared/AI/qwen4` | Folder with `run-qwen4.sh`, which starts and stops Qwen |
 | `KESTREL_BASH_MEM` | `4G` | Memory limit of one `bash` command: at least `16M`, a percentage such as `25%`, or `off`. Other values give the default. Needs a systemd user session; without one there is no limit |
+| `KESTREL_KEEP` | off | How long the model stays loaded after the last screen or page, such as `30m`; like `--keep`, which wins |
 | `KESTREL_GOAL_MAX_STEPS` | `25` | Rounds of one `/goal`, 1 to 200 |
 | `KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL` | `whisper-cli` on `PATH`; no model | For `/voice`: whisper.cpp's `whisper-cli` and a model such as `ggml-small-q5_1.bin` (190 MB, from Hugging Face `ggerganov/whisper.cpp`). Runs on the CPU, about 4 s for 11 s of speech |
 | `KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL` | | For finding by meaning: a `llama-server` and an embedding model such as `embeddinggemma-300M-Q8_0.gguf` (334 MB). Both must be set, else kestrel searches by words |

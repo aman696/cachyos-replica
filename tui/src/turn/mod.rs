@@ -113,6 +113,8 @@ pub struct Config {
     pub gui_in_chat: bool,
     /// Start Qwen with the launcher's low-RAM profile.
     pub low_ram: bool,
+    /// --keep: how long the model stays loaded after the last kestrel; Some(None): off. None: as settings.toml says.
+    pub keep: Option<Option<std::time::Duration>>,
     /// --tools; laptop mode only.
     pub tools: ToolScope,
     /// Where file tools start, for a scheduled task with its own folder; None: the present folder.
@@ -208,6 +210,8 @@ pub type Page = (String, String, Vec<String>, String);
 pub enum TurnEvent {
     Stage { id: &'static str, label: String, state: StageState },
     Log(String),
+    /// How far the first model of this kestrel is (`ui/work.rs`).
+    Loading(String),
     /// A web tool step in chat mode, e.g. `⌕ search "x"`.
     Activity(String),
     Thinking(String),

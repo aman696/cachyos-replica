@@ -9,7 +9,7 @@ kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```
 
-It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
+It starts Qwen like the screen does. While the model loads (about 35 s, the page says how far it is) you can write already: the message waits and is sent when the model is ready. Chats, notes and settings work too. Cancel stops the loading. End it with Quit kestrel in the menu, `/quit` or Ctrl-C in the terminal. Closing the tab does not end it: press Enter in the terminal for a new address, open it, and the chat is still there.
 
 ## The page
 
@@ -25,6 +25,7 @@ It starts Qwen like the screen does. End it with Quit kestrel in the menu, `/qui
 - Code blocks have Copy and Preview in their top line. Copy under an answer, Edit at a question and Undo at a change appear when the mouse is over them, or with Tab.
 - **Edit** at one of your questions (only while Qwen does nothing): change the text and press Enter or Save & send; Shift+Enter makes a new line, Esc cancels. That question and everything below it leave the chat, and the new one is answered. Files that were changed stay as they are: Undo is separate. Not for questions with an image from `/see`, or for older ones that are now a summary.
 - **Context left** stands below the input after the first answer, for example `Context 62 % left, compacted 2×`. At 0 % kestrel sums up the older part of the chat by itself. While Qwen works the number can fall fast, because what its tools bring counts too; with the answer that part goes again. VM modes show only how often the chat was compacted. A click shows the tokens and Sum up now. Right after that the number is missing until the next answer; a chat that you open again starts at 0 times, because its turns are loaded whole.
+- **What is installed for kestrel** (menu: More) lists the optional parts and what of them is on. Only `kestrel setup` in a terminal changes it.
 - **Speak** with the microphone button in the input card, or Alt+V; again ends it. The text goes into the input, and you send it. Needs whisper.cpp (`KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL`).
 - **Skills and packs** (menu): turn skills on and off, load your own notes for a chat. See [skills and packs](skills.md).
 - **Learning** (menu): what went wrong lately, your tests and the rules. A click on a test looks for a rule that helps. See [learning](learn.md).

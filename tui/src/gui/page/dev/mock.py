@@ -5,7 +5,7 @@
 
 Open http://127.0.0.1:PORT/#k=dev  or, as the first start does it,  /#c=once
 Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
-  scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit terminals
+  scene: empty first long made work queue confirm plan vm dark error switch loading nomodel limited many stopped edit terminals
          novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
          goal goalneeds goalpaused goaldone
   ui:    model mode think depth more slash files side notes tasks panel code pages page full goal skills packs learn   (clicked by /dev.js)
@@ -301,7 +301,7 @@ class Kestrel:
         self.saved = [{"name": "securedrop-list", "about": "Which newspapers run a SecureDrop page?"}, {"name": "onion-services", "about": "How do onion services work?"}]
         self.dossiers = [{"name": "lora-range", "about": "How far does LoRa reach in a city? 9 sources"}]
         self.s = {"model": "gsq", "engine_ok": True, "no_model": False, "abliterated": False, "mode": "chat", "profile": "auto", "think": "auto", "tools": "full",
-                  "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "stopping": False,
+                  "computer_use": True, "low_ram": False, "cwd": "/projects/filter", "user": "Sam", "busy": False, "busy_secs": 0.0, "switching": None, "starting": False, "stopping": False,
                   "context": None, "compacted": 0, "speed": None, "undo": 0, "turns": 0, "confirm": None, "artifacts": [], "preview": PREVIEW, "tor": None, "tor_ready": True, "queued": [], "regenerate": False, "voice": True, "goal": None, "terminals": []}
         self.goal_pause = False
         self.blocks, self.number = [], 0
@@ -679,6 +679,10 @@ class Kestrel:
             if name == "switch":
                 s.update(busy=True, busy_secs=12.0, switching="miro")
                 self.blocks.append({"k": "stage", "label": "Switching to miro", "state": "running"})
+            if name == "loading":            # the first model; one message waits for it
+                s.update(busy=True, busy_secs=12.0, switching="gsq", starting=True)
+                self.blocks.append({"k": "stage", "label": "Loading the model gsq: 6.1 of 12.8 GB read; last time it took 38 s", "state": "running"})
+                self.queue("What does a slow capacitor do to the corner?")
             if name in ("confirm", "plan"):
                 self.confirm_t0 = time.time()
                 s.update(busy=True, busy_secs=8.0, confirm={"id": 7, "text": ASK if name == "confirm" else PLAN}, mode="chat" if name == "confirm" else "dark")

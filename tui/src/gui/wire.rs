@@ -202,6 +202,7 @@ impl Wire {
             ("user", self.user.clone()),
             ("busy", app.busy.to_string()),
             ("switching", app.switching.as_deref().map_or_else(null, text)),
+            ("starting", app.starting.to_string()),
             ("stopping", v.stopping.to_string()),
             ("context", app.context().filter(|_| counted).map_or_else(null, |(used, limit)| format!(r#"{{"used":{},"limit":{}}}"#, used, limit))),
             ("compacted", app.compacted.to_string()),
