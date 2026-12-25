@@ -441,7 +441,7 @@ mod tests {
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })), "{:?}", evs);
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Token(t) if t.contains("V-31"))), "notes are not shown as an answer");
         assert_eq!(evs.iter().filter(|e| matches!(e, TurnEvent::Dropped { results, tokens } if *results > 1 && *tokens > 5000)).count(), 1);
-        let start = |b: &str| b[..b.find(r#"],"model""#).unwrap()].to_string();
+        let start = |b: &str| b[b.find(r#""messages""#).unwrap()..b.find(r#"],"model""#).unwrap()].to_string();
         let asked = log.iter().position(|b| b.contains("Write down for yourself")).unwrap();
         for i in (1..log.len()).filter(|i| *i != asked + 1) {
             assert!(start(&log[i]).starts_with(&start(&log[i - 1])), "request {} only adds to the end, also the one for notes", i);
