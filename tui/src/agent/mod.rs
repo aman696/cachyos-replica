@@ -41,7 +41,7 @@ const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode
 const OUT_CAP: usize = 30_000;
 
 pub fn tool_defs() -> Vec<Val> {
-    tool_defs_as(edits_by_hash())
+    tool_defs_as(edits_by_hash(), map_tokens().is_some())
 }
 
 /// KESTREL_EDIT_FORMAT=hashline
@@ -49,7 +49,12 @@ fn edits_by_hash() -> bool {
     hashline::wanted(std::env::var("KESTREL_EDIT_FORMAT").ok().as_deref())
 }
 
-fn tool_defs_as(by_hash: bool) -> Vec<Val> {
+/// KESTREL_MAP=off, or a number of tokens
+fn map_tokens() -> Option<usize> {
+    symbols::map_wanted(std::env::var("KESTREL_MAP").ok().as_deref())
+}
+
+fn tool_defs_as(by_hash: bool, map: bool) -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
@@ -65,6 +70,9 @@ fn tool_defs_as(by_hash: bool) -> Vec<Val> {
     )
     .expect("static tool defs");
     let mut v = v.as_arr().unwrap().to_vec();
+    if map {
+        v[8] = json::parse(symbols::WITH_MAP).expect("static tool defs");
+    }
     if by_hash {
         v[1] = json::parse(&v[1].to_json().replace("Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).", hashline::READ)).expect("static tool defs");
         v[5] = json::parse(hashline::EDIT).expect("static tool defs");
@@ -114,6 +122,10 @@ pub struct Agent {
     spill: Option<PathBuf>,
     /// `read` and `edit` work with tagged lines.
     hashline: bool,
+    /// Tokens of the map that `symbols` draws of a large folder; None: no map.
+    map: Option<usize>,
+    /// What the map is drawn for.
+    focus: symbols::Focus,
     /// The side panel of `kestrel gui` hears of written files.
     panel: Option<Arc<dyn Panel>>,
     /// None: this run has no terminals.
@@ -140,7 +152,12 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), map: map_tokens(), focus: Default::default(), panel: opener::panel(), terminals: None }
+    }
+
+    /// The words of the user, for the map of `symbols`.
+    pub fn asked(&mut self, question: &str) {
+        self.focus.question = question.to_string();
     }
 
     /// Tests give the agent a panel of its own.
@@ -208,9 +225,9 @@ impl Agent {
             }
             "symbols" => {
                 let text = |k: &str| s(k).filter(|v| !v.trim().is_empty());
-                let (path, symbol) = (text("path"), text("symbol"));
+                let (path, symbol, about) = (text("path"), text("symbol"), text("about").filter(|_| self.map.is_some()));
                 let what: Vec<String> = symbol.iter().map(|n| short(n, 60)).chain(path.iter().map(|p| if symbol.is_some() { format!("in {}", short(p, 60)) } else { short(p, 60) })).collect();
-                (format!("◆ symbols {}", what.join(" ")).trim_end().to_string(), self.symbols(&path.unwrap_or_default(), symbol.as_deref(), cancel))
+                (format!("◆ symbols {}", what.join(" ")).trim_end().to_string(), self.symbols(&path.unwrap_or_default(), symbol.as_deref(), about.as_deref(), cancel))
             }
             "read" | "write" | "edit" => {
                 let Some(p) = s("path").filter(|p| !p.trim().is_empty()) else {
@@ -249,6 +266,9 @@ impl Agent {
                     },
                 };
                 self.step_diff = step.finish().map(|s| s.step_diff(&self.cwd)).filter(|d| !d.is_empty());
+                if self.map.is_some() && res.is_ok() {
+                    self.focus.note(&full, call.name != "read");
+                }
                 if call.name != "read" && res.is_ok() {
                     if let Some((path, now)) = full.canonicalize().ok().and_then(|p| crate::memory::mark(&p).map(|m| (p, m))) {
                         self.wrote.push(crate::memory::Wrote { path, before, now });

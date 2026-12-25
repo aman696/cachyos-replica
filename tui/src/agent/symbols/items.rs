@@ -1,8 +1,10 @@
 //! From the syntax tree of a source file to its functions, types and methods. One list of node kinds for all languages:
 //! the grammars use the same names for the same things, or names of their own.
 
+use super::map::words::{self, Counts};
 use crate::syntax;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -16,6 +18,10 @@ const SIG_SHOW: usize = 160;
 const NAME_MAX: usize = 200;
 /// Bytes for the items of a file: many of them, deep inside long names, could need a thousand times the file.
 const SIZE_MAX: usize = 16 << 20;
+
+/// Names that a file uses are counted if they are so long, and so many of them.
+const USED: std::ops::RangeInclusive<usize> = 3..=80;
+const USES_MAX: usize = 20_000;
 
 /// Nodes with a `name` that are something to list.
 const DEFS: &[&str] = &[
@@ -63,6 +69,8 @@ impl Item {
 
 pub(super) struct Items {
     pub(super) list: Vec<Item>,
+    /// Every name in the code and how often it is there, also where it is defined. Not those in comments and texts.
+    pub(super) uses: Counts,
     /// The file has syntax errors.
     pub(super) broken: bool,
     /// About how many bytes they need.
@@ -81,7 +89,8 @@ pub(super) fn items(src: Vec<u8>, lang: &Language, until: Instant, cancel: &Atom
         let mut out = Vec::new();
         let source = Source { text: &src, size: Cell::new(0) };
         source.inside(tree.root_node(), &[], DEPTH, &mut out);
-        (source.size.get() <= SIZE_MAX).then(|| Items { list: out, broken: tree.root_node().has_error(), size: source.size.get() })
+        let uses = source.uses(tree.root_node(), stop)?;
+        (source.size.get() <= SIZE_MAX).then(|| Items { list: out, uses, broken: tree.root_node().has_error(), size: source.size.get() })
     })?
 }
 
@@ -109,6 +118,35 @@ impl Source<'_> {
         self.size.set(self.size.get() + size);
         if self.size.get() <= SIZE_MAX {
             out.push(i);
+        }
+    }
+
+    /// The names in the code. None: it was stopped.
+    fn uses(&self, root: Node, stop: &AtomicBool) -> Option<Counts> {
+        let mut found: HashMap<&[u8], u32> = HashMap::new();
+        let (mut c, mut seen) = (root.walk(), 0u32);
+        loop {
+            seen += 1;
+            if seen % 4096 == 0 && stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            let n = c.node();
+            if n.child_count() == 0 && n.kind().ends_with("identifier") && USED.contains(&n.byte_range().len()) {
+                let name = self.text.get(n.byte_range()).unwrap_or(&[]);
+                if found.len() < USES_MAX || found.contains_key(name) {
+                    *found.entry(name).or_default() += 1;
+                }
+            }
+            if c.goto_first_child() {
+                continue;
+            }
+            while !c.goto_next_sibling() {
+                if !c.goto_parent() {
+                    let mut all: Counts = found.into_iter().map(|(n, k)| (words::number(&String::from_utf8_lossy(n)), k)).collect();
+                    all.sort_unstable();
+                    return Some(all);
+                }
+            }
         }
     }
 

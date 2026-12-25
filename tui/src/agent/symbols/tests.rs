@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 /// A folder that goes with the test.
-struct Project(PathBuf);
+pub(super) struct Project(PathBuf);
 
 impl Drop for Project {
     fn drop(&mut self) {
@@ -22,7 +22,7 @@ impl std::ops::Deref for Project {
 }
 
 /// A folder with these files.
-fn project(tag: &str, files: &[(&str, &str)]) -> Project {
+pub(super) fn project(tag: &str, files: &[(&str, &str)]) -> Project {
     let d = tmpdir(&format!("symbols-{}", tag)).canonicalize().unwrap();
     for (name, text) in files {
         fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
@@ -32,7 +32,9 @@ fn project(tag: &str, files: &[(&str, &str)]) -> Project {
 }
 
 fn run(d: &Path, args: &str) -> (String, String) {
-    Agent::new(d.into()).run(&call("symbols", args), &AtomicBool::new(false))
+    let mut a = Agent::new(d.into());
+    a.map = None; // it has tests of its own
+    a.run(&call("symbols", args), &AtomicBool::new(false))
 }
 
 fn ask(d: &Path, path: &str, symbol: &str) -> String {
@@ -324,4 +326,24 @@ fn many_items_in_long_names_do_not_fill_the_memory() {
     let deep: String = (0..28).map(|i| format!("mod {}{} {{ ", "m".repeat(190), i)).collect();
     let d = project("names", &[("a.rs", &format!("{}{}", deep, "fn a(){}\n".repeat(100_000) + &"}".repeat(28)))]);
     assert!(run(&d, r#"{"path":"a.rs"}"#).1.contains("too much time or memory"));
+}
+
+/// How good the map is, and how fast: for each line `folder TAB question TAB open files` of a list the files in their order. By hand:
+/// KESTREL_MAP_CASES=FILE cargo test --release -- --ignored --nocapture the_order_for_a_list
+#[test]
+#[ignore]
+fn the_order_for_a_list() {
+    let list = fs::read_to_string(std::env::var("KESTREL_MAP_CASES").unwrap()).unwrap();
+    for l in list.lines() {
+        let [dir, question, open] = l.split('\t').collect::<Vec<_>>()[..] else { panic!("{}", l) };
+        let t = Instant::now();
+        let looked = folder(Path::new(dir), "", &AtomicBool::new(false)).unwrap();
+        let read = t.elapsed();
+        let mut focus = Focus::default();
+        open.split(' ').filter(|o| !o.is_empty()).for_each(|o| focus.note(&Path::new(dir).join(o), true));
+        let t = Instant::now();
+        let (order, map) = (map::order(&looked.files, question, &focus), t.elapsed());
+        let names: Vec<&str> = order.iter().map(|i| looked.files[*i].shown.as_str()).collect();
+        println!("ORDER\t{}\t{}\t{}\t{}", read.as_millis(), map.as_millis(), looked.files.len(), names.join(" "));
+    }
 }
