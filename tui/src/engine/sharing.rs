@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 const LOCK_SH: i32 = 1;
 pub(super) const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
 
 /// Never waits. When a held lock cannot be changed to `kind`, it is lost.
 pub(super) fn try_lock(f: &fs::File, kind: i32) -> bool {
@@ -82,6 +83,9 @@ impl EngineUse {
             self.current = Some((want.clone(), low_ram));
             self.share(); // --restart made it exclusive; nobody can come between while we hold .start
         }
+        if let (None, Some((_, users))) = (&self.current, &self.files) {
+            try_lock(users, LOCK_UN); // refused: a kestrel that stays open without a model is in nobody's way
+        }
         self.unlock_start();
         res
     }
@@ -112,7 +116,6 @@ impl EngineUse {
     }
 
     pub(super) fn unlock_start(&self) {
-        const LOCK_UN: i32 = 8;
         if let Some((start, _)) = &self.files {
             try_lock(start, LOCK_UN);
         }
@@ -343,6 +346,11 @@ mod tests {
         assert!(!up(port));
         assert_eq!(attach(&mut b2, false, false), Ok(true));
         assert!(attach(&mut b2, true, false).unwrap_err().contains("add --restart"));
+        // one that was refused stays open without a model: it does not count as a user
+        let mut refused = new();
+        assert!(attach(&mut refused, true, false).is_err());
+        assert!(b2.only_user(), "the refused one still counts");
+        b2.share();
         assert_eq!(attach(&mut b2, true, true), Ok(true));
         let mut c = new();
         assert_eq!(attach(&mut c, true, false), Ok(false));

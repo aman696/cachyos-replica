@@ -7,7 +7,6 @@
 
 use super::{keys, paste, saved, App, Block};
 use crate::harness::Turn;
-use crate::skills::packs::Place;
 use crate::turn::Past;
 
 #[derive(Debug)]
@@ -158,7 +157,7 @@ impl App {
         self.clear_queue();
         self.goal_after_cut(goal);
         self.current_prompt.clear();
-        self.packs_after_cut(Place::Next);
+        self.packs_after_cut();
         // the line in the file can be cut off
         self.packs_saved = self.cfg.mem().and_then(|m| m.saved_packs()).map_or("[]".into(), |v| v.to_json());
         self.save_packs();

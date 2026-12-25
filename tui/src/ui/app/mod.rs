@@ -36,7 +36,6 @@ use crate::clipboard::Clipboard;
 use crate::handoff::Draft;
 use crate::harness::Turn;
 use crate::markdown::Theme;
-use crate::skills::packs::Place;
 use crate::turn::{compact_limit, Config, Past, StageState, TurnEvent};
 use crate::undo::Snapshot;
 use std::sync::mpsc::Sender;
@@ -323,11 +322,14 @@ impl App {
         }
     }
 
-    /// The answer at the end, also when the line about its check stands below it.
+    /// The answer at the end, also when the lines about its checks stand below it.
     fn last_answer(&self) -> Option<usize> {
-        let below = matches!(self.blocks.last(), Some(Block::Stage { id: crate::turn::CHECK_STAGE, .. })) as usize;
-        let i = self.blocks.len().checked_sub(1 + below)?;
-        matches!(self.blocks[i], Block::Answer(_)).then_some(i)
+        let i = self.blocks.iter().rposition(|b| matches!(b, Block::Answer(_))).filter(|&i| i >= self.turn_start)?;
+        match &self.blocks[i + 1..] {
+            [] | [Block::Stage { id: crate::turn::CHECK_STAGE, .. }] => Some(i),
+            [Block::Activity(a), ..] if a == crate::turn::OWN_CHECK => Some(i),
+            _ => None,
+        }
     }
 
     fn end_running_stages(&mut self, to: StageState) {
@@ -450,7 +452,7 @@ impl App {
             TurnEvent::Compacted { turns, summary } => {
                 self.compact_asked(turns);
                 crate::compact::apply(&mut self.history, turns, &summary);
-                self.packs_after_cut(Place::Start);
+                self.packs_after_cut();
                 self.compacted += 1;
                 (self.last_usage, self.first_prompt) = (None, None); // the next request counts the shorter chat
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
@@ -488,7 +490,7 @@ impl App {
                 self.give_back();
                 // a turn that did nothing is not in the history, and packs that came with it are not either
                 self.current_prompt.clear();
-                self.packs_after_cut(Place::Next);
+                self.packs_after_cut();
                 self.save_packs();
                 self.push(Block::Error(if e == "stopped" { "Stopped.".into() } else { e.clone() }));
                 self.goal_turn_over(Err(&e));
@@ -677,6 +679,23 @@ mod tests {
         };
         assert_eq!(shown(vec![TurnEvent::Retract, TurnEvent::Token("right".into())]), ["right"]);
         assert_eq!(shown(vec![TurnEvent::Token(" and more".into())]), ["draft and more"]);
+    }
+
+    #[test]
+    fn an_answer_goes_also_after_kestrels_own_check() {
+        let answers = |a: &App| a.blocks.iter().filter_map(|b| if let Block::Answer(t) = b { Some(t.clone()) } else { None }).collect::<Vec<_>>();
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.start_turn("q");
+        a.apply(TurnEvent::Token("First I look.".into()));
+        a.apply(TurnEvent::Activity("write a.py".into()));
+        a.apply(TurnEvent::Token("Done.".into()));
+        a.apply(TurnEvent::Activity(crate::turn::OWN_CHECK.into()));
+        a.apply(TurnEvent::Activity("$ pytest".into()));
+        a.apply(TurnEvent::Retract);
+        assert_eq!(answers(&a), ["First I look."]);
+        a.apply(TurnEvent::Retract); // nothing was written since
+        a.apply(TurnEvent::Token("Fixed.".into()));
+        assert_eq!(answers(&a), ["First I look.", "Fixed."]);
     }
 
     #[test]

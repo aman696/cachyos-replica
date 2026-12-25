@@ -48,6 +48,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard};
 
+/// The line below an answer whose code kestrel checks by itself.
+pub const OWN_CHECK: &str = "code changed: kestrel runs the project's check";
+
 /// What a turn in laptop mode may use. Scheduled tasks run with nobody watching, so they never get Full.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolScope {

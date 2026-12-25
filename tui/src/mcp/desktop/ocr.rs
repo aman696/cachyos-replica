@@ -60,7 +60,8 @@ fn common(a: Area, b: Area) -> Option<Area> {
 
 /// A monitor in the coordinates of the desktop, and its scale.
 fn monitor_area(m: &Val) -> Option<(Area, f64)> {
-    let scale = m.get("scale").and_then(Val::as_f64).filter(|s| *s > 0.0)?;
+    // Hyprland prints two decimals of a number that is a multiple of 1/120
+    let scale = m.get("scale").and_then(Val::as_f64).map(|s| (s * 120.0).round() / 120.0).filter(|s| *s > 0.0)?;
     let (mut w, mut h) = (number(m, "width")?, number(m, "height")?);
     if number(m, "transform").unwrap_or(0) % 2 != 0 {
         (w, h) = (h, w); // turned by 90 degrees
@@ -424,6 +425,12 @@ mod tests {
 
     fn find(clients: &[String]) -> Result<Place, String> {
         place_in(&format!("[{}]", clients.join(",")), MONITORS, 7, ("org.calc", Some(5)))
+    }
+
+    #[test]
+    fn a_scale_with_two_decimals_gives_the_real_size() {
+        let of = |scale: &str| monitor_area(&json::parse(&format!(r#"{{"scale":{},"width":1920,"height":1080,"x":0,"y":0}}"#, scale)).unwrap()).unwrap().0;
+        assert_eq!((of("1.33").w, of("1.33").h, of("1.67").w, of("1.00").w), (1440, 810, 1152, 1920));
     }
 
     #[test]

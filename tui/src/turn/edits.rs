@@ -206,7 +206,8 @@ mod tests {
 
     #[test]
     fn kestrel_runs_the_usual_check_itself() {
-        let d = dir("own");
+        // what other tests read from the web would count here, too
+        let Some(d) = isolated("edits", "kestrel_runs_the_usual_check_itself") else { return };
         fs::write(d.join("test_x.py"), "import unittest, x\nclass T(unittest.TestCase):\n    def test(self): self.assertEqual(x.f(), 2)\n").unwrap();
         let put = |body: &str| tool("write", &format!(r#"{{"path":"{}","content":"def f():\n    return {}\n"}}"#, d.join("x.py").display(), body), 0);
         let go = |replies: Vec<Reply>, prompt: &str| {

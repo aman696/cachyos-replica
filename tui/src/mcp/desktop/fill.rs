@@ -29,7 +29,8 @@ fn mine<T>(why: String) -> Result<T, No> {
 impl Mcp {
     /// What was done, for Qwen. None: an ordinary field, or nothing that is known.
     pub(super) fn fill(&mut self, at: At, target: &Target, value: &str, cancel: &AtomicBool) -> Result<Option<String>, No> {
-        if !self.has_fresh(at.id) {
+        // also when it is not there: a click can have made it appear
+        if !self.has_fresh(at.id) || self.aim(target).is_err() {
             self.read_anew(at.server, at.id, cancel)?;
         }
         if !matches!(self.aim(target), Ok((_, i)) if i.kind != Kind::Other) {
@@ -177,10 +178,12 @@ impl Mcp {
             self.read_anew(at.server, at.id, cancel)?;
             let (found, item) = self.aim(target).map_err(|e| No::Other(Fault::Mine(format!("the value was sent, but then: {}", e))))?;
             let Some(now) = item.number().or(item.is_typed().then_some(f64::INFINITY)) else { return mine(format!("a value was sent to {}, but it cannot be read back. Check it before you go on", title)) };
-            let inc = item.range.map(|r| r.step).filter(|s| *s > 0.0).unwrap_or(1.0);
+            let step = item.range.map(|r| r.step).filter(|s| *s > 0.0);
+            // not told: a guess, so what was there before the first key is not taken for the nearest
+            let inc = step.or(item.range.map(|r| (r.max - r.min) / 100.0).filter(|s| *s > 0.0)).unwrap_or(1.0);
             let left = (want - now) / inc;
             said = if now.is_finite() { format!("it is at {} now", now) } else { format!("it shows \"{}\"", clip(item.written(), 40)) };
-            if now.is_finite() && left.abs() < 0.5 {
+            if now.is_finite() && left.abs() < if step.is_some() || round > 0 { 0.5 } else { 1e-9 } {
                 let near = if (want - now).abs() > 1e-9 { ", the nearest it takes" } else { "" };
                 return Ok(format!("set_value: {} is at {}{}, read back", title, now, near));
             }
@@ -206,7 +209,7 @@ impl Mcp {
             let (key, times) = match page {
                 Some(p) if p.abs() >= 1.0 && left.abs() >= p.abs() => (if (left > 0.0) == (p > 0.0) { "Page_Up" } else { "Page_Down" }, (left / p).abs().floor()),
                 None if left.abs() > KEYS => ("Page_Up", 1.0),
-                _ => (if left > 0.0 { "Right" } else { "Left" }, left.abs().round()),
+                _ => (if left > 0.0 { "Right" } else { "Left" }, left.abs().round().max(1.0)),
             };
             // at the upper end a page key shows nothing
             let (key, learn) = if page.is_none() && key == "Page_Up" { if left > 0.0 { (key, 1.0) } else { ("Page_Down", -1.0) } } else { (key, 0.0) };

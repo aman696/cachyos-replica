@@ -166,14 +166,14 @@ impl App {
         }
     }
 
-    /// Questions of the chat are gone: became a summary (`Place::Start`: its start is read again anyway) or were cut off
-    /// (`Place::Next`). Packs that went with them come back.
-    pub(super) fn packs_after_cut(&mut self, place: Place) {
+    /// Questions of the chat are gone: they became a summary or were cut off. Packs that went with them come with the next
+    /// question; at the start of the prompt they would make Qwen read the whole chat again.
+    pub(super) fn packs_after_cut(&mut self) {
         let there = |p: &Pack| p.is_in(&self.current_prompt) || self.history.iter().any(|t| p.is_in(&t.user));
         let gone: Vec<bool> = self.cfg.skills.packs.iter().map(|p| p.place == Place::Sent && !there(p)).collect();
         for (p, gone) in self.cfg.skills.packs.iter_mut().zip(gone) {
             if gone {
-                p.place = place;
+                p.place = Place::Next;
             }
         }
     }
@@ -359,13 +359,13 @@ mod tests {
         let q2 = a.blocks.iter().position(|b| matches!(b, Block::User(t) if t == "q2")).unwrap();
         a.rewind(a.turn_at(q2 + a.blocks[q2 + 1..].iter().position(|b| matches!(b, Block::User(t) if t == "q2")).map_or(0, |n| n + 1)).unwrap()).unwrap();
         assert!(turn(&mut a, "new q2").contains("Pin 17."));
-        // a summary takes it away: then it is at the start
+        // a summary takes it away: then it comes again, and the start still stays
         turn(&mut a, "q4");
         turn(&mut a, "q5");
         a.apply(TurnEvent::Compacted { turns: 2, summary: "SUM".into() });
-        assert!(a.cfg.skills.prompt().contains("Pin 17."));
-        enter(&mut a, "/pack off");
         assert!(a.cfg.skills.prompt().is_empty());
+        assert!(turn(&mut a, "q5b").contains("Pin 17.") && turn(&mut a, "q5c") == "q5c");
+        enter(&mut a, "/pack off");
         // out of the questions, too
         enter(&mut a, "/pack board");
         assert!(turn(&mut a, "q6").contains("Pin 17."));

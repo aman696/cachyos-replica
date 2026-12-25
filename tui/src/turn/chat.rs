@@ -179,7 +179,7 @@ impl ChatTurn<'_> {
         let agent = crate::agent::Agent::new(top.clone());
         let command = self.edits.own_check(|p| agent.path(p), &top)?;
         let c = engine::ToolCall { id: format!("check{}", self.msgs.len()), name: "bash".into(), arguments: json::Val::Obj([("command".to_string(), json::Val::Str(command))].into()).to_json() };
-        let _ = self.tx.send(TurnEvent::Activity("code changed: kestrel runs the project's check".into()));
+        let _ = self.tx.send(TurnEvent::Activity(super::OWN_CHECK.into()));
         let result = self.run_call(&c, false, tools);
         if self.cancel.load(Ordering::SeqCst) || !super::own_check::says_something(&result) {
             return None;

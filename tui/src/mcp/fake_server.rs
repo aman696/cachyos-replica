@@ -87,7 +87,7 @@ def tree():
     if F.get("ready"): t.append({"index": base + 8, "role": "label", "name": "Page ready"})
     t += [{"index": base + 20 + j, "role": "text box", "name": "Field %d" % j, "states": ["editable", "sensitive"] + ["focused"] * (F.get("at") == "Field %d" % j), "text": {"content": vals.get("Field %d" % j, "")}, "actions": ["activate"]} for j in range(F.get("fields", 0))]
     if F.get("form"):
-        num = lambda v: {"current": float(v), "minimum": 0.0, "maximum": 100.0, "minimum_increment": 1.0}
+        num = lambda v: {"current": float(v), "minimum": 0.0, "maximum": 100.0, "minimum_increment": None if F.get("nostep") else 1.0}
         t += [{"index": base + 40, "role": "combo box", "name": "City", "actions": ["open"]}, {"index": base + 41, "role": "slider", "name": "Volume", "actions": ["clickAncestor"], "value": num(form["Volume"])},
               {"index": base + 42, "role": "spin button", "name": "Count", "states": ["editable"], "actions": ["activate"], "text": {"content": form["Count"]}},
               {"index": base + 43, "role": "date editor", "name": "Date", "states": ["editable"], "text": {"content": "\ufffc/\ufffc/\ufffc"}},

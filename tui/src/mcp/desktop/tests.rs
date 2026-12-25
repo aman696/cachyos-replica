@@ -986,6 +986,11 @@ fn a_field_that_does_not_do_it_is_no_success() {
     let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
     let out = put("Volume", "50");
     assert!(out.starts_with("Error: slider \"Volume\" did not take 50: it is at 10 now."), "{}", out);
+    // its step is not told: near is not there
+    set(&mut m, r#"{"nostep":1}"#);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
+    let out = put("Volume", "10.4");
+    assert!(out.starts_with("Error: slider \"Volume\" did not take 10.4: it is at 10 now."), "{}", out);
     assert!(put("City", "Kassi").contains("its entries cannot be read, so nothing was chosen (it is closed again)"));
     let out = put("Date", "2012-10-16");
     assert!(out.contains("does not show what was typed. Correct its parts with set_value: spin button \"Month\": \"--\""), "{}", out);
