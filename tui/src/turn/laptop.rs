@@ -97,6 +97,9 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     if cfg.trial.is_some() {
         agent.leave_panel();
     }
+    if cfg.trial.is_none() && cfg.sure.is_none() {
+        agent.types = crate::agent::lsp::Checker::wanted(&agent.cwd);
+    }
     // attached files and images must not allow what only the user can
     if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
@@ -170,7 +173,15 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
+                    if lock(&WEB_SEEN).code_of_strangers() {
+                        // cargo and python, which a language server calls, read files of the project
+                        agent.types = None;
+                        crate::agent::lsp::stop();
+                    }
                     let out = agent.run(c, cancel);
+                    for n in agent.types.iter().flat_map(|t| t.notices()) {
+                        let _ = tx.send(TurnEvent::Note(n));
+                    }
                     if about_skills {
                         chat_web = true; // it can have shown the text of one
                         lock(&WEB_SEEN).note_skill();

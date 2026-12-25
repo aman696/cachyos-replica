@@ -11,6 +11,7 @@ const PATHS: [&str; 10] =
     ["vision_cli", "vision_model", "vision_mmproj", "ocr_model", "ocr_mmproj", "rapidocr_dir", "whisper_cli", "whisper_model", "embed_server", "embed_model"];
 const DEVICE: &str = "vision_device";
 const KEEP: &str = "keep";
+const LSP: &str = "lsp";
 
 const TOP: &str = "\
 # Settings of kestrel, one on each line. kestrel setup writes them; you can change them by hand.
@@ -23,7 +24,7 @@ pub(super) type File = BTreeMap<String, String>;
 /// The name in the file for a variable; None: it can only be set as a variable.
 pub(super) fn name_of(key: &str) -> Option<String> {
     let name = key.strip_prefix(PREFIX)?.to_ascii_lowercase();
-    (PATHS.contains(&name.as_str()) || name == DEVICE || name == KEEP).then_some(name)
+    (PATHS.contains(&name.as_str()) || name == DEVICE || name == KEEP || name == LSP).then_some(name)
 }
 
 pub(super) fn parse(src: &str) -> Result<File, String> {
@@ -59,7 +60,9 @@ fn check(name: &str, value: &str) -> Result<(), String> {
         n if PATHS.contains(&n) => Err(format!("{} must be a full path, starting with /", n)),
         DEVICE => crate::vision::Vulkan::number(value).map(|_| ()),
         KEEP => crate::engine::keep_time(value).map(|_| ()),
-        _ => Err(format!("unknown setting {} (known: {}, {}, {})", name, PATHS.join(", "), DEVICE, KEEP)),
+        LSP if ["on", "off"].contains(&value) => Ok(()),
+        LSP => Err(format!("{} can be on or off", LSP)),
+        _ => Err(format!("unknown setting {} (known: {}, {}, {}, {})", name, PATHS.join(", "), DEVICE, KEEP, LSP)),
     }
 }
 
@@ -99,6 +102,7 @@ mod tests {
             ("whisper_cli = \"/a", "closing"),
             ("vision_device = \"CUDA0\"", "line 1: "),
             ("keep = \"soon\"", "line 1: "),
+            ("lsp = \"maybe\"", "line 1: lsp can be on or off"),
             ("bash_mem = \"4G\"", "unknown setting bash_mem"),
             ("ocr_model = \"/a\"\nocr_model = \"/b\"", "line 2: ocr_model is there twice"),
         ] {
