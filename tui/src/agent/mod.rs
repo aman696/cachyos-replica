@@ -6,6 +6,7 @@ mod command_rules;
 mod download_rules;
 mod file_tools;
 mod hashline;
+mod hints;
 pub mod inside;
 mod memory_limit;
 mod network_rules;
@@ -18,6 +19,9 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
+pub(crate) use hints::{close_names, Errors};
+#[cfg(test)]
+pub(crate) use hints::FORCED;
 pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
 pub(crate) use root::names_root;
 #[cfg(test)]
@@ -114,6 +118,8 @@ pub struct Agent {
     spill: Option<PathBuf>,
     /// `read` and `edit` work with tagged lines.
     hashline: bool,
+    /// How much a failed call explains.
+    errors: Errors,
     /// The side panel of `kestrel gui` hears of written files.
     panel: Option<Arc<dyn Panel>>,
     /// None: this run has no terminals.
@@ -140,7 +146,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), errors: Errors::wanted(), panel: opener::panel(), terminals: None }
     }
 
     /// Tests give the agent a panel of its own.
@@ -193,7 +199,7 @@ impl Agent {
             },
             "glob" | "grep" => {
                 let Some(p) = s("pattern").filter(|p| !p.is_empty()) else {
-                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {} needs a \"pattern\"", call.name));
+                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {}", self.explained(call, &args, format!("{} needs a \"pattern\"", call.name))));
                 };
                 let path = s("path").filter(|p| !p.trim().is_empty());
                 let place = path.as_ref().map_or(String::new(), |d| format!(" in {}", short(d, 40)));
@@ -214,7 +220,7 @@ impl Agent {
             }
             "read" | "write" | "edit" => {
                 let Some(p) = s("path").filter(|p| !p.trim().is_empty()) else {
-                    return (format!("{} (no path) ✗", call.name), format!("Error: {} needs a \"path\"", call.name));
+                    return (format!("{} (no path) ✗", call.name), format!("Error: {}", self.explained(call, &args, format!("{} needs a \"path\"", call.name))));
                 };
                 let icon = if call.name == "read" { "▤" } else { "✎" };
                 let label = format!("{} {} {}", icon, call.name, short(&p, 70));
@@ -244,6 +250,10 @@ impl Agent {
                         Some(c) => write_file(&full, &c),
                     },
                     _ => match (s("old"), s("new")) {
+                        (Some(o), Some(n)) if self.errors != Errors::Short => {
+                            let (o, n) = hints::with_line_ends(&full, &o, &n);
+                            edit_file(&full, &o, &n)
+                        }
                         (Some(o), Some(n)) => edit_file(&full, &o, &n),
                         _ => Err("edit needs \"old\" and \"new\"".into()),
                     },
@@ -277,7 +287,7 @@ impl Agent {
         };
         match res {
             Ok(out) => (label, out),
-            Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
+            Err(e) => (format!("{} ✗", label), format!("Error: {}", self.explained(call, &args, e))),
         }
     }
 }

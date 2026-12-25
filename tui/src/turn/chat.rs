@@ -3,12 +3,13 @@
 use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
-use super::guard::{LoopGuard, REPEATED};
+use super::guard::{is_refusal, LoopGuard, LOOP_ENDED};
 use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
-use super::prompt::{chat_msgs, chat_tool_defs, user_text};
+use super::prompt::{chat_msgs, chat_tool_defs, tool_name, user_text};
 use super::verify::{self, Did};
 use super::{deep, Config, TurnEvent};
+use crate::agent::Errors;
 use crate::engine::{self, StreamEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::think::{LongChat, Think};
@@ -67,6 +68,11 @@ struct ChatTurn<'a> {
     counted: (usize, usize),
     may_compact: bool,
     guard: LoopGuard,
+    errors: Errors,
+    /// The last message, if it was one call that failed.
+    failed: Option<Failed>,
+    /// The tools that Qwen was given.
+    tool_names: Vec<String>,
     rewrites: u32,
     empty: u32,
     edits: Edits,
@@ -75,6 +81,14 @@ struct ChatTurn<'a> {
     /// After compacting, the lists of windows are gone from the chat: these windows have been read in full since. None: not
     /// compacted.
     read_since: Option<BTreeSet<String>>,
+}
+
+/// A call that failed, and where the messages after it begin.
+struct Failed {
+    key: (String, String),
+    result: String,
+    end: usize,
+    times: u32,
 }
 
 impl ChatTurn<'_> {
@@ -100,7 +114,8 @@ impl ChatTurn<'_> {
             if compact::est_tokens(&self.msgs) != before {
                 self.counted = (0, 0); // the messages are others now
                 self.read_since = Some(BTreeSet::new());
-                self.guard = LoopGuard::default(); // results are gone, so asking for them again is right
+                self.failed = None;
+                self.guard.reset(); // results are gone, so asking for them again is right
                 if super::goal::round(self.cfg).is_some() {
                     // the checklist as it is now: the calls that changed it can be gone
                     self.msgs[self.turn_start] = engine::msg("user", &user_text(self.cfg, self.prompt));
@@ -199,11 +214,50 @@ impl ChatTurn<'_> {
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
     fn run_calls(&mut self, calls: &[engine::ToolCall], tools: &mut Tools) -> Result<(), String> {
-        for (c, result) in calls.iter().zip(self.run_row(calls, tools)?) {
-            self.did.note(c, &result);
-            self.msgs.push(crate::web::tool_result_msg(c, &result));
+        let results = self.run_row(calls, tools)?;
+        for (c, result) in calls.iter().zip(&results) {
+            self.did.note(c, result);
+            self.msgs.push(crate::web::tool_result_msg(c, result));
+        }
+        self.guard.end_message();
+        if self.errors == Errors::Rewrite {
+            self.fold_repeat(calls, &results);
         }
         Ok(())
+    }
+
+    /// KESTREL_ERRORS=rewrite: a failed call that comes again right after itself leaves the chat, and one sentence says so.
+    /// The first one stays with its result. Only what the engine has not read as part of a request changes, so nothing is
+    /// read twice, and what a tool returned stays in the result of a tool.
+    fn fold_repeat(&mut self, calls: &[engine::ToolCall], results: &[String]) {
+        let before = self.failed.take();
+        let ([c], [result]) = (calls, results) else { return };
+        if !result.starts_with("Error") {
+            return;
+        }
+        let key = LoopGuard::key(c);
+        // where the message with this call is
+        let at = self.msgs.len() - 2;
+        let again = before.filter(|f| f.key == key && (f.result == *result || is_refusal(result)) && at == f.end + if f.times > 1 { 2 } else { 0 });
+        let Some(mut f) = again else {
+            self.failed = Some(Failed { key, result: result.clone(), end: self.msgs.len(), times: 1 });
+            return;
+        };
+        f.times += 1;
+        let told = result.strip_prefix("Error: ").filter(|_| is_refusal(result)).unwrap_or("Do not make it again: use what its error says, or take another way.");
+        self.msgs.truncate(f.end);
+        self.msgs.push(engine::msg("assistant", &format!("I made the same call of {} again.", sanitize::clean(&c.name))));
+        self.msgs.push(engine::msg("user", &format!("(kestrel: that call has now been made {} times and failed in the same way each time; its error is above. {})", f.times, told)));
+        self.counted.1 = self.counted.1.min(self.msgs.len());
+        self.failed = Some(f);
+    }
+
+    /// A tool that does not exist: the names of those that do.
+    fn no_such_tool(&self, name: &str) -> String {
+        let names: Vec<&str> = self.tool_names.iter().map(String::as_str).collect();
+        let near = crate::agent::close_names(name, &names);
+        let near = if near.is_empty() { String::new() } else { format!(" Nearest: {}.", near.join(", ")) };
+        format!("Error: there is no tool with this name.{} Your tools: {}.", near, names.join(", "))
     }
 
     /// Run calls one after the other and return their results.
@@ -266,7 +320,7 @@ impl ChatTurn<'_> {
     /// What the window shows after a step failed, as short as possible. None: Qwen knows it already, or the step was
     /// refused and nothing was done.
     fn look_after(&mut self, step: &engine::ToolCall, error: &str, tools: &mut Tools) -> Option<String> {
-        let refused = error == super::laptop::DECLINED || error == REPEATED || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
+        let refused = error == super::laptop::DECLINED || is_refusal(error) || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
         let blind = error.contains(mcp::HINT);
         let told = error.contains("What changed so far: ") && !blind;
         // no such window, no answer from the program, or it was a reading that failed
@@ -317,9 +371,12 @@ impl ChatTurn<'_> {
             no
         } else if self.guard.blocks(c) {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-            (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
+            (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), self.guard.refuse(c))
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
-            let out = self.run_tool(c, more, tools);
+            let mut out = self.run_tool(c, more, tools);
+            if out.1.starts_with("Error: unknown tool") && self.errors != Errors::Short && !self.tool_names.contains(&c.name) {
+                out.1 = self.no_such_tool(&c.name);
+            }
             if more && !out.1.starts_with("Error") {
                 self.guard.note_step(c);
             } else {
@@ -366,6 +423,7 @@ pub(super) fn run_chat(
         None => Ok(()),
     };
     let limit = compact_limit(cfg);
+    let errors = Errors::wanted();
     let may_check = verify::may_check(cfg, history);
     let (used, written) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let mut forward = |ev: StreamEvent| {
@@ -392,7 +450,10 @@ pub(super) fn run_chat(
         turn_start,
         counted: (0, 0),
         may_compact: true,
-        guard: LoopGuard::default(),
+        guard: LoopGuard::new(errors != Errors::Short),
+        errors,
+        failed: None,
+        tool_names: defs.iter().flat_map(|d| d.as_arr().unwrap_or(&[])).map(|d| tool_name(d).to_string()).collect(),
         rewrites: 0,
         empty: 0,
         edits: Edits::new(&wanted),
@@ -432,8 +493,12 @@ fn ask_until_done(
 ) -> Result<String, String> {
     let (cfg, cancel, think) = (turn.cfg, turn.cancel, turn.think);
     for step in 0..=CHAT_MAX_STEPS {
-        let last = step == CHAT_MAX_STEPS;
-        if last {
+        let looped = turn.guard.ended();
+        let last = step == CHAT_MAX_STEPS || looped;
+        if looped {
+            let _ = turn.tx.send(TurnEvent::Activity("Qwen kept repeating itself: no more tools, asking for the answer".into()));
+            turn.msgs.push(engine::msg("user", LOOP_ENDED));
+        } else if last {
             turn.notice.step_limit();
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
@@ -713,6 +778,75 @@ mod tests {
         assert_eq!((n, res.unwrap().1.as_str()), (3, "I am stuck."));
         assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("↻ bash") && a.contains("not run again"))).count(), 2);
         assert!(!log.lock().unwrap()[3].contains("repeating yourself") && log.lock().unwrap()[4].contains("repeating yourself"), "Qwen is told");
+    }
+
+    /// One turn with these replies; every call gives `result`. The answer, how many calls ran, the activities and the requests.
+    fn looped(errors: Errors, replies: Vec<Vec<(String, u64)>>, result: &str) -> (Result<String, String>, usize, Vec<String>, Vec<String>) {
+        crate::agent::FORCED.set(Some(errors));
+        let (port, log) = mock_server_log(replies);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut ran = 0;
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
+            ran += 1;
+            ("ran".into(), result.into())
+        }, &|_| Vec::new(), &[], &[]);
+        crate::agent::FORCED.set(None);
+        drop(tx);
+        let lines = rx.into_iter().filter_map(|e| if let TurnEvent::Activity(a) = e { Some(a) } else { None }).collect();
+        let log = log.lock().unwrap().clone();
+        (res.map(|r| r.1), ran, lines, log)
+    }
+
+    #[test]
+    fn a_loop_ends_the_tools_and_asks_for_the_answer() {
+        let same = |n: usize| (0..n).map(|_| tool("read", r#"{"path":"a"}"#, 0)).chain([done("Not solved.", 0)]).collect::<Vec<_>>();
+        let (res, ran, lines, log) = looped(Errors::Hints, same(7), "1 x");
+        assert_eq!((res.unwrap().as_str(), ran, log.len()), ("Not solved.", 3, 8), "{:?}", lines);
+        assert_eq!(lines.iter().filter(|l| l.contains("Qwen kept repeating itself")).count(), 1);
+        assert!(log[6].contains("\"tools\"") && !log[6].contains("no more tools for this question. Answer now"));
+        assert!(!log[7].contains("\"tools\"") && log[7].contains("no more tools for this question. Answer now"));
+        // the old way goes on to the step limit
+        let (res, ran, lines, _) = looped(Errors::Short, same(12), "1 x");
+        assert!(res.unwrap() == "Not solved." && ran == 3 && !lines.iter().any(|l| l.contains("kept repeating")));
+        // a call without tools is no answer
+        assert!(looped(Errors::Hints, (0..8).map(|_| tool("read", r#"{"path":"a"}"#, 0)).collect(), "1 x").0.is_err());
+    }
+
+    #[test]
+    fn a_repeated_failure_becomes_one_sentence() {
+        let replies = || vec![
+            tool("read", r#"{"path":"ok"}"#, 0), tool("edit", r#"{"path":"a"}"#, 900), tool("edit", r#"{"path":"a"}"#, 900), tool("edit", r#"{ "path": "a" }"#, 900),
+            tool("edit", r#"{"path":"a"}"#, 900), tool("edit", r#"{"path":"b"}"#, 900), done("ok", 0),
+        ];
+        let messages = |body: &str| json::parse(body).unwrap().get("messages").unwrap().as_arr().unwrap().to_vec();
+        let count = |m: &[json::Val], role: &str| m.iter().filter(|m| m.get_str("role") == Some(role)).count();
+        let (res, ran, _, log) = looped(Errors::Rewrite, replies(), "Error: old text not found in file\nSECRET LINE");
+        assert_eq!((res.unwrap().as_str(), ran), ("ok", 5));
+        let sent: Vec<Vec<json::Val>> = log.iter().map(|b| messages(b)).collect();
+        for m in &sent {
+            let calls = m.iter().filter(|m| m.get("tool_calls").is_some()).count();
+            assert_eq!(calls, count(m, "tool"), "each call has its result");
+            assert!(m.iter().filter(|m| m.get_str("role") != Some("tool")).all(|m| !m.to_json().contains("SECRET LINE")), "what a tool returned stays there");
+        }
+        // up to the first failure nothing ever changes
+        let start = sent[2].len();
+        assert!((3..7).all(|i| sent[i][..start].iter().zip(&sent[2]).all(|(a, b)| a.to_json() == b.to_json())));
+        let ends = |i: usize| (sent[i].len() - start, sent[i].last().unwrap().get_str("content").unwrap().to_string());
+        assert!(ends(3).0 == 2 && ends(3).1.contains("made 2 times") && ends(4).0 == 2 && ends(4).1.contains("made 3 times"));
+        assert!(ends(5).0 == 2 && ends(5).1.contains("made 4 times") && ends(5).1.contains("not run. You already made"), "{:?}", ends(5));
+        assert!(ends(6).0 == 4 && sent[6].last().unwrap().get_str("role") == Some("tool"), "another call is kept");
+        // off by default
+        let (_, _, _, log) = looped(Errors::Hints, replies(), "Error: old text not found in file");
+        assert_eq!(count(&messages(&log[6]), "tool"), 6);
+    }
+
+    #[test]
+    fn a_tool_that_does_not_exist_gets_the_names_of_the_others() {
+        let run = |errors| looped(errors, vec![tool("read_file", r#"{"path":"a"}"#, 0), done("ok", 0)], "Error: unknown tool. Use search, open, find or links.").3.remove(1);
+        let body = run(Errors::Hints);
+        assert!(body.contains("there is no tool with this name. Nearest: read") && body.contains("Your tools: search, open, find, links, bash, read, glob"), "{}", body);
+        assert!(run(Errors::Short).contains("Use search, open, find or links."));
     }
 
     #[test]
