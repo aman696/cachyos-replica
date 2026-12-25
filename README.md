@@ -172,6 +172,8 @@ You need none of these for daily use. An empty default means "not set".
 | `KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL` | | For finding by meaning: a `llama-server` and an embedding model such as `embeddinggemma-300M-Q8_0.gguf` (334 MB). Both must be set, else kestrel searches by words |
 | `KESTREL_EDIT_FORMAT` | | `hashline`: Qwen edits files by line tags instead of by exact text. An experiment, not measured yet |
 | `KESTREL_AUTO_VERIFY` | on | `off`: no second look at answers, no check of changed code by kestrel, and no reminder to run it. Otherwise, in laptop mode, proofs and hard maths, answers Qwen was unsure of and calculations done without a command get a check of at most 12 s (`checking answer…`, then `✓ verified` or a correction; Esc skips it). Not in chats over 12,000 characters, after web pages, in deep research, with limited tools or with MiroThinker |
+| `KESTREL_SAMPLING` | | `card`: Qwen picks its words with the values of its makers (temperature 1.0 with thinking, 0.7 without; `top_p`, `top_k`, `min_p` are sent too). Otherwise kestrel sends only temperature 0.6, and Strata adds the same `top_p` and `top_k` itself |
+| `KESTREL_CODE_LOGPROBS` | on | `off`: in turns about code kestrel does not ask how sure Qwen was of its words, so being unsure brings no second look there |
 | `KESTREL_LEARN` | on | `off`: failures are not noted, `/learn` is refused, and Qwen does not see the rules |
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |
