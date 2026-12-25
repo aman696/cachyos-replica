@@ -156,7 +156,7 @@ host (Linux)                                         guest (KVM, direct kernel b
   message run as a row that ends at the first error (`turn/chat.rs`). A window that is read again gives only the news (`desktop/delta.rs`; the lists are
   forgotten with each turn and after compacting, because Qwen's copy is gone then). Pictures of windows (`desktop/eyes.rs`, `ocr.rs`): what an action
   changed, `wait_for_change`, `see_window`, and `click_ocr`. The mouse is kestrel's own Wayland pointer (`desktop/pointer.rs`); it checks place, lock and
-  windows right before the press. `desktop/fill.rs` sets lists, sliders, numbers, dates and times and reads them back. `click_ocr` compares the place with the picture that was read right before
+  windows right before the press. It also clicks text fields of web pages, whose own action only gives them the focus (`click_field`). `desktop/fill.rs` sets lists, sliders, numbers, dates and times and reads them back. `click_ocr` compares the place with the picture that was read right before
   the click, and its text goes through the check for risky words. Details and gaps: [usage/computer-use.md](usage/computer-use.md).
 - **`kestrel watch` (`scripts/kestrel-watch`):** runs unattended on untrusted text, so it calls kestrel only with
   `--plain --auto --net none`, which has no tools. Off by default. [usage/watch.md](usage/watch.md).
