@@ -87,6 +87,13 @@ impl App {
         }
     }
 
+    /// A message that waits takes the chosen skill at once: it is the next question, also when others wait before it.
+    pub(super) fn queue_with_skill(&mut self, text: &str) -> Result<(), String> {
+        let next = self.cfg.skills.next.clone();
+        let text = self.with_next_skill(text.trim().into());
+        self.queue(&text).inspect_err(|_| self.cfg.skills.next = next)
+    }
+
     /// What goes along with this question of the user: the skill that it names, and packs that were loaded since the last one.
     pub fn along(&mut self, prompt: &str) -> Result<String, String> {
         let Some(data) = self.cfg.skills_data().map(Path::to_path_buf) else { return Ok(String::new()) };
@@ -101,6 +108,7 @@ impl App {
         let res = rules::skills(&self.cfg, "pack").and_then(|data| match arg.split_whitespace().collect::<Vec<_>>()[..] {
             [] | ["list"] => Ok(self.pack_list(&data)),
             ["off"] => Ok(self.drop_packs()),
+            ["new"] => Err(PACK.into()),
             ["new", name] => packs::new(&data, name).map(|f| format!("Fill in this file, then load it with /pack {}: {}\nGood packs are short: versions, pins, your rules, one or two good examples.", name, f.display())),
             [name] => self.load_pack(&data, name),
             _ => Err(PACK.into()),
@@ -374,11 +382,42 @@ mod tests {
     }
 
     #[test]
+    fn skills_and_packs_work_while_the_model_loads() {
+        let (mut a, _) = with_skill("skillload");
+        a.start_first(&crate::engine::Model::default());
+        for c in ["/skills", "/skills on helper", "/pack board", "/pack"] {
+            enter(&mut a, c);
+            assert!(!is_error(&a) && a.notice.is_none() && a.input.is_empty(), "{}: {}", c, last(&a));
+        }
+        assert!(a.cfg.skills.names() == ["helper"] && a.cfg.skills.prompt().contains("Pin 17."), "in the first question already");
+        // a question waits; one with a skill, too, and the chosen skill goes with the next message, not with the oldest one
+        for t in ["one", "/skill helper", "two", "/skill helper three"] {
+            assert_eq!(enter(&mut a, t), Action::None);
+            assert!(a.notice.is_none() && a.input.is_empty(), "{}", t);
+        }
+        let waits: Vec<_> = a.queued().iter().map(|q| q.text.as_str()).collect();
+        assert_eq!(waits, ["one", "/skill helper two", "/skill helper three"]);
+        enter(&mut a, "/skill nope four");
+        assert!(a.notice.take().is_some_and(|n| n.contains("no skill named nope")) && a.queued().len() == 3);
+        // a full queue takes neither the message nor the choice
+        a.queue("four").unwrap();
+        a.queue("five").unwrap();
+        enter(&mut a, "/skill helper");
+        enter(&mut a, "six");
+        assert!(a.queued().len() == 5 && a.cfg.skills.next.as_deref() == Some("helper"));
+        a.cfg.skills.next = None;
+        a.end_switch(&crate::model::Switched { want: Default::default(), now: Some(Default::default()), res: Ok(true) });
+        a.next_queued();
+        let two = a.next_queued().unwrap();
+        assert_eq!(a.send_queued(two.clone()), Action::Submit(two));
+    }
+
+    #[test]
     fn a_new_pack_is_a_file_to_fill_in() {
         let (mut a, data) = with_skill("packnew");
         enter(&mut a, "/pack new esp32");
         assert!(!is_error(&a) && data.join("packs/esp32.md").exists() && last(&a).contains("esp32.md"));
-        for wrong in ["/pack new esp32", "/pack esp32", "/pack nope", "/pack a b", "/pack ../x"] {
+        for wrong in ["/pack new", "/pack new esp32", "/pack esp32", "/pack nope", "/pack a b", "/pack ../x"] {
             enter(&mut a, wrong);
             assert!(is_error(&a), "{}", wrong);
         }

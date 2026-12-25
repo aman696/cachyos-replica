@@ -272,6 +272,10 @@ fn the_page_works_while_the_first_model_loads() {
         assert_eq!((ok(c.send("first")), ok(c.send("second")), ok(c.send("/think high"))), (OK, OK, OK));
         let no = c.send("/compact");
         assert!(no.0 == 409 && error(&no).contains("needs the model"), "{:?}", no);
+        // the switch of a skill works, so a wrong name is what is wrong; a test run needs the model
+        let (skill, learn) = (c.act(r#"{"do":"skill","name":"nope","on":true}"#), c.send("/learn try x"));
+        assert!(skill.0 == 404 && error(&skill).contains("no skill named nope"), "{:?}", skill);
+        assert!(learn.0 == 409 && error(&learn).contains("needs the model"), "{:?}", learn);
         c.catch_up();
         assert_eq!((waiting(&c.page).len(), c.page.texts("user").len()), (2, 0), "nothing is asked before the model is there");
         go.store(true, Ordering::SeqCst);

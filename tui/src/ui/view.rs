@@ -158,7 +158,7 @@ fn transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 }
             }
             Block::Error(t) => out.extend(markdown::wrap_plain(t, "  ✗ ", "    ", col(&th, Color::Red), col(&th, Color::Red), width)),
-            Block::Meta(t) => out.extend(markdown::wrap_plain(t, "  ", "  ", dim(), dim(), width)),
+            Block::Meta(t) => out.extend(markdown::wrap_list(t, "  ", dim(), width)),
         }
     }
     out

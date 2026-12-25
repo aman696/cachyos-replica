@@ -116,13 +116,16 @@ impl App {
     pub(super) fn queue_line(&mut self, text: &str) -> Result<(), String> {
         if is_command(text) {
             if self.starting {
+                if let Some((name, _)) = crate::skills::command(text) {
+                    return self.may_choose(name).and_then(|()| self.queue(text));
+                }
                 return Err("This command needs the model. Send it when the model is ready.".into());
             }
             return Err("Commands wait until Qwen is done. Esc or /stop stops it.".into());
         }
         match self.names_a_file(text) {
             Some(why) => Err(why),
-            None => self.queue(text),
+            None => self.queue_with_skill(text),
         }
     }
 

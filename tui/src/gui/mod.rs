@@ -245,7 +245,7 @@ impl Desk {
             }
             Ask::Skill { name, on } => {
                 rules::skills(&app.cfg, "skills").map_err(status(403))?;
-                self.idle()?;
+                self.no_turn()?;
                 Told::Text(self.app.switch_skill(&name, on).map_err(status(404))?)
             }
             Ask::Snippet { lang, text } => {
