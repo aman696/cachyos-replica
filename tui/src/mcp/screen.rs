@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const NAME_CAP: usize = 80;
 const TEXT_CAP: usize = 2000;
+/// Of the text before an element without a name.
+const NEAR_CAP: usize = 40;
 /// Lines of a list, and of a change after an action.
 const LIST_MAX: usize = 250;
 const NEW_MAX: usize = 20;
@@ -26,8 +28,12 @@ const ANCESTOR: &str = "clickancestor";
 /// Elements that are made to be clicked, whatever actions the program reports.
 const CLICKABLE: [&str; 12] =
     ["button", "push button", "link", "tab", "page tab", "menu item", "check box", "radio button", "combo box", "list item", "tree item", "toggle button"];
+/// Elements that often are only the frame of the link that does the work.
+const AROUND_LINK: [&str; 5] = ["tab", "page tab", "menu item", "list item", "tree item"];
+/// Elements with a value that is set and not typed.
+const SLIDES: [&str; 4] = ["slider", "spin button", "spinbutton", "dial"];
 /// The states a line can show in parentheses.
-const MARKS: [&str; 8] = ["read-only", "focused", "content hidden", "disabled", "checked", "pressed", "selected", "expanded"];
+const MARKS: [&str; 9] = ["read-only", "several lines", "focused", "content hidden", "disabled", "checked", "pressed", "selected", "expanded"];
 
 /// One line without characters nobody can see (the model could not repeat them) and without the marks browsers put where
 /// another element stands.
@@ -36,8 +42,53 @@ fn plain(s: &str, n: usize) -> String {
     clip(&s.replace(hidden, ""), n)
 }
 
+/// Fields that take no text as they are: `desktop/fill.rs` knows how to set them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Kind {
+    #[default]
+    Other,
+    /// A drop-down list without a text field.
+    Choice,
+    Number,
+    Date,
+    /// `half`: with AM and PM.
+    Time { half: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Range {
+    pub(super) now: f64,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) step: f64,
+}
+
+/// The entries of a list, as programs call them.
+const ENTRIES: [&str; 5] = ["menu item", "list item", "option", "check menu item", "radio menu item"];
+
+fn kind_of(kind: &str, editable: bool, node: &Val, range: Option<Range>) -> Kind {
+    // each part of such a field is an object of its own in the text
+    let raw = node.get("text").and_then(|t| t.get_str("content")).unwrap_or("");
+    let (parts, colons) = (raw.matches('\u{fffc}').count(), raw.matches(':').count());
+    match kind {
+        "combo box" if !editable => Kind::Choice,
+        "slider" | "dial" | "spin button" | "spinbutton" if range.is_some() || (kind.starts_with("spin") && (editable || !raw.is_empty())) => Kind::Number,
+        "date editor" if parts >= 3 => Kind::Date,
+        "time editor" | "panel" if editable && parts >= 2 && colons == 1 && !raw.contains(char::is_alphanumeric) => Kind::Time { half: parts > 2 },
+        _ => Kind::Other,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Item {
+    /// The number of the element around it.
+    pub(super) parent: Option<u64>,
+    /// Its place in the window.
+    pub(super) bounds: Option<[f64; 4]>,
+    pub(super) kind: Kind,
+    pub(super) range: Option<Range>,
+    /// What is written in it, if that is no secret.
+    content: String,
     /// Number in the snapshot this list was made from; only good together with that snapshot.
     pub(super) index: u64,
     role: String,
@@ -62,6 +113,38 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// Can it take a click that is meant for something else?
+    pub(super) fn acts(&self) -> bool {
+        self.acts || self.editable
+    }
+
+    pub(super) fn is_entry(&self) -> bool {
+        ENTRIES.contains(&self.role.to_lowercase().as_str()) && !self.name.is_empty()
+    }
+
+    /// `low`: in small letters.
+    pub(super) fn is_called(&self, low: &str) -> bool {
+        self.name.trim().to_lowercase() == low
+    }
+
+    pub(super) fn starts_like(&self, low: &str) -> bool {
+        self.name.trim().to_lowercase().starts_with(low)
+    }
+
+    /// A number that is typed and not moved.
+    pub(super) fn is_typed(&self) -> bool {
+        self.kind == Kind::Number && (self.editable || self.range.is_none())
+    }
+
+    pub(super) fn written(&self) -> &str {
+        self.content.trim()
+    }
+
+    /// The number in it: what is written counts, because that is what a page sees.
+    pub(super) fn number(&self) -> Option<f64> {
+        if self.is_typed() { self.content.trim().parse().ok() } else { self.range.map(|r| r.now) }
+    }
+
     /// How the model and the user see it: `button "3"`.
     pub(super) fn title(&self) -> String {
         format!("{} {}", self.role, self.label)
@@ -139,15 +222,86 @@ fn worth(acts: bool, primary: Option<&str>) -> u8 {
     }
 }
 
+/// `[x, y, width, height]` from the corner of the window, if it can be seen.
+fn bounds(node: &Val) -> Option<[f64; 4]> {
+    let b = node.get("bounds")?;
+    let f = |k: &str| b.get(k).and_then(Val::as_f64);
+    Some([f("x")?, f("y")?, f("width")?, f("height")?]).filter(|b| b[2] >= 1.0 && b[3] >= 1.0)
+}
+
+/// None if the window does not say where it begins: then no place in it is known.
+pub(super) fn window_size(tree: &[Val]) -> Option<(f64, f64)> {
+    let is_window = |n: &&Val| n.get_str("role").is_some_and(|r| matches!(r.to_lowercase().as_str(), "frame" | "window" | "dialog"));
+    bounds(tree.iter().find(is_window)?).filter(|b| b[0] == 0.0 && b[1] == 0.0).map(|b| (b[2], b[3]))
+}
+
+/// The program lists all elements of one level before the next one. As a person reads: what is in an element comes right
+/// after it, and only so an icon stands next to the entry it belongs to.
+fn in_reading_order(tree: &[Val]) -> Vec<&Val> {
+    let num = |v: &Val, k: &str| v.get(k).and_then(Val::as_u64);
+    let at: BTreeMap<u64, usize> = tree.iter().enumerate().filter_map(|(k, n)| Some((num(n, "index")?, k))).collect();
+    let mut inner: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut todo = Vec::new();
+    for (k, n) in tree.iter().enumerate().rev() {
+        match num(n, "parent_index").and_then(|p| at.get(&p)).filter(|p| **p != k) {
+            Some(p) => inner.entry(*p).or_default().push(k),
+            None => todo.push(k),
+        }
+    }
+    let mut out = Vec::with_capacity(tree.len());
+    let mut left = vec![true; tree.len()];
+    while let Some(k) = todo.pop() {
+        if std::mem::take(&mut left[k]) {
+            out.push(&tree[k]);
+            todo.extend(inner.remove(&k).unwrap_or_default());
+        }
+    }
+    // those in a circle, which no program should have
+    out.extend(left.iter().zip(tree).filter(|(l, _)| **l).map(|(_, n)| n));
+    out
+}
+
+/// Elements without a name say which text stands before them, and which one of several they are.
+fn name_neighbours(out: &mut [Item]) {
+    let mut text = String::new();
+    let mut k = 0;
+    while k < out.len() {
+        let bare = |i: &Item| i.name.is_empty() && i.about.is_empty() && (i.acts || i.field);
+        if !bare(&out[k]) {
+            let said = if out[k].text_in.is_some() { out[k].label.trim_matches('"') } else { &out[k].name };
+            if !said.is_empty() {
+                // a page must not write what looks like the rest of a line
+                text = clip(&said.replace(['"', '(', ')', '[', ']'], " "), NEAR_CAP);
+            }
+            k += 1;
+            continue;
+        }
+        let role = out[k].role.clone();
+        let many = out[k..].iter().take_while(|i| bare(i) && i.role == role && i.parent == out[k].parent).count();
+        for n in 0..many {
+            let i = &mut out[k + n];
+            if !text.is_empty() {
+                let which = if many > 1 { format!(", {} of {}", n + 1, many) } else { String::new() };
+                i.detail = format!(" (after \"{}\"{}){}", text, which, i.detail);
+            }
+        }
+        k += many;
+    }
+}
+
 /// The elements worth showing, in the order of the window.
 pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let num = |v: &Val, k: &str| v.get(k).and_then(Val::as_u64);
     let nodes: BTreeMap<u64, &Val> = tree.iter().filter_map(|n| Some((num(n, "index")?, n))).collect();
-    let name_of = |n: &Val| plain(n.get_str("name").unwrap_or(""), NAME_CAP);
+    // the bullet of a list is no part of a name
+    let name_of = |n: &Val| {
+        let name = plain(n.get_str("name").unwrap_or(""), NAME_CAP);
+        name.strip_prefix("• ").map_or(name.clone(), |n| n.trim_start().to_string())
+    };
     let mut out: Vec<Item> = Vec::new();
     let mut shown: BTreeMap<u64, usize> = BTreeMap::new();
     let mut unnamed: BTreeMap<String, usize> = BTreeMap::new();
-    for node in tree {
+    for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
         let (role, name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
@@ -156,7 +310,13 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let (primary, own) = actions(node, clickable);
         // a bullet of a page is a list item without a name: that is text
         let bullet = name.is_empty() && matches!(kind.as_str(), "list item" | "tree item");
-        let acts = own || (clickable && !bullet);
+        let range = node.get("value").and_then(|v| {
+            let f = |k: &str| v.get(k).and_then(Val::as_f64);
+            Some(Range { now: f("current").or(v.as_f64())?, min: f("minimum").unwrap_or(0.0), max: f("maximum").unwrap_or(0.0), step: f("minimum_increment").unwrap_or(0.0) })
+        });
+        // often without a name and without an action: `set_value` moves it
+        let slides = SLIDES.contains(&kind.as_str()) && node.get("value").is_some_and(|v| !matches!(v, Val::Null));
+        let acts = own || (clickable && !bullet) || slides;
         let primary = primary.filter(|_| acts);
         let editable = has("editable") && !has("read-only");
         let mut around = Vec::new();
@@ -172,6 +332,11 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             let better = worth(acts, primary.as_deref()) > worth(out[at].acts, out[at].primary.as_deref());
             if editable == out[at].editable || better == editable {
                 if !better {
+                    // the page listens on the link in a tab or an entry, and a click on it reaches what is around it, too
+                    if kind == "link" && primary.is_some() && AROUND_LINK.contains(&out[at].role.to_lowercase().as_str()) {
+                        (out[at].index, out[at].primary) = (index, primary);
+                        shown.insert(index, at);
+                    }
                     continue;
                 }
                 instead = Some(at);
@@ -209,6 +374,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let about = plain(node.get_str("description").unwrap_or(""), 60);
         let marks: Vec<&str> = [
             (field && !editable).then_some("read-only"),
+            (editable && has("multi-line")).then_some("several lines"),
             (field && has("focused")).then_some("focused"),
             (secret && !clickable).then_some("content hidden"),
             (!has("sensitive") && !has("enabled") && acts).then_some("disabled"),
@@ -228,10 +394,16 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             detail += &format!(": \"{}\"", content);
         }
         if let Some(v) = node.get("value").filter(|v| !secret && !matches!(v, Val::Null)) {
-            detail += &format!(" value {}", clip(&v.to_json(), 80));
+            // (what a field for a number says is its text already)
+            match range {
+                Some(r) if r.min < r.max => detail += &format!(" value {} ({} to {})", r.now, r.min, r.max),
+                _ => detail += &format!(" value {}", clip(&v.to_json(), 80)),
+            }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let mut item = Item { index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let kind = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
+        let content = if secret { String::new() } else { content };
+        let mut item = Item { parent: num(node, "parent_index"), bounds: bounds(node), kind, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {
@@ -246,6 +418,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             None => out.push(item),
         }
     }
+    name_neighbours(&mut out);
     out
 }
 

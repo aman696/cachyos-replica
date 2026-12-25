@@ -21,7 +21,7 @@ On Hyprland (version 0.7.73) it needs:
 
 - `computer-use-linux setup` once. It turns on the desktop's accessibility setting, through which windows are read. Apps that were open before may need a restart. Undo: `gsettings set org.gnome.desktop.interface toolkit-accessibility false`.
 - the package `wtype` for `type_text` and `press_key`; `wl-clipboard` to paste long texts. Setting a text field directly (`set_value`) works without it.
-- access to `/dev/uinput` for clicks by position. That lets every program of the user send input, so it is not recommended; named buttons and fields do not need it.
+- nothing for the mouse: kestrel has its own (see "The mouse"). Access to `/dev/uinput`, which lets every program of the user send input, is only needed for `scroll` with a wheel and is not recommended.
 
 `computer-use-linux doctor` shows what is missing. Its files have checksums but no signature. While Qwen acts, a small indicator program shows it on the screen; it ends by itself after ten idle minutes.
 
@@ -48,8 +48,8 @@ Changing something. Qwen does not get these one by one, but as the steps of one 
 |---|---|---|
 | `activate_window` | `window_id` | Brings a window to the front |
 | `click` | `window_id`, `target`, `nth` | Presses a button or another element by its name |
-| `click_ocr` | `window_id`, `target`, `nth` | Clicks a piece of text that `read_screen_ocr` found. Needs a mouse device (see "Clicking text in a picture") |
-| `set_value` | `window_id`, `target`, `value`, `nth`, `press_after` | Replaces the text of a field. Qwen is told if reading it back did not confirm the text |
+| `click_ocr` | `window_id`, `target`, `nth` | Clicks a piece of text that `read_screen_ocr` found (see "Clicking text in a picture") |
+| `set_value` | `window_id`, `target`, `value`, `nth`, `press_after` | Replaces the text of a field, or sets a list, slider, number, date or time (see "Lists, sliders, dates and times"). Qwen is told if reading it back did not confirm the text |
 | `type_text` | `window_id`, `text`, `target`, `nth`, `press_after` | Types into the field with the focus, or into `target` |
 | `press_key` | `window_id`, `key` | Presses a key or a combination |
 | `perform_action` | `window_id`, `target`, `action`, `nth` | Runs another action of an element |
@@ -79,6 +79,22 @@ The program numbers all elements of a window, and the numbers change whenever th
 
 Elements that offer an action of their own are pressed through it, without the mouse; the mouse is only the second choice.
 
+The list has the order in which things stand in the window. A button or field without a name gets a number and what it follows: `button #1 (after "Ann", 1 of 2)`.
+
+### Lists, sliders, dates and times
+
+`set_value` handles them like a text field, and kestrel reads the value back:
+
+- **A drop-down list**: `value` is the entry, or a beginning that only one entry has. If there is none, Qwen gets the entries.
+- **A slider or number field**: `value` is a number. The list of the window shows the limits: `value 10 (0 to 100)`.
+- **A date or time field of a web page**: `2026-12-31` and `14:30`, whatever order the page shows. It is filled in part by part, which takes 2 to 3 seconds.
+
+### The mouse
+
+Some elements, mostly on web pages, have no action for a click. For them and for `click_ocr` kestrel moves the mouse and presses the left button. On Hyprland it uses a virtual pointer (Wayland protocol `wlr-virtual-pointer-unstable-v1`), which needs no root and no `/dev/uinput`. The mouse pointer you see moves there and stays there. On a computer without any mouse or touchpad a program can miss the click, because it only listens once there is a pointer.
+
+Qwen names the element and never a position. Right before the button is pressed kestrel asks Hyprland whether the pointer is at the right place, the screen is not locked, and the window has not moved and has nothing floating above that place. Otherwise nothing is clicked. It also refuses if another element lies above the one that Qwen means, or if it is outside the visible part of the window.
+
 If a window's id is no longer valid, Qwen is told to list the windows again, or gets the new id.
 
 ### Reading a window again
@@ -91,6 +107,10 @@ Large windows (browsers, code editors) fill Qwen's context quickly. So kestrel r
 
 With each new question, and after the chat was compacted, a window is shown in full again, because Qwen no longer has the old list.
 
+### The first look
+
+Nearly every task began with the same request: read this window. If your question speaks of the screen (window, click, button, dialog, …) and names one open window, by its program, a word of its title or its id, kestrel reads that window before Qwen is asked. If it is not clear which one you mean, Qwen gets the list of windows. Words such as "type" or "tab" also stand in questions about code, so they only count with the name of an open program. The reading is marked like one by Qwen: a browser window counts as web text.
+
 ### Several steps at once
 
 Each message of Qwen is a pause of 1 to 4 seconds. With one tool per action it sent one action per message, whatever it was told, so it now gets one tool, `steps`, with a list of up to 25 steps for a window: all fields of a form and its button, or new tab, search, `wait_for` and `get_app_state`. kestrel runs them one after the other and reports once at the end what changed.
@@ -98,7 +118,7 @@ Each message of Qwen is a pause of 1 to 4 seconds. With one tool per action it s
 - Every step is checked like a single action and still asks if it has to (see below).
 - If a step fails, is refused or you decline it, or if a text that `wait_for` waits for does not appear, the rest is not done; only a `get_app_state` still runs, so that Qwen sees where it stands.
 - **The error says where it stopped**: which step failed, how many were done before it and how many were not run. If it does not say yet what the window shows, kestrel looks once by itself and adds it: what changed since Qwen's last reading, else the first 40 lines, or the text by OCR for a window without text. Not after a no from you, or a refused step.
-- **Each action says what changed in the picture** of the window, for example `[visual: changed 12% (center-right)]` or `[visual: no change detected]`, so that Qwen notices a click that missed. It needs Hyprland and `grim`, and takes about 0.15 s an action, or up to 0.5 s inside a list of steps if nothing changes (worked out from its measured parts). Nothing is said if the window is not visible. A film or a clock in the window counts as a change, too.
+- **Where the text tells nothing, the picture does**: if no text in the window changed after the last step, or the window has none, the result says for example `[visual: changed 12% (center-right)]` or `[visual: no change detected]`, so that Qwen notices a click that missed. It needs Hyprland and `grim`. Nothing is said if the window is not visible. A film or a clock in the window counts as a change, too.
 - `wait_for` does not count the field that Qwen has just typed into: a search word stands there long before the results do.
 
 Measured on 2026-12-23 with a made-up form (three fields and a button), from the yes to the last step: 2.9 s, before that 15.5 s with a pause at each step. Where a step depends on what a page shows, Qwen still has to read first, so a pause between pages stays.
@@ -126,9 +146,9 @@ It needs Hyprland (`hyprctl`), `grim` and RapidOCR (`kestrel setup` finds it, or
 
 With RapidOCR, `read_screen_ocr` also lists each piece of text with a number and its middle in the window, for example `[1] "Export" (x=412, y=88)`. `click_ocr`, a step like any other, clicks one of them by its number (`[1]`) or its exact text (`"Export"`).
 
-- **It asks like every other action**: the picture counts as web text, so your yes to the plan is needed first. Risky words ask by themselves, also if they were misread ("De1ete"). The question shows the text, not only the number.
+- **It asks like every other action**: the picture counts as web text, so your yes to the steps is needed first. Risky words ask by themselves, also if they were misread ("De1ete"). The question shows the text, not only the number.
 - **A position is only a number, so kestrel looks once more right before the click.** It is not done if the text and its surroundings look different by a single pixel, if more than a quarter of the window changed, if the window moved, or if a floating window may lie above the place. A text that is there several times is not guessed.
-- **It needs a mouse device.** On Hyprland `computer-use-linux` has one only with access to `/dev/uinput`, which is not recommended (see above). Without it nothing is clicked, and Qwen is told to use keys or to ask you.
+- **It needs a mouse** (see "The mouse"). Without one `click_ocr` is not offered.
 
 ### Asking about a picture
 
@@ -136,11 +156,11 @@ With RapidOCR, `read_screen_ocr` also lists each piece of text with a number and
 
 - It needs the vision model of `/see` (`KESTREL_VISION_CLI`, see the [README](../../README.md)), and is not offered without it. It runs on the CPU, or with `KESTREL_VISION_DEVICE=vulkan` on the AMD graphics chip; never on the NVIDIA card.
 - The rules of `read_screen_ocr` hold here, too: only a visible window, never a locked screen, only with enough free memory, and the answer counts as web text.
-- One call took 17 s on the graphics chip of an AMD Ryzen 7 7840HS (2026-12-24). All calls for one of your questions have 2 minutes together.
+- One call took 17 s on the graphics chip of an AMD Ryzen 7 7840HS (2026-12-24). It is offered at most twice for one of your questions, and only for a window whose text was read first.
 
 ## When kestrel asks you
 
-**One question for the whole task.** Before Qwen acts it shows a plan: all steps, and the apps it will use. One `y` covers everything in those apps until its answer is finished; your next message needs a new plan. `n` means that nothing is done.
+**One question for the whole task.** Before Qwen acts kestrel shows you its first list of steps, exactly as they will be done: every text it types and every button it presses. One `y` covers these steps and what is left of the task in that app until its answer is finished; your next message is asked about again. `n` means that nothing is done. For a task in several apps Qwen can show a plan that names them all; then that is the one question. At most 12 different steps fit into a question; a longer list is not run.
 
 It still asks by itself before:
 
@@ -149,11 +169,11 @@ It still asks by itself before:
 - anything in a terminal except scrolling and bringing it to the front: text can run commands, and so can "Paste";
 - a tool of your own servers (`mcp.toml`), once web text may be in the chat.
 
-For an app that is not in the plan, Qwen has to show a new plan. The yes covers **all** windows of an app, also those that were open before.
+For another app you are asked again. The yes covers **all** windows of an app, also those that were open before.
 
-**The risk of one yes:** a web page that Qwen reads on the way could talk it into other steps in the same app, and you are not asked again. So watch it work when a browser is part of the plan; Esc stops it. The list of button names is short and mostly English, and Enter can send a form without a button.
+**The risk of one yes:** a web page that Qwen reads on the way could talk it into other steps in the same app, and you are not asked again. So watch it work when a browser is part of the task; Esc stops it. The list of button names is short and mostly English, and Enter can send a form without a button.
 
-If Qwen acts without a plan, kestrel refuses twice and reminds it; after that it asks for each action. This is enforced once text from the web may be in the chat, until you start a new chat. It begins when:
+If Qwen sends an action outside of a list of steps, kestrel refuses twice and reminds it; after that it asks for each action. All this is enforced once text from the web may be in the chat, until you start a new chat. It begins when:
 
 - Qwen used `search`, `open` or `find`, or a `bash` command with `http`, `curl` or `wget`;
 - Qwen read a window of a browser, mail or chat program, or wants to act in one. This is decided before the action, so already the first click there needs your yes;

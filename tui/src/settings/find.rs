@@ -208,11 +208,13 @@ impl Places {
     }
 
     pub fn mouse(&self) -> State {
+        if crate::mcp::pointer_there() {
+            return State::On("kestrel's own pointer on this desktop".into());
+        }
         let dev = Path::new("/dev/uinput");
         match fs::OpenOptions::new().write(true).open(dev) {
             Ok(_) => State::On(dev.display().to_string()),
-            Err(_) if !dev.exists() => State::Missing(dev.display().to_string()),
-            Err(_) => State::ByHand(format!("{} is not open to you. Buttons by name work without it; opening it lets every program of yours send input, so it is not recommended", dev.display())),
+            Err(_) => State::Missing("a desktop that lets kestrel have a pointer, such as Hyprland. Buttons by name work without it".into()),
         }
     }
 

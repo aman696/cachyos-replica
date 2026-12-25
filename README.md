@@ -126,7 +126,7 @@ Optional: with a small embedding model, `/resume WORDS` and Qwen's own search of
 - `bash` commands have a memory limit (4 GiB) and a time limit (120 s). They protect against runaway commands, not against attacks.
 - **The dark web runs only in the VM.** There Qwen has no laptop tools, files or memory. A host check (`search/gate.py`) inspects every result.
 - **Scheduled tasks can only read.** Nobody watches them, so they get no shell, no file changes and no desktop. Their timer is off until you turn it on. Their results come from web text and can be wrong.
-- **Qwen can see and use your desktop windows** (`--no-computer-use` turns this off). Once web text is in the chat, it must show a plan first and needs your yes; pay, delete, send and install buttons and terminals ask again.
+- **Qwen can see and use your desktop windows** (`--no-computer-use` turns this off). Once web text is in the chat, it must show you its steps first and needs your yes; pay, delete, send and install buttons and terminals ask again.
 
 More: [SECURITY.md](SECURITY.md).
 
@@ -170,7 +170,7 @@ You need none of these for daily use. An empty default means "not set".
 | `KESTREL_WHISPER_CLI`, `KESTREL_WHISPER_MODEL` | `whisper-cli` on `PATH`; no model | For `/voice`: whisper.cpp's `whisper-cli` and a model such as `ggml-small-q5_1.bin` (190 MB, from Hugging Face `ggerganov/whisper.cpp`). Runs on the CPU, about 4 s for 11 s of speech |
 | `KESTREL_EMBED_SERVER`, `KESTREL_EMBED_MODEL` | | For finding by meaning: a `llama-server` and an embedding model such as `embeddinggemma-300M-Q8_0.gguf` (334 MB). Both must be set, else kestrel searches by words |
 | `KESTREL_EDIT_FORMAT` | | `hashline`: Qwen edits files by line tags instead of by exact text. An experiment, not measured yet |
-| `KESTREL_AUTO_VERIFY` | on | `off`: no second look at answers, and no reminder to run changed code. Otherwise, in laptop mode, proofs and hard maths, answers Qwen was unsure of and calculations done without a command get a check of at most 12 s (`checking answer…`, then `✓ verified` or a correction; Esc skips it). Not in chats over 12,000 characters, after web pages, in deep research, with limited tools or with MiroThinker |
+| `KESTREL_AUTO_VERIFY` | on | `off`: no second look at answers, no check of changed code by kestrel, and no reminder to run it. Otherwise, in laptop mode, proofs and hard maths, answers Qwen was unsure of and calculations done without a command get a check of at most 12 s (`checking answer…`, then `✓ verified` or a correction; Esc skips it). Not in chats over 12,000 characters, after web pages, in deep research, with limited tools or with MiroThinker |
 | `KESTREL_LEARN` | on | `off`: failures are not noted, `/learn` is refused, and Qwen does not see the rules |
 | `ASK_MODEL` | `qwen4-35b-a3b-ud-iq3_xxs` | Model name kestrel sends to the engine; only for the model it started with, not after `/model` |
 | `CACHY_ALLOW_LLAMA_SERVER` | | `1` also accepts a loopback-only `llama-server` without tools as the engine, if no model was chosen (also for the VM relay). Not needed for `--model mirothinker` |

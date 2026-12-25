@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 const STEP: Duration = Duration::from_millis(250);
 /// The picture from before an action counts for a `wait_for_change` that comes so soon after it.
 const RECENT: Duration = Duration::from_secs(15);
-/// So long may `see_window` work in one answer; a call that runs then still ends.
-const SEE_LIMIT: Duration = Duration::from_secs(120);
+/// Pictures that `see_window` may ask about in one answer: each takes many seconds.
+const SEE_MAX: u32 = 2;
 const QUESTION_MAX: usize = 600;
 
 /// How a window looked.
@@ -115,12 +115,14 @@ impl Mcp {
     pub(super) fn see_window(&mut self, server: usize, id: u64, args: &Args, cancel: &AtomicBool) -> Result<String, Fault> {
         let question = args.word("question").map(|q| clip(&q, QUESTION_MAX)).filter(|q| !q.is_empty()).ok_or("question is missing: what do you want to know about the window?")?;
         let part = args.get("crop").map(|c| fractions(Some(c)).map_err(|e| e.replacen("box", "crop", 1))).transpose()?;
-        if self.desk.seen_for >= SEE_LIMIT {
-            return Err("see_window has used its 2 minutes for this answer. Go on with what you have, and say what is unsure".into());
+        if !self.desk.tried.contains(&id) {
+            return Err("read the window with get_app_state first: that is quicker, and its text is exact. Use see_window only for what is not in it".into());
         }
-        let start = Instant::now();
+        if self.desk.seen == SEE_MAX {
+            return Err(format!("see_window was already used {} times for this answer. Go on with what you have, and say what is unsure", SEE_MAX).into());
+        }
+        self.desk.seen += 1;
         let res = self.picture(server, id, cancel, |screen, place, same| screen.see(place.area, place.scale, part, &question, same, cancel));
-        self.desk.seen_for += start.elapsed();
         let (text, place) = res?;
         keep_raw(&mut self.desk.raw, &text);
         let what = if part.is_some() { "this part of the window" } else { "this window" };

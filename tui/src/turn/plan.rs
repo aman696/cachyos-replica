@@ -2,6 +2,7 @@
 //! that the plan names, for this turn. A few things still ask one by one, because a page that Qwen reads on the way could
 //! misuse the yes: buttons that pay, delete, send or install, and typing into a terminal.
 
+use super::consent::{acts_on_window, visible};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
@@ -13,11 +14,15 @@ const STEP_CHARS: usize = 140;
 const APPS_MAX: usize = 6;
 const APP_CHARS: usize = 40;
 const PLANS_MAX: u32 = 4;
+/// A list of steps that asks by itself: lines on the screen, and characters of each text in them.
+const LINES_MAX: usize = 12;
+const TEXT_CHARS: usize = 120;
 /// Reminders to make a plan; after them each action asks by itself.
 const REMIND_MAX: u32 = 2;
 
 const RISKY: &str = "This may pay, delete, send or install something, so it is asked by itself. Allow this one action?";
 const TERMINAL: &str = "This goes into a terminal, where it can run commands, so it is asked by itself. Allow this one action?";
+const MANY: &str = "Error: too many plans in one turn. Stop here and tell the user what is done and what is open.";
 const NO: &str = "Error: the user declined the plan, so nothing was done. Do not act on the screen now and do not make another plan. Ask the user what to do instead.";
 
 /// What to do with an action on the screen.
@@ -40,9 +45,32 @@ pub(super) struct Plan {
 
 pub(super) fn tool_def() -> Val {
     json::parse(
-        r#"{"type":"function","function":{"name":"plan","description":"Show the user what you will do on the screen and get one approval for all of it. Call it once, before your first action in a window; afterwards do the steps without asking. Call it again only if you need another app.","parameters":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"description":"All steps in order, one short sentence each (at most 10), with the text you will type and the buttons you will press."},"apps":{"type":"array","items":{"type":"string"},"description":"Every app whose windows you will use, as list_windows names it (app_id), or the program's name if it is not open yet."}},"required":["steps","apps"]}}}"#,
+        r#"{"type":"function","function":{"name":"plan","description":"Only for a task in several apps: show the user what you will do on the screen and get one approval for all of it. For one app call steps at once, which asks by itself.","parameters":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"description":"All steps in order, one short sentence each (at most 10), with the text you will type and the buttons you will press."},"apps":{"type":"array","items":{"type":"string"},"description":"Every app whose windows you will use, as list_windows names it (app_id), or the program's name if it is not open yet."}},"required":["steps","apps"]}}}"#,
     )
     .expect("valid JSON")
+}
+
+/// One step in words, for the user. Nothing in it is hidden: a text that is cut says so.
+fn said(c: &ToolCall) -> String {
+    let args = json::parse(&c.arguments).unwrap_or(Val::Null);
+    let arg = |k: &str| args.get(k).filter(|v| !matches!(v, Val::Null)).map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string));
+    let cut = |s: String| {
+        let (s, n) = (visible(&s), s.chars().count());
+        if s.chars().count() > TEXT_CHARS { format!("{} [... {} characters in total]", s.chars().take(TEXT_CHARS).collect::<String>(), n) } else { s }
+    };
+    let on = |word: &str| arg("target").map_or(String::new(), |t| format!(" {}{}{}", word, cut(t), arg("nth").map_or(String::new(), |n| format!(" (number {})", cut(n)))));
+    let then = arg("press_after").map_or(String::new(), |k| format!(", then press {}", cut(k)));
+    let quoted = |k: &str| format!("\"{}\"", cut(arg(k).unwrap_or_default()));
+    match c.name.as_str() {
+        "click" => format!("Click{}", on("")),
+        crate::mcp::CLICK_OCR => format!("Click the text{} \"{}\"", on(""), cut(arg("text there").unwrap_or_default())),
+        "set_value" => format!("Set{} to {}{}", on(""), quoted("value"), then),
+        "type_text" => format!("Type {}{}{}", quoted("text"), on("into "), then),
+        "press_key" => format!("Press {}", cut(arg("key").unwrap_or_default())),
+        "scroll" => format!("Scroll {}{}", cut(arg("direction").unwrap_or_default()), on("in ")),
+        "activate_window" => "Bring the window to the front".into(),
+        other => format!("{} {}{}", other, cut(arg("action").unwrap_or_default()), on("on ")),
+    }
 }
 
 fn letters(s: &str) -> String {
@@ -82,10 +110,10 @@ fn risky_button(target: &str) -> bool {
     risky(target) || risky(&sanitize::clean(&target.replace(unseen, "")))
 }
 
-/// `button #1`: an element that only has a number in the list.
+/// `button #1`: an element that only has a number in the list. In quotes it is a name, as in `page tab "Tab #3"`.
 fn unnamed(c: &ToolCall) -> bool {
     let target = json::parse(&c.arguments).ok().and_then(|a| a.get_str("target").map(str::to_string)).unwrap_or_default();
-    target.split_whitespace().any(|w| w.strip_prefix('#').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())))
+    target.split('"').step_by(2).flat_map(str::split_whitespace).any(|w| w.strip_prefix('#').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 /// Shift+Delete, in any spelling.
@@ -103,7 +131,7 @@ impl Plan {
         }
         self.shown += 1;
         if self.shown > PLANS_MAX {
-            return Err("Error: too many plans in one turn. Stop here and tell the user what is done and what is open.".into());
+            return Err(MANY.into());
         }
         let args = json::parse(&c.arguments).unwrap_or(Val::Null);
         let list = |k: &str| -> Vec<String> {
@@ -123,6 +151,38 @@ impl Plan {
         }
         let lines: Vec<String> = steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s)).collect();
         Ok((format!("Qwen's plan. One yes covers all steps, only in these apps: {}\n\n{}", apps.join(", "), lines.join("\n")), apps))
+    }
+
+    /// The question for a list of steps in a window that no plan covers yet: the steps exactly as they will be done, so no
+    /// plan has to be written first. None: nothing to ask here (covered, or nothing in it acts). Err is for Qwen.
+    pub(super) fn propose_steps(&mut self, list: &[ToolCall], app: &str, window: &str) -> Option<Result<String, String>> {
+        if self.declined {
+            return Some(Err(NO.into()));
+        }
+        let mut lines: Vec<(String, usize)> = Vec::new();
+        for line in list.iter().filter(|c| acts_on_window(&c.name)).map(said) {
+            match lines.last_mut().filter(|l| l.0 == line) {
+                Some(l) => l.1 += 1,
+                None => lines.push((line, 1)),
+            }
+        }
+        if lines.is_empty() || self.covers(app) {
+            return None;
+        }
+        if lines.len() > LINES_MAX {
+            return Some(Err(format!("Error: these steps do not fit on the screen, so the user was not asked and nothing was done. At most {} at once: send the first ones now and the rest after them.", LINES_MAX)));
+        }
+        self.shown += 1;
+        if self.shown > PLANS_MAX {
+            return Some(Err(MANY.into()));
+        }
+        let times = |n: usize| if n > 1 { format!(" ({} times)", n) } else { String::new() };
+        let lines: Vec<String> = lines.iter().enumerate().map(|(i, (l, n))| format!("{}. {}{}", i + 1, l, times(*n))).collect();
+        Some(Ok(format!("Qwen wants to do this in {}. One yes covers it and what is left of your task in {}:\n\n{}", visible(window), visible(app), lines.join("\n"))))
+    }
+
+    fn covers(&self, app: &str) -> bool {
+        self.apps.iter().any(|a| same_app(a, app))
     }
 
     /// The user's answer: returns the line for the screen and the result for Qwen.
@@ -157,7 +217,7 @@ impl Plan {
         if self.declined {
             return Verdict::Refuse(NO.into());
         }
-        let covered = app.is_some_and(|id| self.apps.iter().any(|a| same_app(a, id)));
+        let covered = app.is_some_and(|id| self.covers(id));
         if !covered {
             self.reminded += 1;
             if self.reminded > REMIND_MAX {
@@ -167,9 +227,9 @@ impl Plan {
                 None if self.apps.is_empty() => {
                     "Error: not done, there is no such window (any more), or it is not known yet. Call list_windows for its id now, then try again. If it is still unknown, call plan first.".into()
                 }
-                _ if self.apps.is_empty() => "Error: not done yet. First call plan with all your steps and apps; after the user's yes, do this again.".into(),
+                _ if self.apps.is_empty() => "Error: not done yet, the user has to agree first. Send this and all steps after it in one call of steps: the user is then asked once.".into(),
                 None => "Error: not done, this window is not known yet. Call list_windows, then try again.".into(),
-                Some(id) => format!("Error: not done. The approved plan is for {}, but this window belongs to {}. Use the right window, or call plan again with the new steps.", self.apps.join(", "), sanitize::clean(id)),
+                Some(id) => format!("Error: not done. The approved plan is for {}, but this window belongs to {}. Use the right window, or send the steps for this one in a call of steps of their own: the user is then asked.", self.apps.join(", "), sanitize::clean(id)),
             });
         }
         self.reminded = 0;
@@ -248,7 +308,7 @@ mod tests {
         assert_eq!(p.check(&call("scroll", r#"{"direction":"down","target":"Delete"}"#), Some("foot")), Verdict::Go);
         assert!(matches!(p.check(&call("scroll", r#"{"direction":"down"}"#), Some("other")), Verdict::Refuse(_)), "the plan is still needed");
         p.reminded = 0;
-        assert!(matches!(p.check(&click("1"), Some("org.gnome.Calculator")), Verdict::Refuse(e) if e.contains("call plan again")));
+        assert!(matches!(p.check(&click("1"), Some("org.gnome.Calculator")), Verdict::Refuse(e) if e.contains("steps of their own")));
         assert!(matches!(p.check(&click("1"), None), Verdict::Refuse(e) if e.contains("list_windows")));
         assert!(matches!(p.check(&click("1"), None), Verdict::Ask(_)), "never without a question");
     }
@@ -264,6 +324,34 @@ mod tests {
         }
         p.answered(false, vec!["zen".into()]);
         assert!(p.propose(&call(NAME, CALC)).is_err() && matches!(p.check(&call("click", "{}"), Some("zen")), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn steps_are_shown_as_they_will_be_done() {
+        let list = |json: &str| super::super::steps::apart(&call("steps", &format!(r#"{{"window_id":1,"steps":[{}]}}"#, json))).unwrap();
+        let ask = |p: &mut Plan, json: &str| p.propose_steps(&list(json), "zen", "zen \"Shop\"");
+        let mut p = Plan::default();
+        let q = ask(&mut p, r#"{"do":"set_value","target":"Name","value":"a\u200bb","press_after":"Return"},{"do":"click","target":"OK","nth":2},{"do":"wait_for","text":"done"},
+            {"do":"press_key","key":"Tab"},{"do":"press_key","key":"Tab"},{"do":"type_text","text":"hi","target":"To"}"#).unwrap().unwrap();
+        assert!(q.starts_with("Qwen wants to do this in zen \"Shop\". One yes covers it and what is left of your task in zen:"), "{}", q);
+        assert!(q.ends_with("1. Set Name to \"a\\u{200b}b\", then press Return\n2. Click OK (number 2)\n3. Press Tab (2 times)\n4. Type \"hi\" into To"), "{}", q);
+        assert!(p.apps.is_empty(), "asked is not approved");
+        // a long text is cut, and that shows
+        assert!(ask(&mut p, &format!(r#"{{"do":"type_text","text":"{}"}}"#, "x".repeat(500))).unwrap().unwrap().contains("[... 500 characters in total]"));
+        // only looking: no question; too many to see: none either, and nothing is done
+        assert!(ask(&mut p, r#"{"do":"get_app_state"}"#).is_none());
+        let many: Vec<String> = (0..13).map(|i| format!(r#"{{"do":"click","target":"b{}"}}"#, i)).collect();
+        assert!(ask(&mut p, &many.join(",")).unwrap().unwrap_err().contains("nothing was done"));
+        p.answered(true, vec!["zen".into()]);
+        assert!(ask(&mut p, r#"{"do":"click","target":"OK"}"#).is_none(), "the app is covered");
+        assert_eq!(p.check(&call("click", r#"{"target":"Buy"}"#), Some("zen")), Verdict::Ask(RISKY), "a risky one still asks by itself");
+        p.answered(false, vec!["zen".into()]);
+        assert!(ask(&mut p, r#"{"do":"click","target":"OK"}"#).unwrap().is_err(), "a no is a no");
+        let mut p = Plan::default();
+        for _ in 0..PLANS_MAX {
+            assert!(ask(&mut p, r#"{"do":"click","target":"OK"}"#).unwrap().is_ok());
+        }
+        assert!(ask(&mut p, r#"{"do":"click","target":"OK"}"#).unwrap().unwrap_err().contains("too many"));
     }
 
     #[test]
@@ -283,7 +371,7 @@ mod tests {
         };
         // forgotten at first: Qwen is told, the user is not asked for the single click
         let (asked, reqs) = run(vec![look(), click(), plan(), click(), click(), click(), done("a", 0)], Some(true));
-        assert!(asked.len() == 1 && asked[0].contains("1. Press Go three times") && reqs.contains("First call plan"), "{:?}", asked);
+        assert!(asked.len() == 1 && asked[0].contains("1. Press Go three times") && reqs.contains("the user has to agree first"), "{:?}", asked);
         assert_eq!(clicks(), 3);
         // no: nothing is done, and no further question
         let (asked, _) = run(vec![look(), plan(), click(), plan(), click(), done("a", 0)], Some(false));
@@ -322,6 +410,8 @@ mod tests {
         assert_eq!(p.check_shown(&c, Some("files"), Some("button #1 Back".into())), Verdict::Go);
         assert_eq!(p.check_shown(&c, Some("files"), None), Verdict::Ask(RISKY), "nobody knows what it does");
         assert_eq!(p.check_shown(&call("click", r#"{"target":"Back"}"#), Some("files"), None), Verdict::Go);
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"page tab \"Tab #3\""}"#), Some("files"), None), Verdict::Go, "a name with a number");
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"button #3 \"x\""}"#), Some("files"), None), Verdict::Ask(RISKY));
         for (key, v) in [("shift+Delete", Verdict::Ask(RISKY)), ("Shift + Del", Verdict::Ask(RISKY)), ("Delete", Verdict::Go), ("ctrl+c", Verdict::Go)] {
             assert_eq!(p.check(&call("press_key", &format!(r#"{{"key":"{}"}}"#, key)), Some("files")), v, "{}", key);
         }

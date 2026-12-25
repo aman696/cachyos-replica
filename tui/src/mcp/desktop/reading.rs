@@ -17,6 +17,8 @@ pub(super) const LATE: Duration = Duration::from_millis(180);
 pub(super) const FRESH: Duration = Duration::from_secs(8);
 /// Most readings until a window has come to rest after several actions.
 const REST_MAX: usize = 5;
+pub(super) const NOTHING: &str = "Nothing visible changed in the window.";
+pub(super) const NO_TEXT: &str = "This window shows no text to programs.";
 const WAIT_STEP: Duration = Duration::from_millis(300);
 const WAIT_LINES: usize = 20;
 /// Elements of a window that are read; web pages have thousands.
@@ -28,6 +30,8 @@ pub(super) struct Reading {
     pub(super) window: u64,
     pub(super) snapshot: Val,
     pub(super) items: Vec<Item>,
+    /// Width and height of the window in the units of its elements.
+    pub(super) size: Option<(f64, f64)>,
     at: Instant,
     /// A web page: there the action "activate" of a field only gives it the focus.
     pub(super) web: bool,
@@ -136,7 +140,7 @@ impl Mcp {
         let web = tree.iter().filter_map(|n| n.get("actions").and_then(Val::as_arr)).flatten();
         let web = web.filter_map(|a| a.as_str().or_else(|| a.get_str("name"))).any(|a| matches!(a, "clickAncestor" | "jump"));
         let snapshot = state.get("snapshot_id").cloned().unwrap_or(Val::Null);
-        Ok(Reading { window: id, snapshot, items: items(tree), at: Instant::now(), web, touched: false, stale: false })
+        Ok(Reading { window: id, snapshot, items: items(tree), size: super::super::screen::window_size(tree), at: Instant::now(), web, touched: false, stale: false })
     }
 
     /// Tell what is different in the window since before the action, or since before the first one of a batch. `tree`:
@@ -188,8 +192,8 @@ impl Mcp {
                 // the effect may be a window of its own, for example a dialog
                 let opened = self.opened(server, id, matches!(changed, Some(None)), cancel);
                 let seen = match changed {
-                    _ if blind => format!("This window shows no text to programs.{}", if self.desk.reads_screen() { super::ocr::HINT } else { "" }),
-                    Some(c) => c.unwrap_or_else(|| "Nothing visible changed in the window.".into()),
+                    _ if blind => format!("{}{}", NO_TEXT, if self.desk.reads_screen() { super::ocr::HINT } else { "" }),
+                    Some(c) => c.unwrap_or_else(|| NOTHING.into()),
                     None => "Read the window with get_app_state to see the effect.".into(),
                 };
                 match opened {

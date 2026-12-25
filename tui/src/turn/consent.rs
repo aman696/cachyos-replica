@@ -243,7 +243,7 @@ pub(super) fn has_link(s: &str) -> bool {
 
 /// One line in which nothing is hidden: characters that are not seen, or that change how the rest looks, become codes.
 /// (Removing them, as `sanitize` does, would hide from the user what is really typed.)
-fn visible(s: &str) -> String {
+pub(super) fn visible(s: &str) -> String {
     let odd = |c: char| c.is_control() || crate::sanitize::is_hidden(c);
     s.chars().map(|c| if odd(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }

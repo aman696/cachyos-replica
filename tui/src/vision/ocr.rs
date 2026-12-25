@@ -339,6 +339,9 @@ pub struct ScreenOcr {
     /// Can it read text, and describe a picture? Looked up once: the tools that Qwen is offered must stay the same.
     pub reads: bool,
     pub sees: bool,
+    /// Can kestrel move the mouse itself, or else the program for windows? That one only through this device.
+    pub pointer: bool,
+    pub mouse: bool,
 }
 
 /// What a picture of a window says.
@@ -360,6 +363,11 @@ impl ScreenRead {
     }
 }
 
+/// Its helper has the device for it.
+fn ydotool_runs() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::os::unix::net::UnixStream::connect(PathBuf::from(d).join(".ydotool_socket")).is_ok())
+}
+
 impl ScreenOcr {
     /// None unless this is Hyprland and its programs are there.
     pub fn find() -> Option<ScreenOcr> {
@@ -370,9 +378,18 @@ impl ScreenOcr {
         Some(ScreenOcr::with(Tools::find(), prog("grim")?, prog("hyprctl")?))
     }
 
+    /// The real screen, for the tests that need a desktop and that nobody runs by accident.
+    #[cfg(test)]
+    pub fn live() -> Option<ScreenOcr> {
+        std::env::var_os("KESTREL_LIVE_SCREEN")?;
+        Some(ScreenOcr { pointer: crate::mcp::pointer_there(), ..ScreenOcr::with(Tools::find(), "/usr/bin/grim".into(), "/usr/bin/hyprctl".into()) })
+    }
+
     fn with(tools: Tools, grim: PathBuf, hyprctl: PathBuf) -> ScreenOcr {
         let (reads, sees) = (tools.can(Reader::Text).is_ok(), tools.ready(&tools.vision).is_ok());
-        ScreenOcr { tools, grim, hyprctl, reads, sees }
+        let pointer = crate::mcp::pointer_there();
+        let mouse = cfg!(test) || pointer || std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok() || ydotool_runs();
+        ScreenOcr { tools, grim, hyprctl, reads, sees, pointer, mouse }
     }
 
     /// Does its reader tell where the text is?

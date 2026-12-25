@@ -1,6 +1,6 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
-use super::edits::{Edits, RUN_A_CHECK};
+use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::guard::{LoopGuard, REPEATED};
@@ -111,7 +111,7 @@ impl ChatTurn<'_> {
     }
 
     /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
-    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>) -> Result<Option<String>, String> {
+    fn check_reply(&mut self, text: &str, last: bool, unread: &dyn Fn(&str) -> Vec<String>, tools: &mut Tools) -> Result<Option<String>, String> {
         let mut text = text.trim().to_string();
         if text.is_empty() {
             if self.cancel.load(Ordering::SeqCst) {
@@ -151,6 +151,13 @@ impl ChatTurn<'_> {
             let _ = self.tx.send(TurnEvent::Token(note.clone()));
             text.push_str(note.trim_end());
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) {
+            match self.own_check(&text, tools) {
+                Some(true) => return Ok(Some(text)),
+                Some(false) => return Ok(None),
+                None => {}
+            }
+        }
         if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask(&text) {
             let _ = self.tx.send(TurnEvent::Retract);
             let _ = self.tx.send(TurnEvent::Activity("code changed without a check; asking Qwen to run one".into()));
@@ -159,6 +166,34 @@ impl ChatTurn<'_> {
             return Ok(None);
         }
         Ok(Some(text))
+    }
+
+    /// Changed code that was not run: kestrel runs the project's usual check. Some(true): it passed, so the answer stands.
+    /// Some(false): it failed, and Qwen has to go on. None: there is no such check, or it said nothing.
+    fn own_check(&mut self, answer: &str, tools: &mut Tools) -> Option<bool> {
+        // in a chat that downloaded files a check could run them, and there the user is only asked for commands that name one
+        if !super::lock(&super::consent::WEB_SEEN).downloads.is_empty() {
+            return None;
+        }
+        let top = self.cfg.work_dir();
+        let agent = crate::agent::Agent::new(top.clone());
+        let command = self.edits.own_check(|p| agent.path(p), &top)?;
+        let c = engine::ToolCall { id: format!("check{}", self.msgs.len()), name: "bash".into(), arguments: json::Val::Obj([("command".to_string(), json::Val::Str(command))].into()).to_json() };
+        let _ = self.tx.send(TurnEvent::Activity("code changed: kestrel runs the project's check".into()));
+        let result = self.run_call(&c, false, tools);
+        if self.cancel.load(Ordering::SeqCst) || !super::own_check::says_something(&result) {
+            return None;
+        }
+        if !result.starts_with("Error") {
+            return Some(true);
+        }
+        let _ = self.tx.send(TurnEvent::Retract);
+        self.msgs.push(crate::web::assistant_calls_msg(answer, std::slice::from_ref(&c)));
+        self.msgs.push(crate::web::tool_result_msg(&c, &result));
+        self.msgs.push(engine::msg("user", CHECK_FAILED));
+        self.did.note(&c, &result);
+        self.edits.keep(answer);
+        Some(false)
     }
 
     /// Run the calls of one message. Each gets exactly one result, also those that are not run.
@@ -204,6 +239,13 @@ impl ChatTurn<'_> {
                 return Ok(why);
             }
         };
+        let (label, no) = tools(c, false, self.cancel);
+        if !label.is_empty() {
+            let _ = self.tx.send(TurnEvent::Activity(label));
+        }
+        if no.starts_with("Error") {
+            return Ok(no);
+        }
         let results = self.run_row(&list, tools)?;
         let lines: Vec<String> = results.iter().enumerate().map(|(i, r)| format!("{}. {}", i + 1, r)).collect();
         let Some(bad) = results.iter().position(|r| r.starts_with("Error")) else { return Ok(lines.join("\n")) };
@@ -296,7 +338,7 @@ impl ChatTurn<'_> {
 }
 
 /// Chat mode: Qwen answers directly and calls tools itself (at most CHAT_MAX_STEPS tool steps). `mcp`: definitions of the
-/// tools from MCP servers.
+/// tools from MCP servers. `first`: calls that kestrel makes itself before Qwen is asked, because Qwen would begin with them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_chat(
     cfg: &Config,
@@ -307,6 +349,7 @@ pub(super) fn run_chat(
     tools: &mut Tools,
     unread: &dyn Fn(&str) -> Vec<String>,
     mcp: &[json::Val],
+    first: &[engine::ToolCall],
 ) -> Result<(RouteDecision, String), String> {
     let mut msgs = chat_msgs(cfg, history);
     let turn_start = msgs.len(); // where the current prompt is
@@ -356,6 +399,10 @@ pub(super) fn run_chat(
         notice: Notice::default(),
         read_since: None,
     };
+    if !first.is_empty() {
+        turn.msgs.push(crate::web::assistant_calls_msg("", first));
+        turn.run_calls(first, tools)?;
+    }
     let mut qwen = Asking { defs: defs.as_ref(), forward: &mut forward, used: &used, written: &written };
     let check = may_check.then_some(prompt);
     let text = ask_until_done(&mut turn, &mut qwen, tools, unread, check).or_else(|e| turn.edits.first_answer(tx).ok_or(e));
@@ -398,7 +445,7 @@ fn ask_until_done(
             .map_err(|e| if e == "timed out" { format!("Qwen reply timed out after {}s", REPLY_SECS) } else { e })?;
         let (text, calls) = (reply.answer, reply.calls);
         if calls.is_empty() {
-            let Some(text) = turn.check_reply(&text, last, unread)? else { continue };
+            let Some(text) = turn.check_reply(&text, last, unread, tools)? else { continue };
             let whole = turn.rewrites == 0 && !last && qwen.written.get() < ANSWER_MAX + think.budget();
             let Some(prompt) = check.filter(|_| whole) else { return Ok(text) };
             let unsure = reply.confidence.is_some_and(|c| c.low_confidence());
@@ -437,7 +484,7 @@ mod tests {
         let res = run_chat(&cfg, "rbi rate?", &[], &AtomicBool::new(false), &tx, &mut |c, _, _| {
             seen.push(c.name.clone());
             ("⌕ search \"rbi rate\"".into(), "1. RBI — https://rbi.org.in/".into())
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         drop(tx);
         assert_eq!(res.unwrap().1, "It is 5.25% [1].");
         assert_eq!(seen, vec!["search"]);
@@ -491,7 +538,7 @@ mod tests {
         run_chat(&cfg, "go", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             ran = true;
             ("".into(), "".into())
-        }, &|_| Vec::new(), &[])
+        }, &|_| Vec::new(), &[], &[])
         .unwrap();
         drop(tx);
         assert!(!ran, "half a call is never run");
@@ -505,7 +552,7 @@ mod tests {
             let port = mock_server(replies.into_iter().map(|r| done(r, 0)).collect());
             let (tx, rx) = mpsc::channel();
             let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
-            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("".into(), "".into()), &bad, &[]);
+            let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("".into(), "".into()), &bad, &[], &[]);
             drop(tx);
             (res.unwrap().1, rx.into_iter().filter(|e| matches!(e, TurnEvent::Retract)).count())
         };
@@ -588,7 +635,7 @@ mod tests {
             run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |c, more, _| {
                 ran.push((c.name.clone(), more));
                 ("".into(), if c.arguments.contains(bad) { "Error: no".into() } else { "done".into() })
-            }, &|_| Vec::new(), &[])
+            }, &|_| Vec::new(), &[], &[])
             .unwrap();
             let sent = json::parse(&log.lock().unwrap()[1]).unwrap();
             let results: Vec<(String, String)> = sent.get("messages").unwrap().as_arr().unwrap().iter().filter(|m| m.get_str("role") == Some("tool"))
@@ -632,7 +679,7 @@ mod tests {
         let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("a".into(), format!("r{}", n))
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         assert_eq!(n, CHAT_MAX_STEPS);
         assert!(res.is_err());
     }
@@ -660,7 +707,7 @@ mod tests {
         let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
             n += 1;
             ("$ make x ✗".into(), format!("Error: no rule  in 0.{}s\n[exit code 2]", n))
-        }, &|_| Vec::new(), &[]);
+        }, &|_| Vec::new(), &[], &[]);
         drop(tx);
         assert_eq!((n, res.unwrap().1.as_str()), (3, "I am stuck."));
         assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("↻ bash") && a.contains("not run again"))).count(), 2);

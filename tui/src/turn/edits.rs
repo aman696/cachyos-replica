@@ -1,9 +1,11 @@
-//! Changed code that nobody ran: Qwen is told once per turn to run a check before it ends with an answer.
+//! Changed code that nobody ran: before the turn ends with an answer kestrel runs the project's usual check itself. If it
+//! fails, Qwen gets the output and goes on; if there is no usual check, Qwen is told once per turn to run one.
 
 use super::TurnEvent;
 use crate::engine::ToolCall;
 use crate::json;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
@@ -11,6 +13,10 @@ const CODE: &[&str] = &["rs", "py", "c", "h", "cpp", "hpp", "go", "ts", "tsx", "
 
 pub(super) const RUN_A_CHECK: &str = "(kestrel: You edited code without running a check. Run the fastest relevant check or test with bash now, or say why it \
     cannot be run, then give your complete final answer. Do not mention this remark.)";
+pub(super) const CHECK_FAILED: &str = "(kestrel ran the usual check of this project after your changes, and it failed: see the result above. If your change caused \
+    it, fix the cause; if it failed before your change or for another reason, say so. Then give your complete final answer. Do not mention this remark.)";
+/// Checks that kestrel runs itself in one turn.
+const OWN_MAX: u32 = 3;
 /// Stands under the first answer if steps followed it but no other answer.
 const OLDER: &str = "\n\n(This answer was written before the last steps of this turn; their results are not in it.)";
 
@@ -49,8 +55,12 @@ fn forbids_running(own: &str) -> bool {
     })
 }
 
+fn path_of(c: &ToolCall) -> Option<String> {
+    json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| p.trim().to_string()))
+}
+
 pub(super) fn is_code(c: &ToolCall) -> bool {
-    let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| p.trim().to_string()));
+    let path = path_of(c);
     let ext = path.as_deref().and_then(|p| Path::new(p).extension()).map(|e| e.to_string_lossy().to_lowercase());
     ext.is_some_and(|e| CODE.contains(&e.as_str()))
 }
@@ -67,6 +77,9 @@ pub(super) struct Edits {
     /// May Qwen still be told?
     may_ask: bool,
     unchecked: bool,
+    /// The files of that code, as Qwen named them.
+    files: BTreeSet<String>,
+    own: u32,
     first: Option<String>,
     /// Were tools called after `first`?
     went_on: bool,
@@ -74,16 +87,31 @@ pub(super) struct Edits {
 
 impl Edits {
     pub(super) fn new(own_words: &str) -> Edits {
-        Edits { may_ask: auto_verify() && !forbids_running(own_words), unchecked: false, first: None, went_on: false }
+        Edits { may_ask: auto_verify() && !forbids_running(own_words), unchecked: false, files: BTreeSet::new(), own: 0, first: None, went_on: false }
     }
 
     pub(super) fn note(&mut self, c: &ToolCall, result: &str) {
         self.went_on |= self.first.is_some();
         match c.name.as_str() {
-            "write" | "edit" if !result.starts_with("Error") => self.unchecked |= is_code(c),
+            "write" | "edit" if !result.starts_with("Error") && is_code(c) => {
+                self.unchecked = true;
+                self.files.extend(path_of(c));
+            }
             "bash" | "pty_open" | "pty_send" if ran(result) => self.unchecked = false,
             _ => {}
         }
+    }
+
+    /// The check that kestrel runs itself now, for the code that was changed and not run since. `path`: the full path of a
+    /// file as Qwen named it; `top`: the folder the user works in.
+    pub(super) fn own_check(&mut self, path: impl Fn(&str) -> PathBuf, top: &Path) -> Option<String> {
+        if !self.may_ask || !self.unchecked || self.own == OWN_MAX {
+            return None;
+        }
+        let files: Vec<PathBuf> = self.files.iter().map(|f| path(f)).collect();
+        let command = super::own_check::command(&files, top)?;
+        self.own += 1;
+        Some(command)
     }
 
     /// Qwen wants to end with `answer`: must it run a check first? True at most once; the answer is kept.
@@ -94,6 +122,11 @@ impl Edits {
             self.first = Some(answer.to_string());
         }
         ask
+    }
+
+    /// Keep an answer that was taken back after a failed check, and count what is changed from now on as not run.
+    pub(super) fn keep(&mut self, answer: &str) {
+        self.first = Some(answer.to_string());
     }
 
     /// The check was asked for and nothing came of it: no step and no text.
@@ -121,7 +154,6 @@ mod tests {
     use super::*;
     use crate::engine::testutil::{mock_server, mock_server_log, sse_delta};
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
@@ -170,6 +202,33 @@ mod tests {
         // it runs the check, edits again and does not check that: not told twice
         let r = run("add x", vec![write(&d, "a.py"), done("Added.", 0), tool("bash", BASH, 0), write(&d, "b.py"), done("Final.", 0)]);
         assert_eq!((r.answer.as_str(), r.told), ("Final.", 1));
+    }
+
+    #[test]
+    fn kestrel_runs_the_usual_check_itself() {
+        let d = dir("own");
+        fs::write(d.join("test_x.py"), "import unittest, x\nclass T(unittest.TestCase):\n    def test(self): self.assertEqual(x.f(), 2)\n").unwrap();
+        let put = |body: &str| tool("write", &format!(r#"{{"path":"{}","content":"def f():\n    return {}\n"}}"#, d.join("x.py").display(), body), 0);
+        let go = |replies: Vec<Reply>, prompt: &str| {
+            let (port, log) = mock_server_log(replies);
+            let cfg = Config { port, model: "m".into(), chat: true, cwd: Some(d.clone()), ..Default::default() };
+            let evs = events(&cfg, prompt, &[]);
+            let answer = if let Some(TurnEvent::Finished { answer, .. }) = evs.last() { answer.clone() } else { panic!("{:?}", evs) };
+            let ran = evs.iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.starts_with("code changed: kestrel runs"))).count();
+            let log = log.lock().unwrap().clone();
+            (answer, ran, log)
+        };
+        // it passes: no further request
+        let (a, ran, log) = go(vec![put("2"), done("Added.", 0)], "add x");
+        assert_eq!((a.as_str(), ran, log.len()), ("Added.", 1, 2));
+        // it fails: Qwen sees why, and its fix is checked again
+        let (a, ran, log) = go(vec![put("3"), done("Added.", 0), put("2"), done("Fixed.", 0)], "add x");
+        assert_eq!((a.as_str(), ran, log.len()), ("Fixed.", 2, 4));
+        assert!(log[2].contains("AssertionError") && log[2].contains("it failed: see the result above") && !log[2].contains("without running a check"), "{}", log[2]);
+        // not for ever, and not against the user's word
+        let (_, ran, _) = go(vec![put("3"), done("a", 0), put("4"), done("b", 0), put("5"), done("c", 0), put("6"), done("d", 0), done("e", 0)], "add x");
+        assert_eq!(ran, 3);
+        assert_eq!(go(vec![put("3"), done("Added.", 0)], "add x, but do not run it").1, 0);
     }
 
     #[test]

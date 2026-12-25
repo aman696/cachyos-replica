@@ -4,7 +4,9 @@
 //!
 //! - `definitions`: what Qwen is offered
 //! - `actions`: the changing tools
+//! - `fill`: values for lists, sliders, numbers, dates and times
 //! - `paste`: long text by the clipboard
+//! - `pointer`: a mouse, where Hyprland lets kestrel have one
 //! - `reading`: what is in a window
 //! - `delta`: a window that is read again gives only what is different
 //! - `ocr`: what a picture of a window says, for one that offers no text, and clicks on it
@@ -15,8 +17,10 @@ mod actions;
 mod definitions;
 mod delta;
 mod eyes;
+mod fill;
 mod ocr;
 mod paste;
+pub mod pointer;
 mod reading;
 #[cfg(test)]
 mod tests;
@@ -33,7 +37,6 @@ use definitions::takes;
 use reading::{keep_raw, Reading, SETTLE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 pub use delta::is_unchanged;
 pub use ocr::HINT;
 
@@ -83,8 +86,10 @@ pub(super) struct Desk {
     boxes: Option<ocr::Boxes>,
     /// How a window looked before the last action in it.
     before: Option<eyes::Look>,
-    /// Time that `see_window` took in this turn.
-    seen_for: Duration,
+    /// Pictures that `see_window` asked about in this turn.
+    seen: u32,
+    /// Windows whose text Qwen asked for in this turn, whether there was any or not.
+    tried: BTreeSet<u64>,
 }
 
 impl Desk {
@@ -100,7 +105,7 @@ impl Desk {
     pub(super) fn can(&self, tool: &str, clicks: bool) -> bool {
         match tool {
             READ_OCR => self.reads_screen(),
-            CLICK_OCR => clicks && self.screen.as_ref().is_some_and(|s| s.reads && s.boxes()),
+            CLICK_OCR => clicks && self.screen.as_ref().is_some_and(|s| s.mouse && s.reads && s.boxes()),
             WAIT_CHANGE => self.screen.is_some(),
             SEE => self.screen.as_ref().is_some_and(|s| s.sees),
             _ => true,
@@ -206,7 +211,8 @@ impl Mcp {
     /// numbers of boxes are gone.
     pub fn new_turn(&mut self) {
         self.desk.shown.clear();
-        (self.desk.boxes, self.desk.before, self.desk.seen_for) = (None, None, Duration::ZERO);
+        (self.desk.boxes, self.desk.before, self.desk.seen) = (None, None, 0);
+        self.desk.tried.clear();
     }
 
     /// All text that the last call read from the screen, also what was left out of its result.
@@ -267,6 +273,9 @@ impl Mcp {
             return if failed(&res) { Err(Fault::Mine(out)) } else { Ok(out) };
         }
         let id = args.get("window_id").and_then(whole).ok_or("window_id is missing: take it from list_windows")?;
+        if matches!(tool, "get_app_state" | READ_OCR) {
+            self.desk.tried.insert(id);
+        }
         match tool {
             "get_app_state" => {
                 let find = args.word("find").unwrap_or_default();
@@ -302,8 +311,14 @@ impl Mcp {
             WAIT_CHANGE => self.wait_for_change(server, id, args, cancel),
             SEE => self.see_window(server, id, args, cancel),
             _ => {
-                let before = self.look(id, cancel);
+                // a picture costs time, so only where text may not tell: for the last of a row, or in a window without text
+                let blind = self.desk.last.as_ref().is_some_and(|l| l.window == id && l.items.is_empty());
+                let before = if blind || !more { self.look(id, cancel) } else { None };
                 let out = self.act(server, tool, id, args, more, cancel)?;
+                if !blind && !out.contains(reading::NOTHING) && !out.contains(reading::NO_TEXT) {
+                    self.desk.before = before;
+                    return Ok(out);
+                }
                 Ok(self.with_visual(before, out, more, cancel))
             }
         }
