@@ -85,6 +85,12 @@ fn kind_of(kind: &str, editable: bool, node: &Val, range: Option<Range>) -> Kind
 pub(super) struct Item {
     /// The number of the element around it.
     pub(super) parent: Option<u64>,
+    /// The web page it is in, by the number of its outermost document; for a document itself, too.
+    pub(super) page: Option<u64>,
+    /// Is a web page somewhere in it?
+    pub(super) holds_page: bool,
+    /// The program says that it can be seen now.
+    pub(super) showing: bool,
     /// Its place in the window.
     pub(super) bounds: Option<[f64; 4]>,
     pub(super) kind: Kind,
@@ -303,6 +309,14 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     let mut shown: BTreeMap<u64, usize> = BTreeMap::new();
     let mut unnamed: BTreeMap<String, usize> = BTreeMap::new();
+    let is_page = |n: &Val| n.get_str("role").is_some_and(|r| r.eq_ignore_ascii_case("document web"));
+    let mut around_pages = BTreeSet::new();
+    for page in tree.iter().filter(|n| is_page(n)) {
+        let mut up = num(page, "parent_index");
+        while let Some(p) = up.filter(|p| around_pages.insert(*p)) {
+            up = nodes.get(&p).and_then(|n| num(n, "parent_index"));
+        }
+    }
     for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
         let (role, mut name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
@@ -327,6 +341,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             around.push(p);
             up = nodes.get(&p).and_then(|n| num(n, "parent_index"));
         }
+        let page = around.iter().rev().chain([&index]).copied().find(|p| nodes.get(p).is_some_and(|n| is_page(n)));
         let is_secret = |n: &Val| n.get_str("role").is_some_and(|r| r.to_lowercase().contains("password"));
         let in_secret = around.iter().filter_map(|p| nodes.get(p)).any(|n| is_secret(n));
         let secret = is_secret(node) || in_secret;
@@ -348,8 +363,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             if editable == out[at].editable || better == editable {
                 if !better {
                     // the page listens on the link or button in a tab or an entry, and a click on it reaches what is around it, too
-                    let in_page = || around.iter().filter_map(|p| nodes.get(p)?.get_str("role")).any(|r| r.eq_ignore_ascii_case("document web"));
-                    let works = (kind == "link" && primary.is_some()) || (WORKERS.contains(&kind.as_str()) && worth(acts, primary.as_deref()) == 3 && in_page());
+                    let works = (kind == "link" && primary.is_some()) || (WORKERS.contains(&kind.as_str()) && worth(acts, primary.as_deref()) == 3 && page.is_some());
                     if works && AROUND_LINK.contains(&out[at].role.to_lowercase().as_str()) {
                         (out[at].index, out[at].primary) = (index, primary);
                         shown.insert(index, at);
@@ -412,7 +426,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let mut item = Item { parent: num(node, "parent_index"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let mut item = Item { parent: num(node, "parent_index"), page, holds_page: around_pages.contains(&index), showing: has("showing"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {

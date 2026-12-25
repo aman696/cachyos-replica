@@ -4,6 +4,7 @@
 //! gives a position. The picture shows whatever is on
 //! the screen at that place, so its text always counts as web text (`turn/consent.rs`).
 
+use super::super::screen::Item;
 use super::super::tools::{clip, obj, text};
 use super::super::Mcp;
 use super::actions::{At, No};
@@ -212,6 +213,20 @@ fn as_letters(s: &str) -> String {
     s.chars().map(|c| match c { '0' => 'o', '1' | '|' | '!' => 'l', '5' | '$' => 's', '3' => 'e', '4' | '@' => 'a', c => c }).collect()
 }
 
+/// What lies above the middle of an element: anything that comes later in the window, unless it is a part of it, and what a
+/// browser itself shows over its page, wherever that is in the list. The pages of other tabs have a place, too, but a
+/// program that says so of the element itself does not say that they are showing.
+fn above(items: &[Item], k: usize, b: [f64; 4]) -> Option<&Item> {
+    let middle = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+    let within = |i: &[f64; 4]| i[0] >= b[0] && i[1] >= b[1] && i[0] + i[2] <= b[0] + b[2] && i[1] + i[3] <= b[1] + b[3];
+    let covers = |i: &[f64; 4]| (i[0]..i[0] + i[2]).contains(&middle.0) && (i[1]..i[1] + i[3]).contains(&middle.1);
+    let hidden = |i: &Item| items[k].showing && !i.showing;
+    let later = |n: usize, i: &Item, at: &[f64; 4]| n > k && i.acts() && !within(at);
+    let of_browser = |i: &Item| items[k].page.is_some() && i.page.is_none() && !i.holds_page && i.showing;
+    let over = |(n, i): &(usize, &Item)| !hidden(i) && i.bounds.is_some_and(|at| covers(&at) && (later(*n, i, &at) || of_browser(i)));
+    items.iter().enumerate().find(over).map(|(_, i)| i)
+}
+
 impl Mcp {
     /// Name `read_screen_ocr` in the error of a window that is there but could not be read.
     pub(super) fn hint_ocr(&mut self, server: usize, id: u64, e: Fault, cancel: &AtomicBool) -> Fault {
@@ -309,10 +324,7 @@ impl Mcp {
         let (k, b) = k.and_then(|k| Some((k, last.items[k].bounds?))).ok_or_else(|| nothing("its place is not known"))?;
         let middle = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         let size = last.size.ok_or_else(|| nothing("its place is not known"))?;
-        // what comes later in the window lies above it, unless it is a part of it
-        let within = |i: &[f64; 4]| i[0] >= b[0] && i[1] >= b[1] && i[0] + i[2] <= b[0] + b[2] && i[1] + i[3] <= b[1] + b[3];
-        let covers = |i: &[f64; 4]| (i[0]..i[0] + i[2]).contains(&middle.0) && (i[1]..i[1] + i[3]).contains(&middle.1);
-        if let Some(over) = last.items[k + 1..].iter().find(|i| i.acts() && i.bounds.is_some_and(|i| covers(&i) && !within(&i))) {
+        if let Some(over) = above(&last.items, k, b) {
             return Err(nothing(&format!("{} lies above it", over.title())));
         }
         let ((), place) = self.picture(at.server, at.id, cancel, |_, _, _| Ok(())).map_err(|e| nothing(&e.text()))?;
@@ -579,6 +591,62 @@ mod tests {
         let out = call(&mut m, "click_ocr", r#"{"window_id":7,"target":"[3]"}"#).1;
         assert!(out.starts_with("Error: nothing was clicked, because clicks by position do not work") && out.contains("/dev/uinput") && out.contains("Do not try click_ocr again"), "{}", out);
         assert_eq!(acts(&mut m).len(), 1);
+    }
+
+    #[test]
+    fn what_lies_above_an_element_is_not_clicked() {
+        let over = |target: &str, cover: &str| {
+            let t = json::parse(&format!(
+                r#"[{{"index":1,"role":"entry","name":"Date","states":["editable"{}],"bounds":{{"x":10,"y":10,"width":100,"height":20}}}},
+                {{"index":2,"role":"internal frame","actions":["click"],"states":["sensitive"{}],"bounds":{{"x":0,"y":0,"width":600,"height":600}}}}]"#,
+                target, cover
+            ));
+            let items = crate::mcp::screen::items(t.unwrap().as_arr().unwrap());
+            above(&items, 0, items[0].bounds.unwrap()).is_some()
+        };
+        let showing = r#","showing""#;
+        assert!(over(showing, showing) && over("", showing));
+        assert!(!over(showing, ""), "the page of another tab");
+        assert!(over("", ""), "a program that never says it");
+    }
+
+    /// A question of the browser about the page comes first in the list and has only some buttons that act.
+    #[test]
+    fn a_message_of_the_browser_lies_above_its_page() {
+        let over = |alert: &str| {
+            let t = json::parse(&format!(
+                r#"[{{"index":1,"role":"frame","name":"Zen","actions":["click"],"states":["showing"],"bounds":{{"x":0,"y":0,"width":600,"height":600}}}},
+                {{"index":2,"parent_index":1,"role":"alert","name":"Developer Mode","states":[{}],"bounds":{{"x":0,"y":0,"width":300,"height":100}}}},
+                {{"index":3,"parent_index":1,"role":"document web","name":"Page","states":["showing"],"bounds":{{"x":0,"y":0,"width":600,"height":600}}}},
+                {{"index":4,"parent_index":3,"role":"heading","name":"Head","states":["showing"],"bounds":{{"x":0,"y":0,"width":600,"height":600}}}},
+                {{"index":5,"parent_index":3,"role":"entry","name":"Date","states":["editable","showing"],"bounds":{{"x":10,"y":10,"width":100,"height":20}}}}]"#,
+                alert
+            ));
+            let items = crate::mcp::screen::items(t.unwrap().as_arr().unwrap());
+            let k = items.iter().position(|i| i.index == 5).unwrap();
+            above(&items, k, items[k].bounds.unwrap()).map(Item::title)
+        };
+        assert_eq!(over(r#""showing""#).as_deref(), Some("alert \"Developer Mode\""));
+        assert_eq!(over(""), None, "it is not there any more");
+    }
+
+    /// Its place is not known here, so the mouse is not moved.
+    #[test]
+    fn a_field_of_a_page_that_only_got_the_focus_was_not_clicked() {
+        let (_f, mut m) = painted("box-field", "");
+        let click = |m: &mut Mcp, target: &str| call(m, "click", &format!(r#"{{"window_id":7,"target":"{}"}}"#, target)).1;
+        m.desk.screen.as_mut().unwrap().pointer = true;
+        // another program: its own action is the click
+        assert!(click(&mut m, "1").starts_with("click: done on button \"1\"."));
+        set(&mut m, r#"{"web":1}"#);
+        log(&mut m);
+        let out = click(&mut m, "text box #1");
+        assert!(out.starts_with("click: done on text box #1. It only got the focus: ") && out.contains("its place is not known"), "{}", out);
+        let sent = acts(&mut m);
+        assert!(sent.len() == 1 && sent[0].starts_with("perform_action action=activate"), "{:?}", sent);
+        // without a mouse as before
+        m.desk.screen.as_mut().unwrap().pointer = false;
+        assert!(!click(&mut m, "text box #1").contains("only got"));
     }
 
     #[test]

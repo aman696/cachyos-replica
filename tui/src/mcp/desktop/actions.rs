@@ -93,6 +93,12 @@ impl Found {
         send
     }
 
+    /// Does its own action not click? In a browser the one of a text field only gives it the focus, and a page that waits
+    /// for a click hears of none.
+    fn only_focus(&self) -> bool {
+        self.web && self.primary.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("activate"))
+    }
+
     fn put(&self, send: &mut Send) {
         send.insert("element_index".into(), Val::Num(self.index as f64));
         send.insert("snapshot_id".into(), self.snapshot.clone());
@@ -336,6 +342,9 @@ impl Mcp {
                 self.click_place(at, found.index, &found.title, cancel)?;
                 return Ok((Val::Null, found));
             }
+            if own && found.only_focus() && self.desk.screen.as_ref().is_some_and(|s| s.pointer) {
+                return self.click_field(at, target, found, cancel).map(|f| (Val::Null, f));
+            }
             let mut args = send.clone();
             found.put(&mut args);
             if remote == "perform_action" && !args.contains_key("action") {
@@ -363,6 +372,35 @@ impl Mcp {
                 self.read_anew(at.server, at.id, cancel)?;
                 fresh = true;
             }
+        }
+    }
+
+    /// Click a field of a web page with the mouse. Where that cannot be done it gets the focus, which also brings it into
+    /// the visible part of the page, and the mouse has a second try there.
+    fn click_field(&mut self, at: At, target: &Target, mut found: Found, cancel: &AtomicBool) -> Result<Found, No> {
+        let mut focused = false;
+        loop {
+            let why = match self.click_place(at, found.index, &found.title, cancel) {
+                Ok(()) => return Ok(found),
+                Err(No::NotDone(why)) => why,
+                Err(e) => return Err(e),
+            };
+            if !focused {
+                let action = found.primary.clone().unwrap_or_default();
+                self.focus(at, &found, &action, cancel)?;
+                focused = true;
+                if let Some(l) = &mut self.desk.last {
+                    l.touched = true; // the page moves
+                }
+                self.read_anew(at.server, at.id, cancel)?;
+                // the page may have put something else there
+                if let Some(now) = self.find("click", target).ok().filter(|f| f.title == found.title && f.only_focus()) {
+                    found = now;
+                    continue;
+                }
+            }
+            found.title = format!("{}. It only got the focus: {}", found.title, why);
+            return Ok(found);
         }
     }
 
