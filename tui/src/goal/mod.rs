@@ -33,6 +33,8 @@ const LINE_MAX: usize = 300;
 const OBJECTIVE_MAX: usize = 4000;
 /// Rounds in a row without progress: then the goal pauses.
 const STUCK_MAX: u32 = 2;
+const FAILED: &str = "The round failed: ";
+const AGAIN: &str = "The same call failed again in the same way.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -253,6 +255,17 @@ impl Goal {
         }
     }
 
+    /// The turn of a round ended with an error.
+    pub fn round_failed(&mut self, error: &str) {
+        self.pause(&format!("{}{}", FAILED, error));
+    }
+
+    /// Why it pauses, if Qwen or its round failed: not after a wish or a no of the user.
+    pub fn failed(&self) -> Option<String> {
+        let own = self.state == State::Paused && (self.why.starts_with(FAILED) || self.why == AGAIN || self.stuck >= STUCK_MAX);
+        own.then(|| self.why.clone())
+    }
+
     pub fn cancel(&mut self) {
         if self.open() {
             self.end(State::Stopped, "You cancelled it.");
@@ -302,7 +315,7 @@ impl Goal {
             _ if waiting => None,
             _ if now.refused => Some("Qwen wanted again what you had refused. Tell it how to go on without it.".into()),
             Some(what) => Some(format!("Qwen needs you: {}", what)),
-            None if again => Some("The same call failed again in the same way.".into()),
+            None if again => Some(AGAIN.into()),
             None if self.stuck >= STUCK_MAX => Some(self.stuck_text(now.check)),
             None if blocked => Some(self.blocked_text()),
             None => None,

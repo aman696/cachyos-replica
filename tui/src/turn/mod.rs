@@ -10,24 +10,29 @@ mod goal;
 mod gui;
 mod guard;
 mod laptop;
+mod notice;
 mod plan;
 mod prompt;
 mod research;
 mod restricted;
 mod see;
+mod skills;
 mod steps;
 mod terminal;
+mod trial;
 #[cfg(test)]
 mod testutil;
 mod verify;
 
 pub(crate) use consent::confirmed;
+pub(crate) use edits::wanted as is_on;
 pub use context::{compact_limit, compact_now, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;
 pub(crate) use research::footprint;
 pub use see::{see_now, See};
+pub use trial::{trial, Trial};
 pub use verify::STAGE as CHECK_STAGE;
 #[cfg(test)]
 pub use research::answer_inline;
@@ -100,6 +105,8 @@ pub struct Config {
     /// project::context, read once per chat: a changed prompt start would make the engine read everything again.
     /// Used in laptop mode only.
     pub project: String,
+    /// The skills and packs of the present chat. Use `own_skills()`.
+    pub skills: crate::skills::InChat,
     /// Laptop mode only: offer the GUI tools of `computer-use-linux` (mcp.rs).
     pub computer_use: bool,
     /// Is it on in laptop mode? `computer_use` follows the mode, this stays.
@@ -120,6 +127,8 @@ pub struct Config {
     pub goal: Option<crate::goal::Shared>,
     /// Use `terminals()`. `App` puts them here; a run without the user's own chat has none.
     pub terminals: Option<crate::agent::Terminals>,
+    /// This turn is a run of a test of `/learn try`.
+    pub trial: Option<Trial>,
 }
 
 impl Config {
@@ -138,8 +147,36 @@ impl Config {
         self.chat && matches!(self.tools, ToolScope::Full | ToolScope::Readonly)
     }
 
-    /// The project notes as they are now.
+    /// Where skills and packs are, if this session may use them: in laptop mode with all tools only. A run that nobody
+    /// watches never has all tools.
+    pub fn skills_data(&self) -> Option<&std::path::Path> {
+        self.mem().filter(|_| self.tools == ToolScope::Full && self.force_net.is_none()).map(|m| m.folder())
+    }
+
+    pub fn own_skills(&self) -> Option<&crate::skills::InChat> {
+        self.skills_data().map(|_| &self.skills)
+    }
+
+    /// Where failures, tests and rules of `/learn` are, if this session has them: also not in plain mode, where a program
+    /// can be the one that asks.
+    pub fn learn_data(&self) -> Option<&std::path::Path> {
+        self.skills_data().filter(|_| !self.plain && crate::learn::on())
+    }
+
+    /// The folder whose own files Qwen must not change.
+    fn guarded_data(&self) -> Option<&std::path::Path> {
+        self.trial.as_ref().map(|t| t.data.as_path()).or(self.skills_data())
+    }
+
+    /// The rules of `/learn` as they are now, for a chat that begins.
+    pub fn load_rules(&mut self) {
+        self.skills.rules = self.learn_data().map(crate::learn::rules::for_chat).unwrap_or_default();
+    }
+
+    /// The project notes, and the skills that are on, as they are now. For a new chat: it has no packs yet.
     pub fn load_project(&mut self) {
+        self.skills = self.skills_data().map(crate::skills::InChat::new).unwrap_or_default();
+        self.load_rules();
         self.project = if self.wants_project() { crate::project::context(&std::env::current_dir().unwrap_or_default()) } else { String::new() };
     }
 

@@ -20,7 +20,8 @@ pub(super) fn auto_verify() -> bool {
     *ON.get_or_init(|| wanted(std::env::var("KESTREL_AUTO_VERIFY").ok().as_deref()))
 }
 
-fn wanted(v: Option<&str>) -> bool {
+/// For variables that are on unless they say no.
+pub(crate) fn wanted(v: Option<&str>) -> bool {
     !v.is_some_and(|v| ["off", "0", "no", "false"].contains(&v.trim().to_lowercase().as_str()))
 }
 
@@ -48,7 +49,7 @@ fn forbids_running(own: &str) -> bool {
     })
 }
 
-fn is_code(c: &ToolCall) -> bool {
+pub(super) fn is_code(c: &ToolCall) -> bool {
     let path = json::parse(&c.arguments).ok().and_then(|a| a.get_str("path").map(|p| p.trim().to_string()));
     let ext = path.as_deref().and_then(|p| Path::new(p).extension()).map(|e| e.to_string_lossy().to_lowercase());
     ext.is_some_and(|e| CODE.contains(&e.as_str()))
@@ -56,7 +57,7 @@ fn is_code(c: &ToolCall) -> bool {
 
 /// Did this command run? One that ran and failed ends with a line like "[exit code 2]"; one that was declined, refused or
 /// blocked does not.
-fn ran(result: &str) -> bool {
+pub(super) fn ran(result: &str) -> bool {
     let end = result.trim_end().lines().last().unwrap_or_default();
     !result.starts_with("Error") || end.starts_with('[') && end.ends_with(']') && !end.starts_with("[cannot start bash")
 }

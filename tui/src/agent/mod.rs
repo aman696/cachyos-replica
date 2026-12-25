@@ -17,7 +17,7 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
-pub use private::{is_private_call, is_private_path};
+pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
 #[cfg(test)]
 pub(crate) use spill::crops;
 pub use spill::{clean_up, forget_crops};
@@ -145,6 +145,11 @@ impl Agent {
     #[cfg(test)]
     pub(crate) fn set_panel(&mut self, p: Arc<dyn Panel>) {
         self.panel = Some(p);
+    }
+
+    /// For a run that the user does not see as part of the chat.
+    pub fn leave_panel(&mut self) {
+        self.panel = None;
     }
 
     /// Keep long output in files, for the user's own chat.

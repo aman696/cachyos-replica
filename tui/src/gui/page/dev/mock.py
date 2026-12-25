@@ -8,7 +8,7 @@ Scenes (before the #):  /?scene=NAME&ui=NAME&theme=dark|light#k=dev
   scene: empty first long made work queue confirm plan vm dark error switch nomodel limited many stopped edit terminals
          novoice (no program for it) voice413 voice415 voice422 voice409 voiceslow (what /api/transcribe answers)
          goal goalneeds goalpaused goaldone
-  ui:    model mode think depth more slash files side notes tasks panel code pages page full goal   (clicked by /dev.js)
+  ui:    model mode think depth more slash files side notes tasks panel code pages page full goal skills packs learn   (clicked by /dev.js)
 What a prompt does: words like "clock", "file", "error", "ask", "long", "slow", "terminal" choose the script, see `play`.
 /goal TEXT plans, works through its steps, meets a blocked one, changes the list and ends well. Words in TEXT: "fast", "ask" (a question
 for approval), "stuck" (pauses, because Qwen needs the user), "silent" (a message that is added leaves no question in the chat).
@@ -291,6 +291,9 @@ class Kestrel:
         self.terms, self.term_id = [], getattr(self, "term_id", 0)
         self.tasks = [{"name": "kicad-news", "when": "every day at 08:00", "state": "next run tomorrow 08:00", "tools": "web", "paused": False},
                       {"name": "disk-check", "when": "every Sunday at 10:00", "state": "paused", "tools": "readonly", "paused": True}]
+        self.skills = [{"name": "make-pdf", "about": "Make a PDF from Markdown.", "state": "on", "size": "12 KB", "folder": "make-pdf"},
+                       {"name": "reverse-engineer-anything", "about": "Reverse engineer native, managed and packaged targets with REA.", "state": "changed", "size": "210 KB", "folder": "rea/.agents/skills/reverse-engineer-anything"},
+                       {"name": "lab-report", "about": "Write a lab report in a fixed form.", "state": "off", "size": "3 KB", "folder": "lab-report"}]
         self.inbox = [{"file": "kicad-news-1.md", "time": int(time.time()) - 7200, "name": "kicad-news"}, {"file": "kicad-news-0.md", "time": int(time.time()) - 93600, "name": "kicad-news"}]
         self.notes = [{"name": "editor", "about": "Uses helix, tabs of 4"}, {"name": "esp32-board", "about": "DevKit V1, the ADC pins that are free"}]
         self.open, self.first, self.gone = None, False, set()
@@ -840,6 +843,10 @@ class Kestrel:
             else:
                 t["paused"] = o["cmd"] == "pause"
                 t["state"] = "paused" if t["paused"] else "next run tomorrow 08:00"
+        elif d == "skill":
+            k = next(k for k in self.skills if k["name"] == o["name"])
+            k["state"] = "on" if o["on"] else "off"
+            return 200, {"ok": True, "text": f"The skill {k['name']} is {k['state']}."}
         elif d == "terminal_kill":
             t = next((t for t in self.terms if t["id"] == o["id"]), None)
             if not t:
@@ -922,6 +929,13 @@ class Kestrel:
             return 200, {"text": "", "notes": self.notes, "folder": "~/kestrel/memory"}
         if what == "dossiers":
             return 200, {"dossiers": self.dossiers}
+        if what == "skills":
+            return 200, {"skills": self.skills, "broken": [{"name": "old-notes", "why": "has no SKILL.md"}], "problem": None, "folder": "~/kestrel/skills"}
+        if what == "packs":
+            return 200, {"packs": [{"name": "esp32", "about": "ESP32 board of the rover", "tokens": 420, "loaded": False}, {"name": "kicad", "about": "KiCad rules", "tokens": 900, "loaded": True}], "folder": "~/kestrel/packs"}
+        if what == "learn":
+            return 200, {"failures": [{"text": "bash: the same kind of error 3 times in one answer: ModuleNotFoundError: No module named 'numpy'", "count": 4, "day": "2026-12-24"}, {"text": "you took the changes back with /undo", "count": 1, "day": "2026-12-20"}],
+                         "tests": ["parser", "ring"], "rules": [{"text": "Before you finish, run the code with an empty input and with the largest one.", "test": "parser", "before": 1, "after": 3, "runs": 3}], "problem": None, "folder": "~/kestrel/learn"}
         if what == "schedule":
             return 200, {"tasks": self.tasks, "inbox": self.inbox}
         if what == "run":
@@ -952,7 +966,7 @@ const row = t => [...document.querySelectorAll('#rows .row')].find(r => r.textCo
 const inMenu = (...t) => { $$('#bird').click(); t.forEach((x, i) => setTimeout(() => row(x), 200 * (i + 1))); };
 const word = t => [...document.querySelectorAll('#art-bar .word')].find(b => b.textContent === t)?.click();
 const steps = { menu: () => inMenu(), model: () => inMenu('Model'), mode: () => $$('#mode').click(), chats: () => $$('#chats').click(), think: () => inMenu('Thinking'), more: () => inMenu('More'),
-  del: () => $$('#shelf-list .chat:not(:has([aria-current])) .bin').click(), notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), status: () => inMenu('Status'), files: () => type('look at @src'),
+  del: () => $$('#shelf-list .chat:not(:has([aria-current])) .bin').click(), notes: () => inMenu('Notes'), dossiers: () => inMenu('Dossiers'), tasks: () => inMenu('Tasks'), skills: () => inMenu('Skills'), packs: () => inMenu('Packs'), learn: () => inMenu('Learning'), status: () => inMenu('Status'), files: () => type('look at @src'),
   goal: () => $$('#goal-open').click(), panel: () => $$('.made button').click(), code: () => { $$('.made button').click(); word('Code'); }, pages: () => [...document.querySelectorAll('.made button')].at(-1).click(),
   page: () => { [...document.querySelectorAll('.made button')].at(-1).click(); setTimeout(() => $$('.pages button').click(), 200); } };
 addEventListener('load', () => setTimeout(() => (steps[q.get('ui')] || (() => {}))(), 500));

@@ -110,6 +110,11 @@ pub(super) fn own(mut known: BTreeMap<String, String>, wrote: &[Wrote]) -> BTree
 }
 
 impl Memory {
+    /// The name of the open chat.
+    pub fn chat_name(&self) -> String {
+        self.chat.trim_end_matches(".jsonl").into()
+    }
+
     pub fn is_open(&self, name: &str) -> bool {
         self.chat.strip_suffix(".jsonl") == Some(name)
     }

@@ -6,7 +6,7 @@ use super::gate::own_words;
 use super::gui::Lent;
 use super::plan::{self, Plan, Verdict};
 use super::restricted::restricted_turn;
-use super::{deep, lock, terminal, Config, ToolScope, TurnEvent};
+use super::{deep, lock, skills, terminal, trial, Config, ToolScope, TurnEvent};
 use crate::harness::{RouteDecision, Turn};
 use crate::{engine, json, mcp, sanitize, schedule};
 use std::cell::RefCell;
@@ -77,8 +77,11 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let mut agent = crate::agent::Agent::new(cfg.work_dir());
     agent.keep_long_output();
     agent.terminals = cfg.terminals().cloned();
+    if cfg.trial.is_some() {
+        agent.leave_panel();
+    }
     // attached files and images must not allow what only the user can
-    if !cfg!(test) {
+    if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
         (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
     }
@@ -96,6 +99,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
             seen.note_strange(); // as when `read` opens one
         }
     }
+    chat_web |= skills::begin(cfg, prompt);
+    let watch = cfg.guarded_data().map(crate::skills::Watch::new);
     let low = own.to_lowercase();
     let asked = ["remember", "memor", "forget", "note that"].iter().any(|w| low.contains(w));
     let known = crate::cite::known(own, history);
@@ -108,8 +113,15 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
     let res = run_chat(cfg, prompt, history, cancel, tx, &mut |c, more, cancel| {
-        let out = match (cfg.mem(), lent.mcp.as_mut()) {
+        let no = trial::refused(cfg, &agent, c);
+        let mut out = match (cfg.mem(), lent.mcp.as_mut()) {
+            _ if no.is_some() => no.unwrap_or_default(),
             _ if c.name == crate::goal::TOOL => super::goal::run(cfg, c),
+            _ if c.name == crate::skills::TOOL => {
+                let out = skills::run(cfg, c);
+                chat_web |= !out.1.starts_with("Error");
+                out
+            }
             (Some(m), _) if crate::memory::is_memory_tool(&c.name) => {
                 let out = m.run(c, (from_web || chat_web) && !asked);
                 if c.name == "recall" {
@@ -123,14 +135,19 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 (format!("◆ {}: declined ✗", c.name), DECLINED.into())
             }
             (Some(m), _) if schedule::is_schedule_tool(&c.name) => schedule::run(m.folder(), c),
-            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(&mut agent, c, &mut from_web, chat_web, tx, cancel),
+            _ if crate::agent::is_terminal_tool(&c.name) => terminal::step(cfg, &mut agent, c, &mut from_web, chat_web, tx, cancel),
             _ if crate::agent::is_agent_tool(&c.name) => {
                 let cmd = command_of(c).unwrap_or_default();
                 let (downloads, strange, may_leak) = {
                     let seen = lock(&WEB_SEEN);
                     (seen.downloads.clone(), seen.has_strange(), seen.may_leak())
                 };
-                let why = if (from_web || chat_web || strange) && crate::agent::runs_download(&cmd, &downloads) {
+                let own_files = skills::question(cfg, &agent, c);
+                let about_skills = own_files.is_some();
+                chat_web |= lock(&WEB_SEEN).skill; // the call can be the first that reads one
+                let why = if about_skills {
+                    own_files
+                } else if (from_web || chat_web || strange) && crate::agent::runs_download(&cmd, &downloads) {
                     Some(describe_action(RUNS_DOWNLOAD, c, None))
                 } else if may_leak && crate::agent::sends_out(&cmd) {
                     Some(describe_whole(SENDS, c))
@@ -139,10 +156,14 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 };
                 from_web |= ["http", "curl", "wget"].iter().any(|w| c.name == "bash" && c.arguments.contains(w));
                 if why.is_some_and(|q| !confirmed(tx, q, cancel)) {
-                    (format!("$ {}: declined ✗", sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
+                    (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
                     let out = agent.run(c, cancel);
+                    if about_skills {
+                        chat_web = true; // it can have shown the text of one
+                        lock(&WEB_SEEN).note_skill();
+                    }
                     if let Some(d) = agent.step_diff.take() {
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
@@ -217,6 +238,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 }
             }
         };
+        skills::put_back(watch.as_ref(), &mut out.1, tx);
         if from_web || chat_web {
             chat_web = true;
             lock(&WEB_SEEN).web = true; // at once: also a turn that is stopped leaves its text in the chat

@@ -237,6 +237,11 @@ impl Desk {
                 let name = app.scheduled(&name).map_err(status(404))?;
                 w.catchup.ask_for(&app.cfg, name).map_err(status(409))?.map_or(Told::Done, Told::Text)
             }
+            Ask::Skill { name, on } => {
+                rules::skills(&app.cfg, "skills").map_err(status(403))?;
+                self.idle()?;
+                Told::Text(self.app.switch_skill(&name, on).map_err(status(404))?)
+            }
             Ask::Snippet { lang, text } => {
                 if !app.cfg.chat {
                     return refuse(403, "Code is shown in the panel in laptop mode only: nothing from the VM may run in your browser.");

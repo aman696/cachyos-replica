@@ -57,6 +57,8 @@ pub enum Ask {
     New,
     SaveDossier(String),
     RunTask(String),
+    /// Turn a skill on or off.
+    Skill { name: String, on: bool },
     Snippet { lang: String, text: String },
     Tor(TorAsk),
     Quit,
@@ -189,6 +191,10 @@ impl Api {
                     return schedule::change(&root, cmd, &name).map(|t| done(Some(t))).map_err(status(404));
                 }
                 _ => return refuse(400, "\"cmd\" must be pause, resume, delete or run"),
+            },
+            "skill" => match v.get("on").and_then(Val::as_bool) {
+                Some(on) => Ask::Skill { name: named("name")?, on },
+                None => return refuse(400, "\"on\" is needed"),
             },
             "snippet" => Ask::Snippet { lang: text("lang")?, text: named("text")? },
             // can take a second

@@ -66,6 +66,24 @@ pub fn schedule_root(cfg: &Config) -> Result<PathBuf, String> {
     cfg.mem().map(|m| m.folder().to_path_buf()).ok_or("There is no data folder for scheduled tasks.".into())
 }
 
+/// `/skills`, `/skill` and `/pack`: the data folder that holds them.
+pub fn skills(cfg: &Config, cmd: &str) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, cmd)?;
+    cfg.skills_data().map(|d| d.to_path_buf()).ok_or("There is no data folder for skills.".into())
+}
+
+/// `/learn`: the data folder that holds its files. Only for a user who sits at the screen or the page.
+pub fn learn(cfg: &Config) -> Result<PathBuf, String> {
+    laptop_with_all_tools(cfg, "learn")?;
+    if cfg.plain {
+        return Err("/learn is used by you in the terminal or in kestrel gui, not in plain mode.".into());
+    }
+    if !crate::learn::on() {
+        return Err("/learn is turned off (KESTREL_LEARN=off).".into());
+    }
+    cfg.learn_data().map(|d| d.to_path_buf()).ok_or("There is no data folder for /learn.".into())
+}
+
 /// `/terminals`, and the terminals in `kestrel gui`.
 pub fn terminals(cfg: &Config) -> Result<&Terminals, String> {
     laptop_with_all_tools(cfg, "terminals")?;

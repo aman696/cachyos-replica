@@ -7,6 +7,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel: skills. Folders with a `SKILL.md` in `~/.local/share/kestrel/skills/` give Qwen instructions for special tasks. A new or changed one is off until you turn it on (`/skills on NAME`, or the menu in `kestrel gui`); `/skill NAME QUESTION` uses one for a question. Its text counts as text from the web, and once it is open kestrel also asks before keys, passwords and other private files are touched.
+- kestrel: `/pack NAME` loads your own notes for a subject into a chat; `/pack new NAME` makes the file. `/resume` loads them again.
+- kestrel: `/learn` shows what went wrong lately. `/learn test` saves the last question as a test with your own check, and `/learn try` lets Qwen propose one rule: it is kept only if the test passes more often with it, no other test gets worse, and you say yes (`KESTREL_LEARN=off` turns it off).
 - kestrel, computer use: a window that is read again gives Qwen only what changed, which saves room in its context (`full: true` for all of it).
 - kestrel, computer use: each action says how much of the window's picture changed and where, or that nothing did; `wait_for_change` waits for that in windows without text.
 - kestrel, computer use: `read_screen_ocr` numbers each piece of text with its place, and `click_ocr` clicks one, with the same questions as every action. It needs a mouse device; without one it says so.
