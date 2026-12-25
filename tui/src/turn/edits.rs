@@ -321,15 +321,6 @@ mod tests {
     }
 
     #[test]
-    fn at_the_step_limit_there_is_no_check() {
-        let d = dir("limit");
-        let mut replies: Vec<Reply> = (0..super::super::chat::CHAT_MAX_STEPS).map(|i| write(&d, &format!("{}.py", i))).collect();
-        replies.push(done("Out of steps.", 0));
-        let r = run("go", replies);
-        assert_eq!((r.answer.as_str(), r.told), ("Out of steps.", 0));
-    }
-
-    #[test]
     fn only_the_final_answer_is_saved() {
         let d = dir("saved");
         let cfg = mem_cfg("edits", mock_server(vec![write(&d, "a.py"), done("DRAFT", 0), tool("bash", BASH, 0), done("Added and run.", 0)]));

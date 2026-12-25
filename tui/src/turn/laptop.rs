@@ -458,10 +458,10 @@ mod tests {
         // Esc before the first step
         let (chat, saved) = ends(&mem_cfg("endesc", mock_server(vec![done("x", 0)])), &[], true);
         assert!(chat.is_empty() && saved.is_empty(), "{:?} {:?}", chat, saved);
-        // the step limit
-        let steps = (0..=super::super::chat::CHAT_MAX_STEPS).map(step).collect();
+        // the engine is gone after many steps
+        let steps = (0..40).map(step).collect();
         let (chat, saved) = ends(&mem_cfg("endlimit", mock_server(steps)), &[], false);
-        assert!(chat.len() == 1 && saved == [chat[0].assistant.clone()] && saved[0].contains("kept calling tools") && saved[0].contains("[10 earlier steps]"), "{:?} {:?}", chat, saved);
+        assert!(chat.len() == 1 && saved == [chat[0].assistant.clone()] && saved[0].contains("[10 earlier steps]"), "{:?} {:?}", chat, saved);
         // compacted after a step, then the engine is gone
         let big = tool("bash", r#"{"command":"echo step-0"}"#, 95_000);
         let (chat, saved) = ends(&mem_cfg("endcompact", mock_server(vec![big, done(SUMMARY, 0)])), &long_history(10), false);

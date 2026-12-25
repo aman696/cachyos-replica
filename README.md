@@ -89,7 +89,7 @@ Requirements, WARP, Tor, SearXNG and VM images: [docs/installation](docs/install
 
 Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`, laptop mode can also read pages that need JavaScript. Without it, those pages are reported as unreadable.
 
-Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. One question has at most 40 tool steps, so for very long ones ask it to go on.
+Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. A question can take as many tool steps as it needs; Esc stops it.
 
 Optional: scanned PDFs without text, and image files, are read by OCR, at most 3 pages at a time. Variables: `KESTREL_RAPIDOCR_DIR`, `KESTREL_OCR_MODEL` and `KESTREL_VISION_MODEL` below.
 

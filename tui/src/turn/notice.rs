@@ -69,10 +69,6 @@ impl Notice {
         }
     }
 
-    pub(super) fn step_limit(&mut self) {
-        self.found.push((Kind::Steps, String::new(), String::new()));
-    }
-
     /// The end of the turn. `answered`: with an answer.
     pub(super) fn finish(mut self, cfg: &Config, answered: bool) {
         let Some((data, m)) = cfg.learn_data().zip(cfg.mem()) else { return };
@@ -134,13 +130,6 @@ mod tests {
         }
         std::fs::remove_dir_all(d).unwrap();
         assert!(is_check("cd x && RUST_LOG=1 timeout 60 cargo test") && is_check("./run") && !is_check("grep -r test .") && !is_check("cat a | head"));
-    }
-
-    #[test]
-    fn the_step_limit_is_noticed() {
-        let calls: Vec<String> = (0..=super::super::chat::CHAT_MAX_STEPS).map(|i| bash(&format!("echo {}", i))).collect();
-        let calls: Vec<(&str, &str)> = calls.iter().map(|c| ("bash", c.as_str())).collect();
-        assert_eq!(noticed("noticesteps", &calls, |c| c), [(Kind::Steps, String::new(), String::new())]);
     }
 
     #[test]

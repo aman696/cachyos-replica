@@ -174,7 +174,6 @@ fn with_remarks(cfg: &Config, prompt: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::chat::CHAT_MAX_STEPS;
     use super::super::context::summary_request;
     use super::super::testutil::*;
     use super::super::TurnEvent;
@@ -218,7 +217,6 @@ mod tests {
         assert_eq!(names, ["bash", "read", "glob", "grep", "write", "edit", "open_result", "crop_image", "symbols"]);
         assert!(["search", "open", "find"].iter().all(|n| web.as_arr().unwrap().iter().any(|d| tool_name(d) == *n)));
         assert!(chat_system(&Config::default()).contains("open_result") && !chat_system(&Config::default()).contains("recall"));
-        const { assert!(CHAT_MAX_STEPS >= 30) };
     }
 
     #[test]

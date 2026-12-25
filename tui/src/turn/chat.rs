@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-pub(super) const CHAT_MAX_STEPS: usize = 40;
 /// Most reminders per turn after an empty reply.
 const EMPTY_MAX: u32 = 2;
 /// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
@@ -339,7 +338,7 @@ impl ChatTurn<'_> {
     }
 }
 
-/// Chat mode: Qwen answers directly and calls tools itself (at most CHAT_MAX_STEPS tool steps). `mcp`: definitions of the
+/// Chat mode: Qwen answers directly and calls tools itself, for as many steps as it needs: Esc or the loop guard ends it. `mcp`: definitions of the
 /// tools from MCP servers. `first`: calls that kestrel makes itself before Qwen is asked, because Qwen would begin with them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_chat(
@@ -432,15 +431,11 @@ fn ask_until_done(
     check: Option<&str>,
 ) -> Result<String, String> {
     let (cfg, cancel, think) = (turn.cfg, turn.cancel, turn.think);
-    for step in 0..=CHAT_MAX_STEPS {
-        let looped = turn.guard.ended();
-        let last = step == CHAT_MAX_STEPS || looped;
-        if looped {
+    loop {
+        let last = turn.guard.ended();
+        if last {
             let _ = turn.tx.send(TurnEvent::Activity("Qwen kept repeating itself: no more tools, asking for the answer".into()));
             turn.msgs.push(engine::msg("user", LOOP_ENDED));
-        } else if last {
-            turn.notice.step_limit();
-            turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;
         // they cost speed (about a tenth), so only where they can decide something
@@ -458,7 +453,7 @@ fn ask_until_done(
             return Ok(verify::checked(&verify::Case { cfg, prompt, draft: &text, did: &turn.did, cancel, tx: turn.tx }, think, unsure));
         }
         if last {
-            break;
+            return Err("Qwen kept calling tools without answering".into());
         }
         turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
         turn.counted = if qwen.used.get() > 0 { (qwen.used.get(), turn.msgs.len()) } else { (0, 0) };
@@ -467,7 +462,6 @@ fn ask_until_done(
             return Err("stopped".into());
         }
     }
-    Err("Qwen kept calling tools without answering".into())
 }
 
 #[cfg(test)]
@@ -692,11 +686,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_step_cap() {
+    fn a_long_task_has_no_step_limit() {
         let mut resps = Vec::new();
-        for i in 0..=CHAT_MAX_STEPS {
+        for i in 0..120 {
             resps.push(vec![(tc_sse(&format!("c{}", i), "search", r#"{"q":"x"}"#), 0), ("data: [DONE]\n\n".into(), 0)]);
         }
+        resps.push(done("All done.", 0));
         let port = mock_server(resps);
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, _rx) = mpsc::channel();
@@ -705,8 +700,7 @@ mod tests {
             n += 1;
             ("a".into(), format!("r{}", n))
         }, &|_| Vec::new(), &[], &[]);
-        assert_eq!(n, CHAT_MAX_STEPS);
-        assert!(res.is_err());
+        assert_eq!((n, res.unwrap().1.as_str()), (120, "All done."));
     }
 
     #[test]
