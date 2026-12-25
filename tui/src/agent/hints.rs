@@ -419,6 +419,7 @@ fn several(text: &str, old: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::tests::{call, tmpdir};
+    use crate::json;
     use std::fs;
     use std::sync::atomic::AtomicBool;
 
