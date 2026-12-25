@@ -50,6 +50,8 @@ A kept rule is in the instructions of every new chat, at most 10 of them, after 
 
 **Three runs are few.** On a test that Qwen passes only sometimes, a rule that does nothing still looks better in about 1 of 3 tries by luck alone (calculated for tests that pass a third to two thirds of the time): 1 more pass in about 1 of 4, 2 or 3 more in about 1 of 10. kestrel says so when it asks. In the same way a good rule can be refused because another shaky test had bad luck. So trust 0 of 3 before and 3 of 3 after, and be careful with 1 more pass. Save more than one test, too: without a second one nobody sees what a rule makes worse.
 
+**Not measured yet: whether Qwen's own rules help.** On 2026-12-25 plain Qwen (gsq) did 12 small tasks 3 times each: 8 passed always, and 4 failed at least once (0, 0, 1 and 2 of 3 passed). The whole cycle was run in `kestrel gui` with a pretend engine only. How often a rule of the real Qwen helps, does nothing or hurts is open.
+
 ## Safety
 
 - Each run works in a new copy in a temporary folder that is deleted afterwards. It has the shell and the tools for files, and no web, windows, memory, skills or servers. Everything that kestrel would ask you counts as no. Commands that name your home folder, the folder the files came from, or programs such as `curl`, `pip` or `sudo` are refused.
