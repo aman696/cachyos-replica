@@ -138,10 +138,19 @@ fn the_numbers_of_the_list_are_those_of_the_answer() {
     assert_eq!(keys("1"), ["ocr_model"]);
     assert_eq!(keys("2, 3"), ["vision_cli", "vision_device"], "a shared one once");
     assert_eq!(keys("y"), ["ocr_model", "vision_cli", "vision_device"]);
-    assert!(keys("").is_empty() && keys("no").is_empty());
+    assert!(["", "no", "q", "\x1b\n"].iter().all(|a| keys(a).is_empty()));
     for bad in ["4", "0", "1 x", "yes please", "-1"] {
         assert_eq!(chosen(bad, 3), None, "{}", bad);
     }
+}
+
+#[test]
+fn the_table_fits_a_small_terminal() {
+    let rows = [Row { name: "Radeon for pictures", gives: "pictures are read on the AMD graphics chip, not on the CPU", state: State::Off("a.gguf; needs 1 GiB more free RAM than the CPU has".into(), vec![("a".into(), "b".into())]) }];
+    let t = fitted(&table(&rows), 60);
+    assert!(t.lines().all(|l| l.chars().count() <= 60), "{}", t);
+    let t = fitted(&table(&rows), 80);
+    assert!(t.lines().skip(2).all(|l| l.starts_with(&" ".repeat(25))), "all under the second column: {}", t);
 }
 
 #[test]

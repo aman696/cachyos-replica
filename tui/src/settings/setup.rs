@@ -120,16 +120,34 @@ pub(super) fn table(rows: &[Row]) -> String {
 /// For `/setup`: no program is called.
 pub fn overview() -> String {
     let mut s = table(&rows(&Places::here(false)));
+    s += "\n\nThis list only looks for the files. kestrel setup in a terminal tries them and turns them on.";
+    // last: the screen shows the end of a long list
     if let Some(e) = super::problem() {
-        s = format!("{}\n\n{}", sanitize::clean(&e), s);
+        s += &format!("\n\n{}", sanitize::clean(&e));
     }
-    s + "\n\nThis list only looks for the files. kestrel setup in a terminal tries them and turns them on."
+    s
+}
+
+/// Broken between words, if it goes to a terminal.
+fn on_screen(text: &str) -> String {
+    match crossterm::terminal::size() {
+        Ok((w, _)) if io::stdout().is_terminal() => fitted(text, w),
+        _ => text.into(),
+    }
+}
+
+fn fitted(text: &str, width: u16) -> String {
+    crate::markdown::wrap_list(text, "", Default::default(), width).iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")
 }
 
 /// Which of `n` things: "y" or "all", or numbers. None: not understood.
 fn chosen(answer: &str, n: usize) -> Option<Vec<usize>> {
+    // here Esc is only a letter of the line, but whoever presses it wants to leave
+    if answer.contains('\x1b') {
+        return Some(Vec::new());
+    }
     match answer.trim().to_lowercase().as_str() {
-        "" | "n" | "no" | "none" => Some(Vec::new()),
+        "" | "q" | "n" | "no" | "none" => Some(Vec::new()),
         "y" | "yes" | "a" | "all" => Some((0..n).collect()),
         s => {
             let words = s.split([',', ' ']).filter(|w| !w.is_empty());
@@ -193,7 +211,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("kestrel: {}", sanitize::clean(e));
     }
     let rows = rows(&Places::here(true));
-    println!("{}", table(&rows));
+    println!("{}", on_screen(&table(&rows)));
     let bad = problem.is_some() || rows.iter().any(|r| matches!(r.state, State::Broken(..)));
     let n = rows.iter().filter(|r| r.set().is_some()).count();
     if check || problem.is_some() || n == 0 {

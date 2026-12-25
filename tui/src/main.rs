@@ -182,12 +182,16 @@ fn clean_up(qwen: engine::EngineUse, keep: Option<Duration>) {
 }
 
 fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    // before the signals are caught: Ctrl-C must end its question
+    if args.first().is_some_and(|a| a == "setup") {
+        std::process::exit(settings::setup::run(&args[1..]));
+    }
     unsafe {
         signal(SIGTERM, on_stop_signal);
         signal(SIGHUP, on_stop_signal);
         signal(SIGINT, on_stop_signal);
     }
-    let args: Vec<String> = env::args().skip(1).collect();
     if engine::keeper(&args, &STOP_REQUESTED).is_some() {
         return;
     }
@@ -195,9 +199,6 @@ fn main() {
         let e = c.exec(); // comes back only when it failed
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
-    }
-    if args.first().is_some_and(|a| a == "setup") {
-        std::process::exit(settings::setup::run(&args[1..]));
     }
     if let Some(by_hand) = engine::by_hand(&args, &|n| n.map_or_else(engine::default_model, engine::find_model)) {
         let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", c.exec()));

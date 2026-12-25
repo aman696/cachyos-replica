@@ -85,6 +85,15 @@ function say(text, bad = false) {
   if (text && !bad) sayTimer = setTimeout(() => say(''), 5000);
 }
 
+const COLUMNS = /\S {2,}\S/;
+/** Lists and tables of kestrel, line by line: what does not fit goes on under the text of its row, as wrap_list does it in the terminal. */
+const inColumns = text => text.split('\n').map(l => {
+  const start = /^ */.exec(l)[0].length, first = /^ *\S.*? {2,}(?=\S)/.exec(l)?.[0].length;
+  const e = h('span.line' + (first ? '.cols' : ''), {}, l);
+  e.style.setProperty('--hang', `${!first ? start : first <= 32 ? first : start + 2}ch`);
+  return e;
+});
+
 /** A refusal is read when the text it was about changes. */
 const forgive = () => { if ($('say').classList.contains('bad') && !offline) say(''); };
 
@@ -394,7 +403,7 @@ function view(s) {
       break;
     }
     case 'error': s.el = h('div.error', {}, b.text); break;
-    default: s.el = h('div.note', {}, b.text); if (/\S {2,}\S/.test(b.text)) s.el.classList.add('columns');
+    default: s.el = COLUMNS.test(b.text) ? h('div.note.columns', {}, ...inColumns(b.text)) : h('div.note', {}, b.text);
   }
   return s.el;
 }
@@ -974,7 +983,7 @@ const MAIN = {
     const all = [...mainRows(), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
     const first = r => `${r.name} ${r.keys || ''}`.toLowerCase().split(' ').some(w => w === q) ? 0 : r.name.toLowerCase().startsWith(q) ? 1 : 2;
     const typed = find.value.trim().replace(/^\//, '');
-    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: needsModel() && !GOAL_NOW.test('/' + typed), run: () => run('/' + typed) }].filter(Boolean);
+    return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: !GOAL_NOW.test('/' + typed) && blocked(), run: () => run('/' + typed) }].filter(Boolean);
   },
   async more(q) {
     if (!allTools()) return [];
@@ -1146,7 +1155,7 @@ function renderConfirm() {
   const lines = c.text.replace(/\s+$/, '').split('\n');
   const args = lines.slice(2).map(l => /^ {2}([\w.-]{1,60}): (.*)$/.exec(l));
   const tool = lines.length > 2 && /^[\w.:-]+$/.test(lines[1]) && args.every(Boolean);
-  $('ask-why').textContent = tool ? lines[0] : c.text;
+  $('ask-why').replaceChildren(...(tool ? [lines[0]] : inColumns(c.text)));
   $('ask-args').replaceChildren(...(tool ? [h('p.tool', {}, 'Tool: ', h('b', {}, lines[1])), ...args.map(a => h('div', {}, h('b', {}, a[1]), h('pre', {}, unquote(a[2]))))] : []));
   $('ask-err').textContent = '';
   $('ask-no').disabled = false;
@@ -1617,7 +1626,7 @@ const PACKS = {
   find: 'Packs',
   async rows(q) {
     const { packs, folder } = await get('packs');
-    const one = p => ({ name: p.name, value: p.loaded ? 'loaded' : '', on: p.loaded, note: `${p.about}, about ${p.tokens} tokens`, off: blocked() || p.loaded, run: () => run('/pack ' + p.name) });
+    const one = p => ({ name: p.name, value: p.loaded ? 'loaded' : '', on: p.loaded, note: `${p.about}, about ${p.tokens} tokens`, off: blocked() || (p.loaded && 'This pack is in the chat already.'), run: () => run('/pack ' + p.name) });
     return [wait(), ...hits(packs.map(one), q), ...hits([
       { name: 'New pack…', note: 'A short file with your own notes for a subject', gap: true, off: blocked(), run: newPack },
       packs.some(p => p.loaded) && { name: 'Take the packs out of this chat', off: blocked(), run: () => run('/pack off') }].filter(Boolean), q), !q && { text: 'Kept in ' + folder }];
@@ -1628,9 +1637,9 @@ const LEARN = {
   async rows(q) {
     const { failures, tests, rules, problem, folder } = await get('learn');
     const fixed = (list, row) => hits(list.map((x, i) => ({ ...row(x, i), off: true })), q);
-    return [tests.length && wait(needsModel()), problem && { text: problem },
+    return [problem && { text: problem },
       rules.length && !q && { head: 'Rules that Qwen sees' }, ...fixed(rules, (r, i) => ({ name: `${i + 1}. ${r.text}`, note: `Test ${r.test}: ${r.before} of ${r.runs} without it, ${r.after} with it. /learn drop ${i + 1} takes it out` })),
-      tests.length && !q && { head: 'Tests: look for a rule that helps' }, ...hits(tests.map(t => ({ name: t, note: 'kestrel asks before it runs anything', off: needsModel(), run: () => run('/learn try ' + t) })), q),
+      tests.length && !q && { head: 'Tests: look for a rule that helps' }, tests.length && wait(needsModel()), ...hits(tests.map(t => ({ name: t, note: 'kestrel asks before it runs anything', off: needsModel(), run: () => run('/learn try ' + t) })), q),
       failures.length && !q && { head: 'What went wrong' }, ...fixed(failures, f => ({ name: f.text, value: `${f.count}×`, note: `last on ${f.day}` })),
       !q && !failures.length && { text: 'Nothing went wrong lately.' },
       !q && { text: 'A test is made of the last question: /learn test NAME FILE... -- CHECK COMMAND. A rule is kept only if a test passes more often with it and you say yes.' },

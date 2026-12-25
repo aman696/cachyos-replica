@@ -69,7 +69,8 @@ impl App {
             Ok(_) => self.switch_stage(format!("The model {} is ready ({}s)", done.want.name, secs), StageState::Done),
             Err(e) => {
                 self.switch_stage(format!("The model {} is not loaded ({}s)", done.want.name, secs), StageState::Failed);
-                self.push(Block::Error(crate::sanitize::clean(&format!("{}. kestrel has no model now. /model NAME starts one.", e.why.trim_end_matches('.')))));
+                let end = if e.why.ends_with(['.', '?']) { "" } else { "." };
+                self.push(Block::Error(crate::sanitize::clean(&format!("{}{} kestrel has no model now. /model NAME starts one.", e.why, end))));
             }
         }
     }
@@ -176,6 +177,10 @@ mod tests {
         a.begin_stop();
         assert!(a.blocks.iter().any(|b| matches!(b, Block::Stage { label, .. } if label.ends_with("cancelled"))));
         a.end_switch(&done(Err(SwitchFailed { why: "Cancelled".into(), running: None }), None));
+        assert!(last(&a).contains("Cancelled. kestrel has"), "{}", last(&a));
+        a.starting = true;
+        a.end_switch(&done(Err(SwitchFailed { why: "is another run active?".into(), running: None }), None));
+        assert!(last(&a).contains("active? kestrel has"), "{}", last(&a));
         assert!(a.cfg.no_model && !a.starting && !a.busy && is_error(&a) && last(&a).contains("/model NAME starts one"), "{}", last(&a));
         assert!(matches!(enter(&mut a, "/model qwen"), Action::Switch(_)));
     }

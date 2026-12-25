@@ -172,6 +172,7 @@ pub fn wrap_plain(text: &str, first_prefix: &str, cont_prefix: &str, style: Styl
 /// what does not fit goes on under the text of its row.
 pub fn wrap_list(text: &str, prefix: &str, style: Style, width: u16) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
+    let most = width as usize * 2 / 5;
     let mut out = Vec::new();
     for line in crate::sanitize::clean(text).split('\n') {
         let row = line.trim_start_matches(' ');
@@ -179,11 +180,11 @@ pub fn wrap_list(text: &str, prefix: &str, style: Style, width: u16) -> Vec<Line
         // the first column ends at two spaces; a wide one would leave too little room for the text
         let column = row.find("  ").map(|i| start + row[..i].width() + row[i..].len() - row[i..].trim_start_matches(' ').len());
         let next = match column {
-            Some(c) if c <= width as usize / 3 => c,
+            Some(c) if c <= most => c,
             Some(_) => start + 2,
             None => start,
         };
-        let pad = |n: usize| format!("{}{}", prefix, " ".repeat(n.min(width as usize / 3)));
+        let pad = |n: usize| format!("{}{}", prefix, " ".repeat(n.min(most)));
         out.extend(wrap_plain(row, &pad(start), &pad(next), style, style, width));
     }
     out

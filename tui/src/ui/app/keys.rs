@@ -192,6 +192,7 @@ impl App {
             return self.footprint(arg);
         }
         self.line_taken(text.clone());
+        self.top = None; // what comes now is at the end, also after reading further up
         if App::wants_to_stop(&text) {
             return Action::Cancel;
         }
@@ -432,6 +433,19 @@ mod tests {
         assert_eq!(a.blocks.len(), blocks, "the running answer is not cut in two");
         assert_eq!(send(&mut a, "  "), Action::None);
         assert_eq!(a.queued().len(), 5);
+    }
+
+    #[test]
+    fn a_command_shows_its_answer_after_scrolling_up() {
+        let mut a = App::new(Config::default());
+        a.top = Some(0);
+        send(&mut a, "/status");
+        assert_eq!(a.top, None);
+        // a message that only waits leaves the reader where they are
+        a.start_turn("q");
+        a.top = Some(0);
+        send(&mut a, "next");
+        assert_eq!((a.top, waiting(&a)), (Some(0), vec!["next"]));
     }
 
     #[test]

@@ -17,7 +17,7 @@ A skill is a folder with instructions for a special task: a `SKILL.md`, and ofte
 | `/skill NAME QUESTION` | Uses one for this question, also one that is off. It is not turned on by this |
 | `/skill NAME` | The same for your next question; `/skill` alone takes it back |
 
-In `kestrel gui`: menu, Skills. A click turns one on or off.
+In `kestrel gui`: menu, Skills. A click turns one on or off. All of this also works while the model still loads; a question with `/skill` then waits like any other message.
 
 **Changed.** Turning a skill on counts for its files as they are then. After any change it is off again, and the list says `changed`. Look at it and turn it on again.
 
