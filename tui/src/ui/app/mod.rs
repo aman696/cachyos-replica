@@ -458,6 +458,13 @@ impl App {
                 (self.last_usage, self.first_prompt) = (None, None); // the next request counts the shorter chat
                 self.meta(format!("Context was getting full: {} earlier turns are now a summary. {}", turns, if self.cfg.chat { "The whole chat stays saved; /memory shows where." } else { "Nothing is written to disk." }));
             }
+            TurnEvent::Dropped { results, tokens } => {
+                self.close_thinking();
+                if let Some(u) = &mut self.last_usage {
+                    u.0 = u.0.saturating_sub(tokens as u64); // the next request counts it
+                }
+                self.meta(crate::turn::dropped(results, tokens));
+            }
             TurnEvent::Unfinished(t) => self.history.push(t),
             TurnEvent::Files(s) => {
                 self.undo.push(s);
@@ -650,6 +657,19 @@ mod tests {
         assert_eq!(users[1..], ["q18", "q19", "now"]);
         assert_eq!(a.history[0].assistant, "SUM");
         assert!(a.blocks.iter().any(|b| matches!(b, Block::Meta(t) if t.contains("18 earlier"))), "{:?}", a.blocks);
+    }
+
+    #[test]
+    fn leaving_out_old_output_shows_in_the_count_and_keeps_the_turns() {
+        let mut a = App::new(Config { chat: true, ..Default::default() });
+        a.history = vec![Turn { user: "q".into(), assistant: "a".into() }];
+        a.start_turn("now");
+        a.apply(TurnEvent::Usage { prompt_tokens: 50_000, completion_tokens: 1000, secs: 1.0 });
+        a.apply(TurnEvent::Dropped { results: 9, tokens: 26_000 });
+        assert_eq!((a.context(), a.compacted, a.history.len()), (Some((25_000, 50_000)), 0, 1));
+        assert_eq!(a.context_label(), "50% left");
+        let lines: Vec<&String> = a.blocks.iter().filter_map(|b| if let Block::Meta(t) = b { Some(t) } else { None }).collect();
+        assert!(lines.len() == 1 && lines[0].contains("9 old tool results left out"), "{:?}", lines);
     }
 
     #[test]

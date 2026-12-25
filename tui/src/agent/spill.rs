@@ -63,6 +63,19 @@ fn save(dir: &Path, text: &str) -> Option<PathBuf> {
     written.ok().map(|()| file)
 }
 
+/// Keep a text that leaves the chat.
+pub fn keep(text: &str) -> Option<PathBuf> {
+    save(&folder()?, text)
+}
+
+/// The file that a result of `fit` names. Only one of this kestrel: the text can come from anywhere.
+pub fn named(result: &str) -> Option<PathBuf> {
+    let after = result.split_once(" bytes left out here. All ")?.1.split_once(" lines are in ")?.1;
+    let file = PathBuf::from(after.split_once(": use grep or read ")?.0);
+    let own = file.parent() == folder().as_deref() && file.extension().is_some_and(|e| e == "txt");
+    (own && file.is_file()).then_some(file)
+}
+
 /// The first `head` and the last `tail` bytes, at whole lines if there are any, and what is between them in bytes.
 fn ends(text: &str, head: usize, tail: usize) -> (&str, &str, usize) {
     let (mut a, mut b) = (head.min(text.len()), text.len().saturating_sub(tail));

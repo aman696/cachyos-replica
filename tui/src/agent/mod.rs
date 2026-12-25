@@ -22,7 +22,7 @@ pub use private::{command_reaches_private, is_private_call, is_private_path, rea
 pub(crate) use root::names_root;
 #[cfg(test)]
 pub(crate) use spill::crops;
-pub use spill::{clean_up, folder as output_folder, forget_crops};
+pub use spill::{clean_up, folder as output_folder, forget_crops, keep as keep_output, named as output_file};
 pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
