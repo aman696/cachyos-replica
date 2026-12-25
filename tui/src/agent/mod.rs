@@ -7,6 +7,7 @@ mod download_rules;
 mod file_tools;
 mod hashline;
 pub mod inside;
+mod lost;
 mod memory_limit;
 mod network_rules;
 mod private;
@@ -104,6 +105,8 @@ pub struct Agent {
     /// What `write` and `edit` left behind in this turn, for the list of the saved chat.
     pub wrote: Vec<crate::memory::Wrote>,
     pdfs: PdfTexts,
+    /// Files that commands made in this turn, or whose loss was told.
+    made: std::collections::BTreeSet<PathBuf>,
     /// Pages that OCR has read.
     seen: crate::vision::Seen,
     /// What the last `write` or `edit` changed, for the user's screen. Not for Qwen, who has just written it.
@@ -140,7 +143,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), made: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
     }
 
     /// Tests give the agent a panel of its own.
@@ -189,7 +192,12 @@ impl Agent {
                     format!("$ {}", short(&c, 80)),
                     Err("not started: bash would wait for this server. Use open_result: with \"path\" = the folder that has index.html, or with \"command\" and \"url\"".into()),
                 ),
-                Some(c) => (format!("$ {}", short(&c, 80)), self.bash(&c, cancel)),
+                Some(c) => {
+                    let watch = lost::Watch::new(&c, &self.cwd);
+                    let res = self.bash(&c, cancel);
+                    let note = self.after_command(watch).map_or(String::new(), |n| format!("\n{}", n));
+                    (format!("$ {}", short(&c, 80)), res.map(|r| r + &note).map_err(|e| e + &note))
+                }
             },
             "glob" | "grep" => {
                 let Some(p) = s("pattern").filter(|p| !p.is_empty()) else {

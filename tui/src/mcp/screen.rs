@@ -55,6 +55,8 @@ pub(super) enum Kind {
     Date,
     /// `half`: with AM and PM.
     Time { half: bool },
+    /// A small empty piece of a web page that takes keys: mostly what is dragged on a slider that a page made itself.
+    Handle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,12 +120,24 @@ pub(super) struct Item {
     pub(super) primary: Option<String>,
     /// Plain text of a page: the element around it. Pieces with the same one are joined.
     text_in: Option<u64>,
+    /// As `page`, for plain text, too.
+    text_page: Option<u64>,
 }
 
 impl Item {
     /// Can it take a click that is meant for something else?
     pub(super) fn acts(&self) -> bool {
         self.acts || self.editable
+    }
+
+    /// Is it in the same page as this one, and another element?
+    pub(super) fn is_beside(&self, other: &Item) -> bool {
+        self.index != other.index && self.text_page == other.page
+    }
+
+    /// Can `set_value` do something with it?
+    fn takes_value(&self) -> bool {
+        self.editable || self.kind != Kind::Other
     }
 
     pub(super) fn is_entry(&self) -> bool {
@@ -184,6 +198,8 @@ fn keep_usable(found: &mut Vec<&Item>, edit: bool) {
     let fits = |i: &&Item| if edit { i.editable } else { i.acts };
     if found.iter().any(fits) {
         found.retain(fits);
+    } else if edit && found.iter().any(|i| i.takes_value()) {
+        found.retain(|i| i.takes_value());
     }
 }
 
@@ -274,7 +290,7 @@ fn name_neighbours(out: &mut [Item]) {
     let mut text = String::new();
     let mut k = 0;
     while k < out.len() {
-        let bare = |i: &Item| i.name.is_empty() && i.about.is_empty() && (i.acts || i.field);
+        let bare = |i: &Item| i.name.is_empty() && i.about.is_empty() && (i.acts || i.field || i.kind == Kind::Handle);
         if !bare(&out[k]) {
             let said = if out[k].text_in.is_some() { out[k].label.trim_matches('"') } else { &out[k].name };
             if !said.is_empty() {
@@ -295,6 +311,16 @@ fn name_neighbours(out: &mut [Item]) {
         }
         k += many;
     }
+}
+
+/// What the list says about a handle.
+const HANDLE: &str = " (perhaps of a slider: set_value with a number moves it)";
+
+/// Does it take keys, has it nothing in it, and is it as small as something to drag?
+fn is_handle(kind: &str, node: &Val) -> bool {
+    let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
+    let empty = node.get("child_count").and_then(Val::as_u64).unwrap_or(0) == 0;
+    matches!(kind, "section" | "static" | "panel") && has("focusable") && empty && bounds(node).is_some_and(|b| b[2..].iter().all(|x| (6.0..=100.0).contains(x)))
 }
 
 /// The elements worth showing, in the order of the window.
@@ -319,7 +345,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     }
     for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
-        let (role, mut name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
+        let (mut role, mut name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
         let kind = role.to_lowercase();
         let clickable = CLICKABLE.contains(&kind.as_str());
@@ -348,7 +374,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         let content = node.get("text").and_then(|t| t.get_str("content")).filter(|_| !secret).map(|t| plain(t, TEXT_CAP)).unwrap_or_default();
         // (browsers say of all text that it supports editing)
         let field = editable || matches!(kind.as_str(), "text box" | "entry");
-        let special = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
+        let mut special = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
         // text of a page that can be clicked is called what it says, if that is all of it and no value
         let valued = field || range.is_some() || special != Kind::Other;
         let whole = node.get("text").and_then(|t| t.get_str("content")).is_some_and(|t| !t.contains('\u{fffc}') && t.trim().chars().count() <= NAME_CAP);
@@ -377,14 +403,17 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         if in_secret && !clickable && !editable {
             continue;
         }
-        if matches!(kind.as_str(), "application" | "window") || (name.is_empty() && content.is_empty() && !field && !acts) {
+        if page.is_some() && !acts && !field && !secret && name.is_empty() && content.is_empty() && is_handle(&kind, node) {
+            (special, role) = (Kind::Handle, "handle".into());
+        }
+        if matches!(kind.as_str(), "application" | "window") || (special != Kind::Handle && name.is_empty() && content.is_empty() && !field && !acts) {
             continue;
         }
-        if name.is_empty() && !field && !acts && !secret {
+        if name.is_empty() && !field && !acts && !secret && special != Kind::Handle {
             let parent = num(node, "parent_index");
             match out.last_mut().filter(|i| i.text_in.is_some() && i.text_in == parent && i.label.len() < TEXT_CAP) {
                 Some(i) => i.label = format!("{} {}\"", &i.label[..i.label.len() - 1], content),
-                None => out.push(Item { index, role: "text".into(), label: format!("\"{}\"", content), text_in: parent, ..Item::default() }),
+                None => out.push(Item { index, role: "text".into(), label: format!("\"{}\"", content), text_in: parent, text_page: page, ..Item::default() }),
             }
             continue;
         }
@@ -395,7 +424,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         } else {
             format!("\"{}\"", name)
         };
-        let mut detail = String::new();
+        let mut detail = if special == Kind::Handle { HANDLE.to_string() } else { String::new() };
         let about = plain(node.get_str("description").unwrap_or(""), 60);
         let marks: Vec<&str> = [
             (field && !editable).then_some("read-only"),
@@ -426,7 +455,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let mut item = Item { parent: num(node, "parent_index"), page, holds_page: around_pages.contains(&index), showing: has("showing"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let mut item = Item { parent: num(node, "parent_index"), page, holds_page: around_pages.contains(&index), showing: has("showing"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None, text_page: page };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {
@@ -458,7 +487,7 @@ pub(super) struct View<'a> {
 /// The list for the model. The counts are those of the whole window, and `find` does not search in them.
 pub(super) fn listing(items: &[Item], view: &View) -> String {
     let find = view.find.trim().to_lowercase();
-    let usable = |i: &&Item| !view.interactive_only || i.acts || i.editable || i.field;
+    let usable = |i: &&Item| !view.interactive_only || i.acts || i.takes_value() || i.field;
     let lines: Vec<(&Item, String)> = items.iter().filter(usable).map(|i| (i, i.line())).filter(|l| l.1.to_lowercase().contains(&find)).collect();
     let page = lines.get(view.offset..).unwrap_or(&[]);
     let left = page.len().saturating_sub(LIST_MAX);
@@ -684,7 +713,7 @@ fn closest<'a>(usable: &[&'a Item], want: &str) -> Vec<&'a Item> {
 
 /// The error for a name that is not there: the closest elements that can be used, or else the first ones.
 fn missing(items: &[Item], want: &str, edit: bool) -> String {
-    let usable: Vec<&Item> = items.iter().filter(|i| if edit { i.editable } else { i.acts }).collect();
+    let usable: Vec<&Item> = items.iter().filter(|i| if edit { i.takes_value() } else { i.acts }).collect();
     let none = format!("nothing in the window is named {}, so nothing was done.", want);
     if usable.is_empty() {
         return format!("{} There is: nothing usable", none);

@@ -12,9 +12,53 @@ const SAME_MAX_LOOSE: u32 = 10;
 pub(super) const REPEATED: &str = "Error: not run. You already made exactly this call and got the same result every time, so you are repeating yourself. \
     Try something different, or conclude: answer now and say what is still open. To wait for something, wait inside one command (sleep).";
 
+/// Messages with a refused repetition: from the second on Qwen reads LAST_CHANCE, and after the last one the tools are over.
+const WARN_AT: u32 = 2;
+const END_AT: u32 = 4;
+/// How many calls taking turns are noticed: edit, test, edit back, test.
+const CYCLE_MAX: usize = 4;
+/// What a refusal of this guard starts with.
+const REFUSED: &str = "Error: not run. You already made exactly this call";
+const LAST_CHANCE: &str = "Error: not run. You already made exactly this call, and you were told that it gives the same result every time. Asking again changes nothing. ";
+const OR_ANSWER: &str = " Or answer now: say what you know and what is still open. If you go on repeating calls, there will be no more tools for this question.";
+/// For Qwen, when the tools are over.
+pub(super) const LOOP_ENDED: &str = "(kestrel: you kept repeating calls that give nothing new, so there are no more tools for this question. Answer now with what the results \
+    above show. Say plainly what is done, what is not done, and what stopped you. Claim nothing that no result shows.)";
+
+/// Is this result a refusal of a repeated call?
+pub(super) fn is_refusal(result: &str) -> bool {
+    result.starts_with(REFUSED)
+}
+
+/// What Qwen can do instead of this call.
+fn instead(tool: &str) -> &'static str {
+    match tool {
+        "wait_for" | WAIT_CHANGE | "pty_read" | "pty_send" => "To wait longer, wait inside one call: bash with sleep 60, or the longest wait that the tool takes. If nothing comes, look for the reason in another way.",
+        "get_app_state" | "list_windows" | READ_OCR | SEE => "The window has not changed. Act on it (click, type_text, press_key), or look at another window.",
+        t if acts_on_window(t) => "This action has no effect. Read the window with get_app_state, and take another element or another way.",
+        "edit" | "write" => "Read the lines of the file as they are now, and copy them exactly into a different edit.",
+        "read" | "glob" | "grep" | "symbols" | "find" | "open" | "search" | "links" | "recall" => "The result is above in this chat: use it. If it is not enough, ask for something else: another path, pattern, offset or page.",
+        _ => "Change something first (the arguments, a file, the command), or take another tool.",
+    }
+}
+
+/// One call that ran, for finding calls that take turns.
+struct Ran {
+    key: (String, String),
+    result: u64,
+    limit: u32,
+}
+
 /// Notices when Qwen makes the same call again and again although nothing changes.
 #[derive(Default)]
 pub(super) struct LoopGuard {
+    /// The last calls that ran.
+    ran: Vec<Ran>,
+    /// Messages with a refused call; a message with something new takes one off, a change all.
+    strikes: u32,
+    /// In the message that runs now: a call was refused, one found something new.
+    refused: bool,
+    fresh: bool,
     /// (tool, arguments) -> its last result, and how often in a row that came.
     seen: HashMap<(String, String), (u64, u32)>,
     /// Hash of the last good result of a command, times included; 0 if only the times changed.
@@ -24,6 +68,36 @@ pub(super) struct LoopGuard {
 }
 
 impl LoopGuard {
+    /// What Qwen is told instead of the result of a call that `blocks`.
+    pub(super) fn refuse(&mut self, c: &engine::ToolCall) -> String {
+        self.refused = true;
+        if self.strikes + 1 >= WARN_AT { format!("{}{}{}", LAST_CHANCE, instead(&c.name), OR_ANSWER) } else { REPEATED.into() }
+    }
+
+    /// All calls of a message have their results. Several refusals in one message count once: Qwen had not read the first.
+    pub(super) fn end_message(&mut self) {
+        match (std::mem::take(&mut self.refused), std::mem::take(&mut self.fresh)) {
+            (true, _) => self.strikes += 1,
+            (_, true) => self.strikes = self.strikes.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    /// Qwen repeats itself whatever it is told: no more tools.
+    pub(super) fn ended(&self) -> bool {
+        self.strikes >= END_AT
+    }
+
+    /// Would this call begin the next round of 2 to 4 calls that took turns with the same results each time?
+    fn in_a_cycle(&self, key: &(String, String)) -> bool {
+        (2..=CYCLE_MAX).any(|n| {
+            let Some(last) = self.ran.len().checked_sub(n).map(|i| &self.ran[i..]) else { return false };
+            let long = n * last.iter().map(|r| r.limit).max().unwrap_or(0) as usize;
+            let Some(all) = self.ran.len().checked_sub(long).map(|i| &self.ran[i..]) else { return false };
+            last.iter().any(|r| r.key == *key) && all.iter().zip(&all[n..]).all(|(a, b)| a.key == b.key && a.result == b.result)
+        })
+    }
+
     /// Arguments as parsed JSON: spaces and the order of the keys make no difference.
     pub(super) fn key(c: &engine::ToolCall) -> (String, String) {
         (c.name.clone(), json::parse(&c.arguments).map_or_else(|_| c.arguments.trim().to_string(), |v| v.to_json()))
@@ -36,7 +110,7 @@ impl LoopGuard {
     }
 
     pub(super) fn blocks(&self, c: &engine::ToolCall) -> bool {
-        [Self::key(c), Self::step_key(c)].iter().any(|k| self.seen.get(k).is_some_and(|s| s.1 >= self.limit(c)))
+        [Self::key(c), Self::step_key(c)].iter().any(|k| self.seen.get(k).is_some_and(|s| s.1 >= self.limit(c))) || self.in_a_cycle(&Self::key(c))
     }
 
     /// An action went well and more of the same message follow in this window. Its result does not say yet what changed,
@@ -66,6 +140,7 @@ impl LoopGuard {
             let only_times = self.seen.get(&key).is_some_and(|s| s.0 == h);
             self.timed.entry(key.clone()).and_modify(|r| *r = if only_times && *r != raw { 0 } else { raw }).or_insert(raw);
         }
+        self.ran.push(Ran { key: key.clone(), result: h, limit: self.limit(c) });
         if let Some(s) = self.seen.get_mut(&key) {
             // open answers the second time only that the page is there: nothing new
             if s.0 == h || (c.name == "open" && result.starts_with("Already open as ")) || (c.name == "get_app_state" && is_unchanged(result)) {
@@ -77,7 +152,12 @@ impl LoopGuard {
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
         let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | SEE | WAIT_CHANGE | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        self.fresh |= !result.starts_with("Error");
         if !looks && (runs(&c.name) || !result.starts_with("Error")) {
+            // (a command can be a mere look: only a change that is sure takes away the strikes)
+            if !runs(&c.name) {
+                self.strikes = 0;
+            }
             self.seen.values_mut().for_each(|s| s.1 = 0);
         }
         self.seen.insert(key, (h, 1));
@@ -130,6 +210,89 @@ pub(super) fn steady(result: &str, times: bool) -> String {
 mod tests {
     use super::super::testutil::call;
     use super::*;
+
+    /// Runs or refuses each call as a message of its own, until the tools are over; how many ran and what was refused.
+    fn play(g: &mut LoopGuard, calls: &[(engine::ToolCall, &str)], rounds: usize) -> (usize, Vec<String>) {
+        let (mut ran, mut no) = (0, Vec::new());
+        for (c, result) in (0..rounds).flat_map(|_| calls) {
+            if g.ended() {
+                break;
+            }
+            if g.blocks(c) {
+                no.push(g.refuse(c));
+            } else {
+                ran += 1;
+                g.note(c, result);
+            }
+            g.end_message();
+        }
+        (ran, no)
+    }
+
+    #[test]
+    fn a_repetition_is_refused_then_warned_then_ended() {
+        let look = call("get_app_state", r#"{"window_id":7}"#);
+        let mut g = LoopGuard::default();
+        let (ran, no) = play(&mut g, &[(look.clone(), "button")], 30);
+        assert_eq!((ran, no.len()), (SAME_MAX as usize, END_AT as usize));
+        assert!(no[0] == REPEATED && no.iter().all(|r| is_refusal(r)) && g.ended());
+        assert!(no[1..].iter().all(|r| r.contains("Act on it (click") && r.contains("no more tools for this question")), "{:?}", no);
+    }
+
+    #[test]
+    fn many_refusals_in_one_message_count_once() {
+        let ls = call("bash", r#"{"command":"ls"}"#);
+        let mut g = LoopGuard::default();
+        (0..3).for_each(|_| g.note(&ls, "a"));
+        (0..9).for_each(|_| assert_eq!(g.refuse(&ls), REPEATED));
+        g.end_message();
+        assert!(g.strikes == 1 && !g.ended());
+        // something new takes one off, a change all of them
+        g.strikes = 3;
+        g.note(&call("read", r#"{"path":"b"}"#), "1 x");
+        g.end_message();
+        assert_eq!(g.strikes, 2);
+        g.note(&call("edit", r#"{"path":"b"}"#), "Edited b");
+        g.end_message();
+        assert_eq!(g.strikes, 0);
+    }
+
+    #[test]
+    fn calls_that_take_turns_are_noticed() {
+        let edit = |old: &str, new: &str| call("edit", &format!(r#"{{"path":"a","old":"{}","new":"{}"}}"#, old, new));
+        let test = call("bash", r#"{"command":"make test"}"#);
+        // there and back: every edit "works", and the test says something else than before each time
+        let mut g = LoopGuard::default();
+        let turns = [(edit("x", "y"), "Edited a"), (test.clone(), "Error: 1\n[exit code 1]"), (edit("y", "x"), "Edited a"), (test.clone(), "Error: 2\n[exit code 1]")];
+        let (ran, no) = play(&mut g, &turns, 20);
+        assert!(ran == 12 && g.ended() && !no.is_empty(), "{} {:?}", ran, no);
+        // other edits before the same test are work
+        let mut g = LoopGuard::default();
+        for i in 0..20 {
+            let work = [(edit("x", &i.to_string()), "Edited a"), (test.clone(), "Error: 1\n[exit code 1]")];
+            assert_eq!(play(&mut g, &work, 1), (2, vec![]), "round {}", i);
+        }
+        // two waits that take turns may go on longer
+        let mut g = LoopGuard::default();
+        let waits = [(call("bash", r#"{"command":"sleep 60"}"#), "(no output)"), (call("pty_read", r#"{"id":1,"wait":30}"#), "building")];
+        let (ran, _) = play(&mut g, &waits, 9);
+        assert_eq!(ran, 18);
+    }
+
+    #[test]
+    fn waiting_for_a_build_is_no_loop() {
+        let poll = call("bash", r#"{"command":"sleep 100; tail -1 build.log"}"#);
+        let mut g = LoopGuard::default();
+        // the log moves now and then
+        for i in 0..40 {
+            assert_eq!(play(&mut g, &[(poll.clone(), &format!("step {}", i / 8))], 1), (1, vec![]), "{}", i);
+        }
+        let mut g = LoopGuard::default();
+        let (ran, no) = play(&mut g, &[(poll, "step 1")], 40);
+        assert_eq!((ran, no.len()), (SAME_MAX_LOOSE as usize, END_AT as usize));
+        let (_, no) = play(&mut LoopGuard::default(), &[(call("pty_read", r#"{"id":1}"#), "")], 40);
+        assert!(no[1].contains("wait inside one call"));
+    }
 
     #[test]
     fn a_picture_of_a_window_is_only_a_look() {

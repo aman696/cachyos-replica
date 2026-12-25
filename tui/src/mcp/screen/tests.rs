@@ -543,6 +543,25 @@ fn a_clickable_text_is_called_what_it_says() {
 }
 
 /// The program gives one level after the other. An icon without a name belongs to the text before it.
+/// A slider that a page made itself (jQuery UI): a small piece that takes keys, and its value as text beside it.
+#[test]
+fn the_handle_of_a_home_made_slider_can_be_set() {
+    let tree = json::parse(r#"[{"index":0,"role":"document web","name":"Task"},
+        {"index":1,"parent_index":0,"role":"section","states":["focusable"],"child_count":0,"bounds":{"x":10,"y":10,"width":16,"height":16}},
+        {"index":2,"parent_index":0,"role":"section","text":{"content":"7"},"bounds":{"x":10,"y":40,"width":100,"height":16}},
+        {"index":3,"parent_index":0,"role":"section","states":["focusable"],"child_count":0,"bounds":{"x":10,"y":60,"width":600,"height":300}},
+        {"index":4,"role":"section","states":["focusable"],"child_count":0,"bounds":{"x":1,"y":1,"width":16,"height":16}}]"#).unwrap();
+    let t = items(tree.as_arr().unwrap());
+    let handles: Vec<&Item> = t.iter().filter(|i| i.kind == Kind::Handle).collect();
+    assert!(handles.len() == 1 && handles[0].index == 1, "a large area and one outside of a page are none: {:?}", handles);
+    let list = listing(&t, &view("", true, 0));
+    assert!(list.contains("handle #1") && list.contains("set_value with a number moves it"), "{}", list);
+    assert!(listing(&t, &view("slider", false, 0)).contains("handle #1"), "a search for a slider finds it");
+    assert_eq!(pick(&t, "handle #1", None, true).unwrap().index, 1);
+    let value = t.iter().find(|i| i.index == 2).unwrap();
+    assert!(value.is_beside(handles[0]) && !handles[0].is_beside(handles[0]));
+}
+
 #[test]
 fn a_page_is_read_from_top_to_bottom() {
     let t = tree(r#"[{"index":1,"role":"section"},{"index":2,"parent_index":1,"role":"section","text":{"content":"Ann"}},{"index":3,"parent_index":1,"role":"section"},

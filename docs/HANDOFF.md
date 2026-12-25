@@ -245,6 +245,9 @@ For model benchmarks: same model, prompt, cache state and power profile, at leas
 - Long jobs: run in the background with a watchdog for the limits in AGENTS.md.
 - Scratch files in `/tmp/claude-1000/` vanish on reboot. Keep anything useful in a repo or on `/mnt/shared`.
 
+- `agent/lost.rs` remembers the files named in a `bash` command before it runs (at most 500 files, 4 MiB each, 16 MiB together). `/undo` covers every change of them; Qwen and the user are told only if a file is gone or less than half of its old lines are left, so `sed -i` and `>>` stay quiet. No copy of a private file is written for Qwen. Terminals (`pty_*`) are not covered.
+- `turn/guard.rs`: repetitions count per message, and four messages with a refused call end the tools of the turn (`LOOP_ENDED`).
+
 ## 10. What is open
 
 Longer list: [search/docs/PENDING.md](../search/docs/PENDING.md). Aman picks; ask first for anything heavy or outward-facing.

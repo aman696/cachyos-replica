@@ -51,12 +51,12 @@ pub fn clean_up() {
 }
 
 /// The name comes from the text, so the same output again gives the same result: the guard against loops compares them.
-fn save(dir: &Path, text: &str) -> Option<PathBuf> {
+pub(super) fn save(dir: &Path, text: &[u8], ending: &str) -> Option<PathBuf> {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
-    let file = dir.join(format!("{:016x}.txt", h.finish()));
+    let file = dir.join(format!("{:016x}.{}", h.finish(), ending));
     DirBuilder::new().recursive(true).mode(0o700).create(dir).ok()?;
-    let written = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).and_then(|mut f| f.write_all(text.as_bytes()));
+    let written = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).and_then(|mut f| f.write_all(text));
     if written.is_err() {
         let _ = fs::remove_file(&file); // half of it would look like all of it
     }
@@ -81,7 +81,7 @@ impl Agent {
     /// What Qwen gets of `text`. `tail`: its end counts as well (the error of a build), not only its start (matches).
     pub(super) fn fit(&self, text: String, tail: bool) -> String {
         let parts = |max: usize| if tail { ends(&text, max / 2, max / 2) } else { ends(&text, max, 0) };
-        let file = self.spill.as_deref().filter(|_| text.len() > SHOW).and_then(|d| save(d, &text));
+        let file = self.spill.as_deref().filter(|_| text.len() > SHOW).and_then(|d| save(d, text.as_bytes(), "txt"));
         if let Some(f) = file {
             let (head, end, cut) = parts(SHOW);
             return format!("{}\n[... {} bytes left out here. All {} lines are in {}: use grep or read (offset, limit) on it for what you need ...]\n{}", head.trim_end(), cut, text.lines().count(), f.display(), end);

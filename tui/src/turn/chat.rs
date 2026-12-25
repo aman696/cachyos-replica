@@ -3,7 +3,7 @@
 use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
 use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
 use super::consent::acts_on_window;
-use super::guard::{LoopGuard, REPEATED};
+use super::guard::{is_refusal, LoopGuard, LOOP_ENDED};
 use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
@@ -203,6 +203,7 @@ impl ChatTurn<'_> {
             self.did.note(c, &result);
             self.msgs.push(crate::web::tool_result_msg(c, &result));
         }
+        self.guard.end_message();
         Ok(())
     }
 
@@ -266,7 +267,7 @@ impl ChatTurn<'_> {
     /// What the window shows after a step failed, as short as possible. None: Qwen knows it already, or the step was
     /// refused and nothing was done.
     fn look_after(&mut self, step: &engine::ToolCall, error: &str, tools: &mut Tools) -> Option<String> {
-        let refused = error == super::laptop::DECLINED || error == REPEATED || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
+        let refused = error == super::laptop::DECLINED || is_refusal(error) || ["Error: not done", "Error: the user declined", "Error: too many plans"].iter().any(|s| error.starts_with(s));
         let blind = error.contains(mcp::HINT);
         let told = error.contains("What changed so far: ") && !blind;
         // no such window, no answer from the program, or it was a reading that failed
@@ -317,7 +318,7 @@ impl ChatTurn<'_> {
             no
         } else if self.guard.blocks(c) {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-            (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), REPEATED.into())
+            (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), self.guard.refuse(c))
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
             let out = self.run_tool(c, more, tools);
             if more && !out.1.starts_with("Error") {
@@ -432,8 +433,12 @@ fn ask_until_done(
 ) -> Result<String, String> {
     let (cfg, cancel, think) = (turn.cfg, turn.cancel, turn.think);
     for step in 0..=CHAT_MAX_STEPS {
-        let last = step == CHAT_MAX_STEPS;
-        if last {
+        let looped = turn.guard.ended();
+        let last = step == CHAT_MAX_STEPS || looped;
+        if looped {
+            let _ = turn.tx.send(TurnEvent::Activity("Qwen kept repeating itself: no more tools, asking for the answer".into()));
+            turn.msgs.push(engine::msg("user", LOOP_ENDED));
+        } else if last {
             turn.notice.step_limit();
             turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
@@ -472,6 +477,25 @@ mod tests {
     use super::*;
     use crate::engine::testutil::{mock_server, mock_server_log, sse_delta};
     use std::sync::mpsc;
+
+    #[test]
+    fn a_loop_ends_the_tools_and_asks_for_the_answer() {
+        let same = |n: usize| (0..n).map(|_| vec![(tc_sse("c1", "read", r#"{"path":"a"}"#), 0), ("data: [DONE]\n\n".into(), 0)]);
+        let answer = vec![(sse_delta(None, Some("Not solved.")), 0), ("data: [DONE]\n\n".into(), 0)];
+        let (port, log) = mock_server_log(same(7).chain([answer]).collect());
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut ran = 0;
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| {
+            ran += 1;
+            ("ran".into(), "1 x".into())
+        }, &|_| Vec::new(), &[], &[]);
+        drop(tx);
+        let log = log.lock().unwrap().clone();
+        assert_eq!((res.unwrap().1.as_str(), ran, log.len()), ("Not solved.", 3, 8));
+        assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.contains("kept repeating itself"))).count(), 1);
+        assert!(!log[6].contains("Answer now with what the results") && log[7].contains("Answer now with what the results"));
+    }
 
     #[test]
     fn chat_tool_loop_then_answer() {
