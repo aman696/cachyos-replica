@@ -7,6 +7,12 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel: optional Qwen4 sampling profile (`KESTREL_SAMPLING=card` sends `temperature`, `top_p`, `top_k`, and `min_p` from the model card, falling back cleanly if a server refuses them) and `KESTREL_CODE_LOGPROBS=off` to skip token logprobs on coding turns. Added `scripts/strata-cache.py` to summarize Strata prefix-cache hits and re-prefills from its log.
+- kestrel: clearer tool errors with admissible alternatives (nearest matching lines on failed edits, valid flags/names/paths on bad calls), cycle detection and repeat rewriting in the loop guard (`KESTREL_ERRORS=short` restores the previous minimal errors).
+- kestrel: deterministic dropping of old tool outputs before summarizing when a chat fills up, keeping the cached prefix stable between large batches (`KESTREL_OLD_OUTPUT`).
+- kestrel, computer use: compact initial accessibility-tree reads that prioritize modals and collapse empty wrappers while keeping element IDs intact (`full: true` still shows everything), plus clearer desktop error hints.
+- kestrel: `symbols` builds a ranked project map using tree-sitter and Personalized PageRank within a fixed token budget (`KESTREL_MAP=off` or `1000..=8000`).
+- kestrel: optional persistent LSP diagnostics after `write` and `edit` for Rust (`rust-analyzer`) and Python (`pyright-langserver`) when installed (`KESTREL_LSP=on` or `lsp = "on"` in `settings.toml`, off by default). Enforces memory limits, shuts down cleanly, and disables itself on untrusted web/stranger chats or risky project configs.
 - kestrel: `/help`, `/setup` and other lists keep their columns when a line is broken, and a command shows its answer also after you scrolled up. Grey rows in the menu of `kestrel gui` say why they are grey.
 - kestrel: skills. Folders with a `SKILL.md` in `~/.local/share/kestrel/skills/` give Qwen instructions for special tasks. A new or changed one is off until you turn it on (`/skills on NAME`, or the menu in `kestrel gui`); `/skill NAME QUESTION` uses one for a question. Its text counts as text from the web, and once it is open kestrel also asks before keys, passwords and other private files are touched.
 - kestrel: `/pack NAME` loads your own notes for a subject into a chat; `/pack new NAME` makes the file. `/resume` loads them again.

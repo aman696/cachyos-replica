@@ -195,6 +195,23 @@ impl Places {
         self.call(&p, &[arg], None).map_or_else(|e| State::Broken(format!("{}: {}", p.display(), e), Vec::new()), |_| State::On(p.display().to_string()))
     }
 
+    /// Type errors after edits. Off until it is turned on, also when a server is there: it takes much memory.
+    pub fn language_servers(&self) -> State {
+        const KEY: &str = "KESTREL_LSP";
+        let set = (self.get)(KEY).map(|v| v.to_string_lossy().into_owned());
+        let on = set.as_deref().is_some_and(crate::agent::lsp::is_on);
+        let found = crate::agent::lsp::installed(&std::env::join_paths(&self.bin).unwrap_or_default());
+        // pyright-langserver has no call that only answers; a server that fails is dropped with a line for the user
+        let names = found.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ");
+        match (found.is_empty(), on) {
+            (true, false) => State::Missing("rust-analyzer or pyright-langserver on PATH".into()),
+            (true, true) => State::Broken("neither rust-analyzer nor pyright-langserver is on PATH".into(), Vec::new()),
+            (false, true) => State::On(names),
+            (false, false) if (self.is_var)(KEY) => State::ByHand(format!("{}; the variable {} is set where you started kestrel, and it wins over settings.toml", names, KEY)),
+            (false, false) => State::Off(format!("{}; takes up to 2 GiB of RAM for Rust, 1 GiB for Python", names), vec![("lsp".to_string(), "on".to_string())]),
+        }
+    }
+
     pub fn computer_use(&self) -> State {
         const NAME: &str = "computer-use-linux";
         match self.on_path(NAME, "--help") {
@@ -261,7 +278,7 @@ fn below(dir: &Path, depth: usize, f: &mut dyn FnMut(&Path)) {
 }
 
 /// May this program be started? Only one that belongs to the user or the system, and that nobody else can change.
-fn is_ours(p: &Path) -> Result<(), String> {
+pub(crate) fn is_ours(p: &Path) -> Result<(), String> {
     if !p.is_absolute() {
         return Err("not a full path".into());
     }

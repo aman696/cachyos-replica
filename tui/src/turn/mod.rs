@@ -276,6 +276,7 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
     } else if cfg.chat {
         laptop::laptop_turn(cfg, prompt, history, cancel, tx)
     } else {
+        crate::agent::lsp::stop(); // it reads the laptop
         research::run(cfg, prompt, history, cancel, tx)
     };
     match res {

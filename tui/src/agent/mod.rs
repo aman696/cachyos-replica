@@ -8,6 +8,7 @@ mod file_tools;
 mod hashline;
 mod hints;
 pub mod inside;
+pub(crate) mod lsp;
 mod memory_limit;
 mod network_rules;
 mod private;
@@ -136,6 +137,8 @@ pub struct Agent {
     panel: Option<Arc<dyn Panel>>,
     /// None: this run has no terminals.
     pub terminals: Option<Terminals>,
+    /// Type errors after `write` and `edit`. None: not wanted, or not safe in this chat.
+    pub types: Option<lsp::Checker>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -158,7 +161,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), errors: Errors::wanted(), map: map_tokens(), focus: Default::default(), panel: opener::panel(), terminals: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), errors: Errors::wanted(), map: map_tokens(), focus: Default::default(), panel: opener::panel(), terminals: None, types: None }
     }
 
     /// The words of the user, for the map of `symbols`.
@@ -288,7 +291,8 @@ impl Agent {
                     w.wrote(&full, new, &label);
                 }
                 let told = if call.name != "read" && res.is_ok() { broken::note(&full, old.as_deref(), cancel) } else { None };
-                (label, res.map(|r| told.map_or(r.clone(), |t| format!("{}\n{}", r, t))))
+                let types = self.types.as_ref().filter(|_| call.name != "read" && res.is_ok()).and_then(|t| t.after_edit(&full, old.as_deref(), told.is_some(), cancel));
+                (label, res.map(|r| [Some(r), told, types].into_iter().flatten().collect::<Vec<_>>().join("\n")))
             }
             "open_result" => match self.open_target(&args) {
                 Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),
@@ -305,8 +309,10 @@ impl Agent {
             t if is_terminal_tool(t) => self.terminal(call, cancel),
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
+        // not under the output of a command, whose last line says how it ended
+        let late = self.types.as_ref().filter(|_| res.is_ok() && is_readonly_tool(&call.name)).and_then(lsp::Checker::late);
         match res {
-            Ok(out) => (label, out),
+            Ok(out) => (label, late.map_or(out.clone(), |l| format!("{}\n{}", out, l))),
             Err(e) => (format!("{} ✗", label), format!("Error: {}", self.explained(call, &args, e))),
         }
     }
