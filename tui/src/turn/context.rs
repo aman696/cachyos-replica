@@ -48,7 +48,10 @@ pub(super) fn trim_msgs(msgs: &mut [json::Val], max: usize, target: usize) {
         let json::Val::Obj(o) = m else { continue };
         if o.get("role").and_then(|r| r.as_str()) == Some("tool") {
             o.insert("content".into(), json::Val::Str(REMOVED.into()));
-        } else if let Some(json::Val::Arr(calls)) = o.get_mut("tool_calls") {
+        } else if let Some(json::Val::Arr(calls)) = {
+            o.remove("reasoning_content");
+            o.get_mut("tool_calls")
+        } {
             for c in calls {
                 let json::Val::Obj(c) = c else { continue };
                 let Some(json::Val::Obj(f)) = c.get_mut("function") else { continue };
@@ -212,7 +215,11 @@ mod tests {
         let call = engine::ToolCall { id: "c".into(), name: "write".into(), arguments: format!(r#"{{"content":"{}"}}"#, "y".repeat(5000)) };
         let mut msgs = vec![engine::msg("system", "sys"), engine::msg("user", "the question")];
         for _ in 0..40 {
-            msgs.push(crate::web::assistant_calls_msg("", std::slice::from_ref(&call)));
+            let mut m = crate::web::assistant_calls_msg("", std::slice::from_ref(&call));
+            if let json::Val::Obj(o) = &mut m {
+                o.insert("reasoning_content".into(), json::Val::Str("hm".into()));
+            }
+            msgs.push(m);
             msgs.push(crate::web::tool_result_msg(&call, &"z".repeat(30_000)));
         }
         let untouched = msgs[..6].to_vec();
@@ -226,6 +233,7 @@ mod tests {
         assert_eq!(msgs[1].get_str("content"), Some("the question"));
         assert_eq!(msgs[81].get_str("content").unwrap().len(), 30_000);
         assert_eq!(msgs[3].get_str("content"), Some(REMOVED));
+        assert!(msgs[2].get_str("reasoning_content").is_none() && msgs[80].get_str("reasoning_content").is_some());
     }
 
     #[test]

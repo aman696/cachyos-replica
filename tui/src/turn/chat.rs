@@ -412,6 +412,19 @@ pub(super) fn run_chat(
     Ok((dec, text))
 }
 
+/// Qwen's own thinking goes back to it with its call, until the turn ends. Without that it plans each step anew.
+fn with_thought(mut msg: json::Val, thought: &str) -> json::Val {
+    if let (json::Val::Obj(m), false) = (&mut msg, thought.trim().is_empty() || !keeps_thoughts()) {
+        m.insert("reasoning_content".into(), json::Val::Str(thought.into()));
+    }
+    msg
+}
+
+/// `KESTREL_KEEP_THINKING=0` leaves it out.
+fn keeps_thoughts() -> bool {
+    std::env::var("KESTREL_KEEP_THINKING").map_or(true, |v| v != "0")
+}
+
 /// What every request of a turn needs.
 struct Asking<'a> {
     defs: Option<&'a json::Val>,
@@ -441,7 +454,15 @@ fn ask_until_done(
         let logprobs = check.is_some() && think == Think::Normal && !turn.did.web && !last;
         let defs = if last { None } else { qwen.defs };
         let body = |logprobs: bool| chat_request(cfg, think, &turn.msgs, defs, logprobs);
-        let reply = engine::chat_stream_within(cfg.port, &body, logprobs, Duration::from_secs(REPLY_SECS), cancel, qwen.forward)
+        let mut thought = String::new();
+        let forward = &mut *qwen.forward;
+        let mut listen = |e: StreamEvent| {
+            if let StreamEvent::Thinking(t) = &e {
+                thought.push_str(t);
+            }
+            forward(e);
+        };
+        let reply = engine::chat_stream_within(cfg.port, &body, logprobs, Duration::from_secs(REPLY_SECS), cancel, &mut listen)
             .map_err(|e| if e == "timed out" { format!("Qwen reply timed out after {}s", REPLY_SECS) } else { e })?;
         let (text, calls) = (reply.answer, reply.calls);
         if calls.is_empty() {
@@ -454,7 +475,7 @@ fn ask_until_done(
         if last {
             break;
         }
-        turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
+        turn.msgs.push(with_thought(crate::web::assistant_calls_msg(&text, &calls), &thought));
         turn.counted = if qwen.used.get() > 0 { (qwen.used.get(), turn.msgs.len()) } else { (0, 0) };
         turn.run_calls(&calls, tools)?;
         if cancel.load(Ordering::SeqCst) {
@@ -750,5 +771,20 @@ mod tests {
             }
         });
         assert_eq!(log.lock().unwrap().len(), 1, "Qwen is not asked again");
+    }
+
+    #[test]
+    fn qwen_gets_its_own_thinking_back_within_a_turn() {
+        let mut look = tool("bash", r#"{"command":"true"}"#, 0);
+        look.insert(0, (crate::engine::testutil::sse_delta(Some("The port is 9000."), None), 0));
+        let (port, log) = crate::engine::testutil::mock_server_log(vec![look, done("ok", 0), done("ok", 0)]);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        events(&cfg, "go", &[]);
+        // the next question has only the answer of the last one
+        events(&cfg, "again", &[crate::harness::Turn { user: "go".into(), assistant: "ok".into() }]);
+        let log = log.lock().unwrap();
+        let has = |i: usize| log[i].contains(r#""reasoning_content":"The port is 9000.""#);
+        assert!(!has(0) && has(1) && !has(2), "{:?}", log);
+        assert!(with_thought(crate::web::assistant_calls_msg("", &[]), " \n").get("reasoning_content").is_none());
     }
 }
