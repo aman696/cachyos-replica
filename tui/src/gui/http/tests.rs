@@ -425,10 +425,18 @@ struct Page(std::io::BufReader<TcpStream>);
 
 impl Page {
     fn open(s: &Server) -> Page {
-        let mut c = connect(s.app);
-        write!(c, "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n\r\n", s.app, key(s)).unwrap();
-        let mut page = Page(std::io::BufReader::new(c));
-        let head = page.part().unwrap();
+        // a page that was just dropped keeps its place until its thread has ended, which takes a moment on a slow computer
+        let end = Instant::now() + Duration::from_secs(5);
+        let (page, head) = loop {
+            let mut c = connect(s.app);
+            write!(c, "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}\r\n\r\n", s.app, key(s)).unwrap();
+            let mut page = Page(std::io::BufReader::new(c));
+            let head = page.part().unwrap();
+            if !head.starts_with("HTTP/1.1 503 ") || Instant::now() > end {
+                break (page, head);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("Content-Type: text/event-stream\r\n") && !head.contains("Content-Length"), "{head}");
         page
     }
