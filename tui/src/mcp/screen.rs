@@ -28,8 +28,10 @@ const ANCESTOR: &str = "clickancestor";
 /// Elements that are made to be clicked, whatever actions the program reports.
 const CLICKABLE: [&str; 12] =
     ["button", "push button", "link", "tab", "page tab", "menu item", "check box", "radio button", "combo box", "list item", "tree item", "toggle button"];
-/// Elements that often are only the frame of the link that does the work.
+/// Elements that often are only the frame of the link or button that does the work.
 const AROUND_LINK: [&str; 5] = ["tab", "page tab", "menu item", "list item", "tree item"];
+/// What does that work in a web page. (A check box or a toggle button does something else than the entry around it.)
+const WORKERS: [&str; 4] = ["button", "push button", "static", "section"];
 /// Elements with a value that is set and not typed.
 const SLIDES: [&str; 4] = ["slider", "spin button", "spinbutton", "dial"];
 /// The states a line can show in parentheses.
@@ -303,7 +305,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
     let mut unnamed: BTreeMap<String, usize> = BTreeMap::new();
     for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
-        let (role, name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
+        let (role, mut name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
         let kind = role.to_lowercase();
         let clickable = CLICKABLE.contains(&kind.as_str());
@@ -325,6 +327,19 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             around.push(p);
             up = nodes.get(&p).and_then(|n| num(n, "parent_index"));
         }
+        let is_secret = |n: &Val| n.get_str("role").is_some_and(|r| r.to_lowercase().contains("password"));
+        let in_secret = around.iter().filter_map(|p| nodes.get(p)).any(|n| is_secret(n));
+        let secret = is_secret(node) || in_secret;
+        let content = node.get("text").and_then(|t| t.get_str("content")).filter(|_| !secret).map(|t| plain(t, TEXT_CAP)).unwrap_or_default();
+        // (browsers say of all text that it supports editing)
+        let field = editable || matches!(kind.as_str(), "text box" | "entry");
+        let special = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
+        // text of a page that can be clicked is called what it says, if that is all of it and no value
+        let valued = field || range.is_some() || special != Kind::Other;
+        let whole = node.get("text").and_then(|t| t.get_str("content")).is_some_and(|t| !t.contains('\u{fffc}') && t.trim().chars().count() <= NAME_CAP);
+        if name.is_empty() && own && whole && !valued && !secret {
+            name = content.clone();
+        }
         // a button's own caption, or the button inside a menu button: one thing for the user, and the better one to click
         // counts; but a field is never lost to a button of the same name or the other way round
         let mut instead = None;
@@ -332,8 +347,10 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             let better = worth(acts, primary.as_deref()) > worth(out[at].acts, out[at].primary.as_deref());
             if editable == out[at].editable || better == editable {
                 if !better {
-                    // the page listens on the link in a tab or an entry, and a click on it reaches what is around it, too
-                    if kind == "link" && primary.is_some() && AROUND_LINK.contains(&out[at].role.to_lowercase().as_str()) {
+                    // the page listens on the link or button in a tab or an entry, and a click on it reaches what is around it, too
+                    let in_page = || around.iter().filter_map(|p| nodes.get(p)?.get_str("role")).any(|r| r.eq_ignore_ascii_case("document web"));
+                    let works = (kind == "link" && primary.is_some()) || (WORKERS.contains(&kind.as_str()) && worth(acts, primary.as_deref()) == 3 && in_page());
+                    if works && AROUND_LINK.contains(&out[at].role.to_lowercase().as_str()) {
                         (out[at].index, out[at].primary) = (index, primary);
                         shown.insert(index, at);
                     }
@@ -342,16 +359,10 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
                 instead = Some(at);
             }
         }
-        let is_secret = |n: &Val| n.get_str("role").is_some_and(|r| r.to_lowercase().contains("password"));
-        let in_secret = around.iter().filter_map(|p| nodes.get(p)).any(|n| is_secret(n));
-        let secret = is_secret(node) || in_secret;
         // the text in a password field can be the password; only a button in it (show, clear) is of use
         if in_secret && !clickable && !editable {
             continue;
         }
-        let content = node.get("text").and_then(|t| t.get_str("content")).filter(|_| !secret).map(|t| plain(t, TEXT_CAP)).unwrap_or_default();
-        // (browsers say of all text that it supports editing)
-        let field = editable || matches!(kind.as_str(), "text box" | "entry");
         if matches!(kind.as_str(), "application" | "window") || (name.is_empty() && content.is_empty() && !field && !acts) {
             continue;
         }
@@ -401,9 +412,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let kind = if secret { Kind::Other } else { kind_of(&kind, editable, node, range) };
-        let content = if secret { String::new() } else { content };
-        let mut item = Item { parent: num(node, "parent_index"), bounds: bounds(node), kind, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
+        let mut item = Item { parent: num(node, "parent_index"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {

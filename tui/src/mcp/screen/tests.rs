@@ -480,6 +480,68 @@ fn a_click_on_a_tab_goes_to_the_link_in_it() {
     assert_eq!(pick(&t, "Go", None, true).unwrap().index, 3);
 }
 
+/// The headings of a foldable list are tabs, also a paragraph with a button in it. A click on that tab folds the list; only
+/// the button does what it says, and a click on it reaches the tab, too.
+#[test]
+fn a_click_on_a_tab_of_a_page_goes_to_the_button_in_it() {
+    let pair = |page: &str, outer: &str, inner: &str| {
+        tree(&format!(
+            r#"[{{"index":1,"role":"{}","name":"Page"}},{{"index":2,"parent_index":1,"role":"{}","name":"Submit","actions":["click"],"states":["selected","sensitive"]}},
+            {{"index":3,"parent_index":2,"role":"section"}},{{"index":4,"parent_index":3,"states":["sensitive"],{}}}]"#,
+            page, outer, inner
+        ))
+    };
+    let button = r#""role":"button","name":"Submit","actions":["press"]"#;
+    for (page, outer, inner, index, primary) in [
+        ("document web", "page tab", button, 4, "press"),
+        ("document web", "list item", button, 4, "press"),
+        ("document web", "page tab", r#""role":"static","actions":["click"],"text":{"content":"Submit"}"#, 4, "click"),
+        // it says nothing about a click of its own, or it does something else than what is around it
+        ("document web", "page tab", r#""role":"button","name":"Submit","actions":["clickAncestor"]"#, 2, "click"),
+        ("document web", "tree item", r#""role":"toggle button","name":"Submit","actions":["press"]"#, 2, "click"),
+        ("document web", "list item", r#""role":"check box","name":"Submit","actions":["check"]"#, 2, "click"),
+        // in other programs a click on the inner one does not reach the outer one
+        ("frame", "page tab", button, 2, "click"),
+    ] {
+        let t = pair(page, outer, inner);
+        let found = pick(&t, "Submit", None, false).unwrap();
+        assert_eq!((found.index, found.primary.as_deref()), (index, Some(primary)), "{} {} {}", page, outer, inner);
+        assert_eq!(found.line(), format!("{} \"Submit\" (selected)", outer));
+    }
+}
+
+/// Pages make links of plain text that listens for clicks: `<span onclick>` has a text and no name.
+#[test]
+fn a_clickable_text_is_called_what_it_says() {
+    let one = |rest: &str| tree(&format!(r#"[{{"index":1,"role":"section","name":"Box"}},{{"index":2,"parent_index":1,"states":["sensitive"],{}}}]"#, rest));
+    let t = one(r#""role":"static","actions":["click"],"text":{"content":" in. "}"#);
+    assert_eq!(listing(&t, &view("in.", true, 0)), "static \"in.\"");
+    for target in ["in.", "\"in.\"", "static \"in.\""] {
+        assert_eq!(pick(&t, target, None, false).unwrap().index, 2, "{}", target);
+    }
+    // two of them are still never guessed
+    let t = tree(r#"[{"index":1,"role":"static","actions":["click"],"text":{"content":"more"}},{"index":2,"role":"static","actions":["click"],"text":{"content":"more"}}]"#);
+    assert!(pick(&t, "more", None, false).unwrap_err().contains("2 elements have this name"));
+    assert_eq!(pick(&t, "more", Some(2), false).unwrap().index, 2);
+    // a name must be all that stands there, and not a value
+    let long = "word ".repeat(NAME_CAP / 5 + 1);
+    for rest in [
+        format!(r#""role":"static","actions":["click"],"text":{{"content":"{}"}}"#, long),
+        r#""role":"static","actions":["click"],"text":{"content":"Pay \ufffc"}"#.into(),
+        r#""role":"combo box","actions":["open"],"text":{"content":"Blue"}"#.into(),
+        r#""role":"text box","actions":["activate"],"text":{"content":"Blue"}"#.into(),
+        r#""role":"spin button","actions":["press"],"value":3,"text":{"content":"3"}"#.into(),
+    ] {
+        let t = one(&rest);
+        assert!(t[1].title().ends_with(" #1"), "{}", t[1].line());
+    }
+    // plain text stays text, and a password stays hidden
+    assert_eq!(one(r#""role":"static","actions":["clickAncestor"],"text":{"content":"in."}"#)[1].line(), "text \"in.\"");
+    let t = tree(r#"[{"index":1,"role":"password text","name":"Password","states":["editable"]},{"index":2,"parent_index":1,"role":"button","actions":["press"],"states":["sensitive"],"text":{"content":"hunter2"}},
+        {"index":3,"role":"password text","actions":["activate"],"text":{"content":"hunter2"}}]"#);
+    assert!(!listing(&t, &view("", false, 0)).contains("hunter2"));
+}
+
 /// The program gives one level after the other. An icon without a name belongs to the text before it.
 #[test]
 fn a_page_is_read_from_top_to_bottom() {
