@@ -178,8 +178,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     if let Some(d) = agent.step_diff.take() {
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
-                    // (`write` and `edit` show nothing of a file)
-                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image") {
+                    // (`write` shows nothing of a file, and `edit` only when it fails: the nearest lines)
+                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image") || (c.name == "edit" && out.1.starts_with("Error")) {
                         let mut seen = lock(&WEB_SEEN);
                         seen.note_local();
                         if matches!(c.name.as_str(), "read" | "crop_image") && reads_pdf(&agent, c) {
