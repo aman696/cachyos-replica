@@ -186,6 +186,10 @@ fn print_events(
             TurnEvent::Retract => {
                 let _ = writeln!(out, "\n\n[kestrel: ignore the text above, it did not pass a check (unread sources, a broken tool call, changed code that was not run, or an error in it)]\n");
             }
+            TurnEvent::Dropped { results, tokens } => {
+                end_thinking(err, &mut think_t0);
+                let _ = writeln!(err, "  ⎿ {}", turn::dropped(results, tokens));
+            }
             TurnEvent::Compacted { turns, summary } => compact::apply(history, turns, &summary),
             TurnEvent::Unfinished(t) => history.push(t),
             TurnEvent::Confirm(summary, reply) => {
@@ -332,6 +336,16 @@ mod tests {
         tx.send(TurnEvent::Error("later problem".into())).unwrap();
         assert!(print_events(rx, &mut Vec::new(), &mut Vec::new(), &mut |_| false, &mut h, false).is_err());
         assert_eq!((h.len(), h[0].assistant.as_str(), h[1].user.as_str()), (3, "SUM", "q3"));
+    }
+
+    #[test]
+    fn plain_mode_says_that_old_output_was_left_out() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(TurnEvent::Dropped { results: 12, tokens: 23_456 }).unwrap();
+        tx.send(TurnEvent::Error("end".into())).unwrap();
+        let mut err = Vec::new();
+        assert!(print_events(rx, &mut Vec::new(), &mut err, &mut |_| false, &mut Vec::new(), false).is_err());
+        assert_eq!(String::from_utf8(err).unwrap(), "  ⎿ Context was getting full: 12 old tool results left out, about 23400 tokens. Qwen can look again.\n");
     }
 
     #[test]

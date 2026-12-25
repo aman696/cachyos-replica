@@ -1,11 +1,12 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
 use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
-use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
+use super::context::{compact_limit, drop_oldest, max_chars, notes_on_old, summarise, trim_msgs};
 use super::consent::acts_on_window;
 use super::gate::own_words;
 use super::guard::{LoopGuard, REPEATED};
 use super::notice::Notice;
+use super::old_output::{self, How};
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
 use super::verify::{self, Did};
@@ -80,10 +81,12 @@ struct ChatTurn<'a> {
 }
 
 impl ChatTurn<'_> {
-    /// Before a request: compact the chat if it is too long, or else leave out its oldest parts.
+    /// Before a request: if the chat is too long, leave out old tool output, or compact it, or else leave out its
+    /// oldest parts.
     fn make_room(&mut self) -> Result<(), String> {
         let uncounted = if self.counted.0 == 0 { self.mcp_tokens } else { 0 };
-        if self.counted.0 + uncounted + compact::est_tokens(&self.msgs[self.counted.1..]) > self.limit {
+        let used = self.counted.0 + uncounted + compact::est_tokens(&self.msgs[self.counted.1..]);
+        if used > self.limit && !self.leave_out(used)? {
             let before = compact::est_tokens(&self.msgs);
             let plan = if self.may_compact { compact::plan(&self.msgs, self.turn_start, self.limit) } else { None };
             match plan.map(|p| summarise(self.cfg, self.think, &self.msgs, self.mcp, &p, self.cancel, self.tx).map(|s| (p, s))) {
@@ -110,6 +113,27 @@ impl ChatTurn<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Leave out old tool output, after Qwen has noted what matters in it. False: that frees too little.
+    fn leave_out(&mut self, used: usize) -> Result<bool, String> {
+        let how = old_output::how(std::env::var("KESTREL_DROP_OLD").ok().as_deref());
+        let Some(old) = Some(how).filter(|h| *h != How::Off).and_then(|_| old_output::find(&self.msgs, self.turn_start, used, self.limit)) else { return Ok(false) };
+        let ask = how == How::Notes && old.results() > 0;
+        let notes = if ask { notes_on_old(self.cfg, self.think, &self.msgs, self.mcp, self.cancel, self.tx) } else { None };
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        // files only for the user's own chat: it can read them
+        let own = self.cfg.tools == super::ToolScope::Full && self.cfg.trial.is_none();
+        let keep = |text: &str| own.then(|| crate::agent::keep_output(text)).flatten();
+        old_output::leave_out(&mut self.msgs, &old, notes.as_deref(), &keep);
+        let left = used.saturating_sub(old.tokens) + notes.map_or(0, |n| n.len() * 2 / 7);
+        self.counted = (left, self.msgs.len());
+        self.read_since = Some(BTreeSet::new());
+        self.guard = LoopGuard::default(); // asking for a result again is right
+        let _ = self.tx.send(TurnEvent::Dropped { results: old.results(), tokens: used.saturating_sub(left) });
+        Ok(true)
     }
 
     /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
@@ -622,6 +646,8 @@ mod tests {
             assert!(compact_limit(&cfg) + n("max_tokens") <= 115_000, "{}: fits next to a full chat, with room for tool output", name);
             assert!(n("max_tokens") / 60 < engine::STREAM_MAX_SECS as usize, "not timed out, even when slow");
         }
+        // --compact-at 80000 with the most thinking still fits
+        assert!(80_000 + ANSWER_MAX + Think::High.budget() <= 115_000);
         assert_eq!(compact_limit(&Config { compact_at: 60, ..Default::default() }), 60);
         let mut acc = engine::ToolAcc::default();
         acc.push(0, None, Some("write".into()), "x".repeat(200_000));
