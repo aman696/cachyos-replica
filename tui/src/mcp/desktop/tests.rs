@@ -973,6 +973,11 @@ fn lists_sliders_numbers_and_dates_are_set_and_read_back() {
     assert!(put("Volume", "101").contains("goes from 0 to 100, so nothing was done") && put("Volume", "loud").contains("takes a number"));
     assert!(put("Count", "7").starts_with("set_value: spin button \"Count\" is at 7, read back."));
     assert!(put("Date", "10/16/2012").contains("needs a date as YYYY-MM-DD; nothing was done"));
+    let before = fields(&mut m);
+    let out = on(&mut m, "click", r#""target":"Month""#);
+    assert!(out.starts_with("Error: spin button \"Month\" is a part of date editor \"Date\".") && out.contains("Call set_value on date editor \"Date\" with YYYY-MM-DD"), "{}", out);
+    assert_eq!(fields(&mut m), before);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
     let out = put("Date", "2012-10-16");
     assert!(out.starts_with("set_value: date editor \"Date\" is filled in, read back: spin button \"Month\": \"10\", spin button \"Day\": \"16\", spin button \"Year\": \"2012\""), "{}", out);
     assert!(put("Time", "22:15").starts_with("set_value: panel \"Time\" is filled in"));

@@ -1,6 +1,6 @@
 //! The changing tools. Two rules: an element is never guessed, and nothing that may have happened is done a second time.
 
-use super::super::screen::{pick, Item};
+use super::super::screen::{pick, Item, Kind};
 use super::super::tools::{clip, result_text, text};
 use super::super::Mcp;
 use super::definitions::needs;
@@ -330,6 +330,9 @@ impl Mcp {
                 }
                 found => found.map_err(Fault::Mine)?,
             };
+            if let Some(date) = self.date_around(&found).filter(|_| tool == "click") {
+                return Err(No::Other(Fault::Mine(format!("{} is a part of {}. A click opens the browser's calendar, which takes the first key that is typed, so nothing was clicked. Call set_value on {} with {}, or on this part with its number", found.title, date.0, date.0, date.1))));
+            }
             let own = tool == "click" && !mouse && found.primary.is_some();
             let remote = if own { "perform_action" } else { tool };
             // the mouse goes to the place the element had when it was read
@@ -372,6 +375,18 @@ impl Mcp {
                 self.read_anew(at.server, at.id, cancel)?;
                 fresh = true;
             }
+        }
+    }
+
+    /// The date or time field of a web page that this is a part of, and how its value is written.
+    fn date_around(&self, found: &Found) -> Option<(String, &'static str)> {
+        let last = self.desk.last.as_ref().filter(|_| found.web)?;
+        let part = last.items.iter().find(|i| i.index == found.index && (i.editable || i.kind == Kind::Number))?;
+        let field = last.items.iter().find(|i| Some(i.index) == part.parent)?;
+        match field.kind {
+            Kind::Date => Some((field.title(), "YYYY-MM-DD")),
+            Kind::Time { .. } => Some((field.title(), "HH:MM")),
+            _ => None,
         }
     }
 

@@ -95,6 +95,8 @@ Some elements, mostly on web pages, have no action for a click. For them and for
 
 On web pages a tab or list entry is often only the frame of a button or link with the same name. The list shows one line, and the click goes to the button or link inside, as with a real mouse.
 
+The parts of a date or time field are not clicked: the browser would open its calendar, which takes the first key. Qwen is told to use `set_value`, which also reads the date back.
+
 A text field of a web page is clicked with this mouse, too: its own action only gives it the focus, so a calendar that opens on a click stayed closed. If the mouse cannot go there, the field gets the focus and Qwen is told that it was not clicked. Without the virtual pointer it only gets the focus, as before.
 
 Qwen names the element and never a position. Right before the button is pressed kestrel asks Hyprland whether the pointer is at the right place, the screen is not locked, and the window has not moved and has nothing floating above that place. Nothing of the desktop itself, such as a message or a bar, may lie above it either. Otherwise nothing is clicked. One gap: some desktops, for example Caelestia, draw their messages into one layer that always covers the whole screen, and Hyprland does not tell where that layer is empty. A message that appears there in the last moment can take the click. It also refuses if another element lies above the one that Qwen means (also a message of the browser over its page; pages of other tabs do not count), or if it is outside the visible part of the window.
