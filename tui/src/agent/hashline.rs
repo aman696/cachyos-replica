@@ -231,8 +231,8 @@ mod tests {
         assert!(a.run(&call("read", r#"{"path":"b"}"#), &no).1.starts_with("1\t"));
         assert!(a.run(&call("read", r#"{"path":"none"}"#), &no).1.starts_with("Error"));
         // the definitions
-        let plain = super::super::tool_defs_as(false);
-        let tagged = super::super::tool_defs_as(true);
+        let plain = super::super::tool_defs_as(false, false);
+        let tagged = super::super::tool_defs_as(true, false);
         assert_eq!(plain.len(), tagged.len());
         let changed: Vec<usize> = (0..plain.len()).filter(|i| plain[*i].to_json() != tagged[*i].to_json()).collect();
         assert_eq!(changed, [1, 5], "read and edit");

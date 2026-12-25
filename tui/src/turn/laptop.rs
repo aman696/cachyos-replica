@@ -103,6 +103,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
     }
     let own = own_words(cfg, prompt);
+    agent.asked(own);
     let image = crate::vision::split_image(prompt).1;
     if image.is_some() {
         chat_web = true;

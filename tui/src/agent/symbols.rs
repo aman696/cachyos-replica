@@ -1,7 +1,10 @@
 //! The tool `symbols`: which functions, types and methods a source file or a folder has, and the lines of one of them.
-//! It reads much less than `read` does for the same question. Nothing is kept between two calls.
+//! It reads much less than `read` does for the same question. For a large folder it is a map (`map.rs`): the files that
+//! matter most for the question. What was found in a file is kept until the file changes.
 
+mod cache;
 mod items;
+mod map;
 #[cfg(test)]
 mod tests;
 
@@ -11,9 +14,14 @@ use crate::files::SKIP;
 use crate::syntax;
 use crate::{pdf, sanitize};
 use ignore::WalkBuilder;
+use tree_sitter::Language;
 use items::{Item, Kind};
+use map::words::{self, Counts};
+pub(super) use map::{wanted as map_wanted, Focus};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Bytes of an answer, about 5000 tokens.
@@ -33,6 +41,9 @@ const CLOSEST: usize = 6;
 /// Names that are compared for that.
 const NAMES: usize = 20_000;
 
+/// The tool with the map. This text is the same in every question of a chat, whatever changes in the project.
+pub(super) const WITH_MAP: &str = r#"{"type":"function","function":{"name":"symbols","description":"What is in source code (Rust, Python, C, C++, JavaScript, TypeScript). For a file: its functions, types and methods with their first and last line. With symbol: the lines of that one, as read gives them. For a folder with about: a map of the project, the files that matter most for it first, with their definitions, also files that are only connected to those. Call it once with about before you search a project that you do not know, or to find what else a change touches; use it before you read a long source file.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"file or folder; default: the working directory"},"symbol":{"type":"string","description":"name of a function or type, or Type::method or Class.method"},"about":{"type":"string","description":"only for a folder: the task in a few words, with names from the code if you know some"}}}}}"#;
+
 /// The files `symbols` opens, as a pattern for ripgrep.
 pub(super) fn pattern() -> String {
     format!("*.{{{}}}", syntax::ENDINGS.join(","))
@@ -42,13 +53,28 @@ struct File {
     /// As Qwen named it.
     shown: String,
     full: PathBuf,
-    lines: usize,
-    items: Vec<Item>,
-    /// Bytes of the items.
-    size: usize,
-    broken: bool,
     /// Between a type and its method: `::` or `.`
     dot: &'static str,
+    parsed: Arc<Parsed>,
+}
+
+/// What a file holds, wherever it is asked for from.
+struct Parsed {
+    lines: usize,
+    items: Vec<Item>,
+    /// Names in the code, and all words, with how often each is there.
+    uses: Counts,
+    words: Counts,
+    /// Bytes of all this.
+    size: usize,
+    broken: bool,
+}
+
+impl Deref for File {
+    type Target = Parsed;
+    fn deref(&self) -> &Parsed {
+        &self.parsed
+    }
 }
 
 /// What a call looked at, and remarks on what it left out.
@@ -59,7 +85,7 @@ struct Looked {
 }
 
 impl Agent {
-    pub(super) fn symbols(&self, path: &str, symbol: Option<&str>, cancel: &AtomicBool) -> Result<String, String> {
+    pub(super) fn symbols(&self, path: &str, symbol: Option<&str>, about: Option<&str>, cancel: &AtomicBool) -> Result<String, String> {
         let path = Some(path.trim_end_matches('/')).filter(|p| !p.is_empty()).unwrap_or(path); // "/" stays
         let base = self.path(path);
         let meta = std::fs::metadata(&base).map_err(|e| format!("{}: {}", base.display(), e))?;
@@ -70,7 +96,10 @@ impl Agent {
         };
         let mut out = match symbol.map(str::trim).filter(|s| !s.is_empty()) {
             None if looked.files.is_empty() => format!("No source files here that symbols can read ({}).\n", syntax::ENDINGS.join(", ")),
-            None => outline(&looked.files, !meta.is_dir()),
+            None => match self.map.filter(|_| meta.is_dir() && (about.is_some() || too_long(&looked.files))) {
+                Some(tokens) => map::draw(&looked.files, about, &self.focus, tokens),
+                None => outline(&looked.files, !meta.is_dir()),
+            },
             Some(s) => self.one(&looked, s, meta.is_dir(), cancel)?,
         };
         looked.notes.iter().for_each(|n| out.push_str(&format!("[{}]\n", n)));
@@ -153,6 +182,11 @@ fn file(full: &Path, shown: String, until: Instant, cancel: &AtomicBool) -> Resu
         return Err(format!("{} is not a regular file", full.display()));
     }
     let path = full.to_string_lossy();
+    let dot = |l: &Language| if ["rust", "c", "c++"].iter().any(|n| syntax::language(n).as_ref() == Some(l)) { "::" } else { "." };
+    let stamp = cache::stamp(&meta);
+    if let (Some(l), Some(parsed)) = (syntax::language(&path), cache::get(full, stamp)) {
+        return Ok(File { shown, full: full.into(), dot: dot(&l), parsed });
+    }
     let small = meta.len() <= FILE_MAX;
     // a script without an ending says on its first line what it is
     let script = |src: &[u8]| {
@@ -167,11 +201,13 @@ fn file(full: &Path, shown: String, until: Instant, cancel: &AtomicBool) -> Resu
         return Err(format!("symbols knows only Rust, Python, C, C++, JavaScript and TypeScript; use grep and read for {}", shown));
     };
     let lines = src.split_inclusive(|b| *b == b'\n').count();
+    let words = words::count(&src);
     let Some(items) = items::items(src, &lang, until, cancel) else {
         return Err(if cancel.load(Ordering::SeqCst) { "stopped by user".into() } else { format!("{} takes too much time or memory for symbols; use grep, and read with offset and limit", shown) });
     };
-    let dot = if ["rust", "c", "c++"].iter().any(|n| syntax::language(n).as_ref() == Some(&lang)) { "::" } else { "." };
-    Ok(File { shown, full: full.into(), lines, items: items.list, size: items.size, broken: items.broken, dot })
+    let parsed = Arc::new(Parsed { lines, size: items.size + (items.uses.len() + words.len()) * size_of::<(u64, u32)>(), items: items.list, uses: items.uses, words, broken: items.broken });
+    cache::put(full, stamp, &parsed);
+    Ok(File { shown, full: full.into(), dot: dot(&lang), parsed })
 }
 
 fn range(i: &Item) -> String {
@@ -205,11 +241,23 @@ fn put(out: &mut String, i: &Item, deep: usize, room: &mut usize) -> usize {
     cut + deeper
 }
 
+fn head(f: &File) -> String {
+    format!("{} ({} lines{})\n", f.shown, f.lines, if f.broken { ", with syntax errors: some may be missing" } else { "" })
+}
+
+/// Bytes of the outline without methods.
+fn least(files: &[File]) -> usize {
+    let shown = |f: &File| f.items.iter().filter(|i| i.shown).map(|i| line(i, 1, 0).len() + NOTE).sum::<usize>();
+    files.iter().map(|f| head(f).len() + NOTE + shown(f)).sum()
+}
+
+fn too_long(files: &[File]) -> bool {
+    least(files) > OUT_MAX
+}
+
 /// The list of a file or a folder. First come the outer items; methods fill what room is left.
 fn outline(files: &[File], one: bool) -> String {
-    let head = |f: &File| format!("{} ({} lines{})\n", f.shown, f.lines, if f.broken { ", with syntax errors: some may be missing" } else { "" });
-    let shown = |f: &File| f.items.iter().filter(|i| i.shown).map(|i| line(i, 1, 0).len() + NOTE).sum::<usize>();
-    let size: usize = files.iter().map(|f| head(f).len() + NOTE + shown(f)).sum();
+    let size = least(files);
     if size > OUT_MAX && !one {
         return sanitize::clean(&names(files));
     }
