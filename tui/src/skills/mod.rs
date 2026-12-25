@@ -5,10 +5,13 @@
 //! Qwen sees only names and short descriptions until it opens one, and an opened one counts as text from the web in
 //! `turn/`: it cannot answer a question of kestrel, and brings more of them.
 //!
+//! kestrel's own skills (`own.rs`) are part of the program: on by default, and no stranger's text.
+//!
 //! - `find.rs`: the search, and the mark of a folder; `front.rs`: the head of a SKILL.md; `sha256.rs`
 
 mod find;
 mod front;
+mod own;
 pub mod packs;
 mod sha256;
 mod state;
@@ -17,6 +20,7 @@ mod tests;
 
 pub(crate) use find::{is_name, one_line};
 pub use find::{Found, Skill};
+pub use own::Own;
 pub(crate) use state::write_private;
 pub use state::{On, Watch};
 
@@ -67,16 +71,25 @@ fn state_of(s: &Skill, on: &[On]) -> State {
 }
 
 pub struct Listing {
+    /// kestrel's own, and whether they are on.
+    pub own: Vec<(Own, bool)>,
     pub skills: Vec<(Skill, State)>,
     pub broken: Vec<(String, String)>,
     /// The file that says which are on cannot be read.
     pub problem: Option<String>,
 }
 
+/// A file that cannot be read turns off all of them, too: it may have said so.
+fn own_is_on(saved: &Result<state::Saved, String>, name: &str) -> bool {
+    saved.as_ref().is_ok_and(|s| !s.own_off.iter().any(|n| n == name))
+}
+
 pub fn list(data: &Path) -> Listing {
-    let (on, problem) = state::load(data).map_or_else(|e| (Vec::new(), Some(e)), |on| (on, None));
+    let saved = state::load(data);
+    let own = own::all().into_iter().map(|o| (own_is_on(&saved, &o.name), o)).map(|(on, o)| (o, on)).collect();
+    let (on, problem) = saved.map_or_else(|e| (Vec::new(), Some(e)), |s| (s.on, None));
     let Found { skills, broken } = find::find(&folder(data));
-    Listing { skills: skills.into_iter().map(|s| (state_of(&s, &on), s)).map(|(st, s)| (s, st)).collect(), broken, problem }
+    Listing { skills: skills.into_iter().map(|s| (state_of(&s, &on), s)).map(|(st, s)| (s, st)).collect(), broken, problem, own }
 }
 
 fn named(data: &Path, name: &str) -> Result<Skill, String> {
@@ -87,19 +100,26 @@ fn named(data: &Path, name: &str) -> Result<Skill, String> {
 /// Turn one on or off. Only commands of the user come here. Returns its name as it is written.
 pub fn switch(data: &Path, name: &str, on: bool) -> Result<String, String> {
     let mut all = state::load(data).unwrap_or_default();
+    if let Some(o) = own::named(name) {
+        all.own_off.retain(|n| *n != o.name);
+        if !on {
+            all.own_off.push(o.name.clone());
+        }
+        return state::save(data, &all).map(|()| o.name);
+    }
     let skill = match named(data, name) {
         Ok(s) => s,
         // one that is gone can still be on
         Err(e) => {
-            let there = all.iter().position(|o| !on && o.name.eq_ignore_ascii_case(name)).ok_or(e)?;
-            let old = all.remove(there);
+            let there = all.on.iter().position(|o| !on && o.name.eq_ignore_ascii_case(name)).ok_or(e)?;
+            let old = all.on.remove(there);
             return state::save(data, &all).map(|()| old.name);
         }
     };
-    all.retain(|o| o.name != skill.name);
+    all.on.retain(|o| o.name != skill.name);
     if on {
         let hash = find::hash(&skill.folder).map_err(|why| format!("The skill {} {}.", skill.name, why))?;
-        all.push(On { name: skill.name.clone(), source: skill.source, hash });
+        all.on.push(On { name: skill.name.clone(), source: skill.source, hash });
     }
     state::save(data, &all).map(|()| skill.name)
 }
@@ -111,6 +131,8 @@ pub struct InChat {
     prompt: String,
     /// Those that were on when the chat began.
     names: Vec<String>,
+    /// The same for kestrel's own.
+    own: Vec<Own>,
     /// Those that the user chose with `/skill`, as they were then.
     used: Vec<On>,
     /// `/skill NAME` without a question: it is for the next one.
@@ -123,27 +145,29 @@ pub struct InChat {
 impl InChat {
     /// For a chat that begins now.
     pub fn new(data: &Path) -> InChat {
-        // most have none on: then the folder is not even looked at
-        if state::load(data).map_or(true, |on| on.is_empty()) {
-            return InChat::default();
+        let saved = state::load(data);
+        let own: Vec<Own> = own::all().into_iter().filter(|o| own_is_on(&saved, &o.name)).collect();
+        // most have no other on: then the folder is not even looked at
+        if saved.map_or(true, |s| s.on.is_empty()) {
+            return InChat { prompt: own::prompt(&own), own, ..InChat::default() };
         }
         let on: Vec<Skill> = list(data).skills.into_iter().filter(|(_, st)| *st == State::On).map(|(s, _)| s).collect();
-        InChat { prompt: prompt(&on), names: on.into_iter().map(|s| s.name).collect(), ..InChat::default() }
+        InChat { prompt: own::prompt(&own) + &prompt(&on), own, names: on.into_iter().map(|s| s.name).collect(), ..InChat::default() }
     }
 
     /// After a change in a chat that has no question yet.
     pub fn list_again(&mut self, data: &Path) {
         let new = InChat::new(data);
-        (self.prompt, self.names) = (new.prompt, new.names);
+        (self.prompt, self.names, self.own) = (new.prompt, new.names, new.own);
     }
 
-    /// Those that Qwen can choose by itself.
+    /// Those of others that Qwen can choose by itself.
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
     pub fn offers_tool(&self) -> bool {
-        !self.names.is_empty() || !self.used.is_empty()
+        !self.own.is_empty() || !self.names.is_empty() || !self.used.is_empty()
     }
 
     /// For the system prompt: the skills, the packs that were loaded at the start, and the rules.
@@ -153,6 +177,9 @@ impl InChat {
 
     /// The skill that the user chose for a question, as a part of the prompt. From now on the tool may open its files.
     pub fn choose(&mut self, data: &Path, name: &str) -> Result<String, String> {
+        if let Some(o) = own::named(name) {
+            return Ok(o.in_message());
+        }
         let s = named(data, name)?;
         let text = opened(&s, "", 1).map_err(|e| format!("The skill {}: {}", s.name, e))?;
         let hash = find::hash(&s.folder).map_err(|why| format!("The skill {} {}.", s.name, why))?;
@@ -171,25 +198,37 @@ impl InChat {
         .collect()
     }
 
-    /// The tool: the line for the screen, and the result for Qwen.
-    pub fn run(&self, data: &Path, call: &ToolCall) -> (String, String) {
+    /// The tool: the line for the screen, the result for Qwen, and whether a stranger wrote it.
+    pub fn run(&self, data: &Path, call: &ToolCall) -> (String, String, bool) {
         let args = json::parse(&call.arguments).unwrap_or(Val::Null);
         let s = |k: &str| args.get_str(k).unwrap_or("").trim().to_string();
         let (name, file) = (s("name"), s("file"));
         let line = args.get("line").and_then(Val::as_u64).unwrap_or(1).max(1) as usize;
         let shown: String = find::one_line(&format!("{} {}", name, file)).chars().take(80).collect();
         let label = format!("◈ skill {}", shown).trim_end().to_string();
-        match self.open(data, &name, &file, line) {
-            Ok(text) => (label, text),
-            Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
+        let own = own::named(&name);
+        let strange = own.is_none();
+        match own.map_or_else(|| self.open(data, &name, &file, line), |o| self.open_own(data, &o, &file)) {
+            Ok(text) => (label, text, strange),
+            Err(e) => (format!("{} ✗", label), format!("Error: {}", e), false),
         }
+    }
+
+    fn open_own(&self, data: &Path, o: &Own, file: &str) -> Result<String, String> {
+        if !self.own.contains(o) || !own_is_on(&state::load(data), &o.name) {
+            return Err(format!("the skill {} is off. Go on without it", o.name));
+        }
+        if !file.is_empty() && file != find::FILE {
+            return Err(format!("the skill {} has no other files. Leave out file", o.name));
+        }
+        Ok(o.opened())
     }
 
     /// Is this skill open to Qwen in this chat, with its files as the user turned it on or chose it?
     fn usable(&self, data: &Path, s: &Skill) -> Result<bool, String> {
         let hash = find::hash(&s.folder)?;
         let same = |o: &On| o.name == s.name && o.source == s.source && o.hash == hash;
-        Ok(self.used.iter().any(same) || (self.names.contains(&s.name) && state::load(data)?.iter().any(same)))
+        Ok(self.used.iter().any(same) || (self.names.contains(&s.name) && state::load(data)?.on.iter().any(same)))
     }
 
     /// Is this file in the folder of such a skill? Then the tool would give it to Qwen as well.
@@ -201,7 +240,7 @@ impl InChat {
 
     fn open(&self, data: &Path, name: &str, file: &str, line: usize) -> Result<String, String> {
         let not_here = || {
-            let mut on: Vec<&str> = self.names.iter().chain(self.used.iter().map(|o| &o.name)).map(String::as_str).collect();
+            let mut on: Vec<&str> = self.own.iter().map(|o| &o.name).chain(&self.names).chain(self.used.iter().map(|o| &o.name)).map(String::as_str).collect();
             on.sort();
             on.dedup();
             format!("there is no such skill in this chat. There are: {}. Only the user can turn on another one, with /skills on NAME", on.join(", "))
@@ -327,6 +366,11 @@ fn opened(s: &Skill, file: &str, line: usize) -> Result<String, String> {
     ))
 }
 
+/// Is this one of kestrel's own?
+pub fn is_own(name: &str) -> bool {
+    own::named(name).is_some()
+}
+
 /// The line `/skill NAME QUESTION`: the name and the question, which may be empty.
 pub fn command(line: &str) -> Option<(&str, &str)> {
     let (cmd, rest) = line.trim().split_once(char::is_whitespace)?;
@@ -336,10 +380,11 @@ pub fn command(line: &str) -> Option<(&str, &str)> {
 
 /// The prompt without the skills and packs that kestrel put behind it.
 pub fn typed(prompt: &str) -> &str {
-    let end = [MARK, packs::MARK].iter().filter_map(|m| prompt.find(m)).min();
+    let end = [MARK, own::MARK, packs::MARK].iter().filter_map(|m| prompt.find(m)).min();
     &prompt[..end.unwrap_or(prompt.len())]
 }
 
+/// Does it hold the text of a stranger's skill?
 pub fn holds_skill(prompt: &str) -> bool {
     prompt.contains(MARK)
 }

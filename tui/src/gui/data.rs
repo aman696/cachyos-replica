@@ -159,7 +159,9 @@ impl Api {
                 let one = |(k, st): (skills::Skill, skills::State)| {
                     obj([("name", s(&k.name)), ("about", s(&k.description)), ("state", s(st.name())), ("size", s(&skills_cmd::size(k.bytes))), ("folder", s(&k.source))])
                 };
+                let own = |(k, on): (skills::Own, bool)| obj([("name", s(&k.name)), ("about", s(&k.about)), ("state", s(if on { "on" } else { "off" })), ("size", s(&skills_cmd::size(k.bytes())))]);
                 obj([
+                    ("own", list(l.own, own)),
                     ("skills", list(l.skills, one)),
                     ("broken", list(l.broken, |(at, why)| obj([("name", s(&at)), ("why", s(&why))]))),
                     ("problem", l.problem.map_or(Val::Null, |p| s(&p))),

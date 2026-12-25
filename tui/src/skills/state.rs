@@ -20,21 +20,35 @@ pub struct On {
 }
 
 /// Err: the file cannot be used, so nothing is on.
-pub fn load(data: &Path) -> Result<Vec<On>, String> {
+/// What the user switched: strangers' skills that are on, and kestrel's own that are off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub on: Vec<On>,
+    pub own_off: Vec<String>,
+}
+
+pub fn load(data: &Path) -> Result<Saved, String> {
     let file = data.join(FILE);
     let text = match fs::read_to_string(&file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
         Err(e) => return Err(format!("{}: {}", FILE, e)),
     };
     let one = |v: &Val| Some(On { name: v.get_str("name")?.into(), source: v.get_str("folder")?.into(), hash: v.get_str("hash")?.into() });
-    let all = json::parse(&text).ok().and_then(|v| v.get("on")?.as_arr()?.iter().map(one).collect());
+    let all = json::parse(&text).ok().and_then(|v| {
+        let own_off = match v.get("own_off") {
+            None => Vec::new(), // written before kestrel had its own
+            Some(l) => l.as_arr()?.iter().map(|n| n.as_str().map(String::from)).collect::<Option<_>>()?,
+        };
+        Some(Saved { on: v.get("on")?.as_arr()?.iter().map(one).collect::<Option<_>>()?, own_off })
+    });
     all.ok_or(format!("{} in {} is broken, so all skills are off. /skills on NAME writes it again", FILE, data.display()))
 }
 
-pub fn save(data: &Path, on: &[On]) -> Result<(), String> {
+pub fn save(data: &Path, s: &Saved) -> Result<(), String> {
     let one = |o: &On| format!(r#"{{"name":{},"folder":{},"hash":{}}}"#, escape_str(&o.name), escape_str(&o.source), escape_str(&o.hash));
-    let text = format!("{{\"on\":[{}]}}\n", on.iter().map(one).collect::<Vec<_>>().join(","));
+    let off = s.own_off.iter().map(|n| escape_str(n)).collect::<Vec<_>>().join(",");
+    let text = format!("{{\"on\":[{}],\"own_off\":[{}]}}\n", s.on.iter().map(one).collect::<Vec<_>>().join(","), off);
     write_private(&data.join(FILE), text.as_bytes())
 }
 

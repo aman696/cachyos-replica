@@ -2,12 +2,28 @@
 
 Both work in laptop mode with all tools only, in the terminal and in `kestrel gui`. VM and dark web modes, scheduled tasks, `kestrel watch` and `--tools none|web|readonly` have neither.
 
-## Skills
+## kestrel's own skills
+
+Five short checklists for work on code are part of kestrel and **on by default**. Qwen opens one by itself when a task fits; you see `◈ skill NAME`.
+
+| Name | For |
+|---|---|
+| `fix-bug` | Something is wrong, fails, crashes or is slow |
+| `build-feature` | New behaviour, an option or a whole program |
+| `refactor` | Rename, move, split or simplify without changing what the code does |
+| `write-tests` | Write or repair tests, or work test-first |
+| `review-code` | Judge code, a diff or a pull request |
+
+`/skills off NAME` turns one off, `/skills on NAME` on again, and `/skill NAME QUESTION` uses one for a question. They are kestrel's own text, so they bring no extra questions, and they take none away. A skill in your folder cannot have one of these names. The texts and their sources (three public collections, MIT licence) are in [`tui/src/skills/own/`](../../tui/src/skills/own/SOURCES.md).
+
+Do not expect too much of them: in tests by others, 39 of 49 skills for software work changed nothing ([SWE-Skills-Bench](https://arxiv.org/abs/2603.15401)), and short ones did better than long ones ([SkillsBench](https://arxiv.org/abs/2602.12670)). Whether these five help Qwen has not been measured yet.
+
+## Skills of others
 
 A skill is a folder with instructions for a special task: a `SKILL.md`, and often files that it refers to (the Agent Skills format that other agents use, too). Somebody else usually wrote it.
 
 1. Copy the folder into `~/.local/share/kestrel/skills/`. A whole downloaded repository works, too: skills in `skills/X/`, `.agents/skills/X/` or `.claude/skills/X/` are found.
-2. `/skills` shows what is there. Everything new is **off**. Read the `SKILL.md`, then `/skills on NAME`.
+2. `/skills` shows what is there. Everything new in this folder is **off**. Read the `SKILL.md`, then `/skills on NAME`.
 3. From the next chat on (at once, if the chat is empty) Qwen sees its name and description, and opens it when a task fits.
 
 | Command | What it does |
@@ -28,7 +44,7 @@ In `kestrel gui`: menu, Skills. A click turns one on or off. All of this also wo
 
 Ordinary files and commands need no extra yes, so a skill can do normal work. A chat in which any skill is on also asks before something is sent out, because the description is a stranger's text as well.
 
-Only you can turn a skill on. kestrel asks before Qwen touches (apart from reading a skill that is on) the folders `skills/`, `packs/` or the file `skills.json`, and it puts `skills.json` back if a step of Qwen changed it. It compares before and after each step, so a program that Qwen left running in the background could change the file later, between two steps, without being noticed. At the start of a chat one line says which skills are on.
+Only you can turn a skill of others on. kestrel asks before Qwen touches (apart from reading a skill that is on) the folders `skills/`, `packs/` or the file `skills.json`, and it puts `skills.json` back if a step of Qwen changed it. It compares before and after each step, so a program that Qwen left running in the background could change the file later, between two steps, without being noticed. At the start of a chat one line says which skills of others are on.
 
 **Limits.** Commands are judged by their words. A program that hides a path, or a script inside the skill that Qwen runs, is not seen through: laptop mode has no sandbox. A program that keeps running after the answer could also change `skills.json` later; you would see that in the line at the start of the next chat. So read a skill before you turn it on, above all its scripts.
 

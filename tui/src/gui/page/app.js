@@ -1614,12 +1614,12 @@ const DOSSIERS = {
 const SKILLS = {
   find: 'Skills',
   async rows(q) {
-    const { skills, broken, problem, folder } = await get('skills');
-    const one = k => ({ name: k.name, value: k.state, on: k.state === 'on', note: `${k.about} (${k.size}, ${k.folder})`, off: blocked(), keep: true,
+    const { own, skills, broken, problem, folder } = await get('skills');
+    const one = k => ({ name: k.name, value: k.state, on: k.state === 'on', note: `${k.about} (${k.size}, ${k.folder || 'kestrel’s own'})`, off: blocked(), keep: true,
       run: async () => { if (await act({ do: 'skill', name: k.name, on: k.state !== 'on' })) fillMenu(at); } });
-    return [wait(), problem && { text: problem }, ...hits(skills.map(one), q),
+    return [wait(), problem && { text: problem }, ...hits(own.map(one), q), ...hits(skills.map(one), q),
       ...hits(broken.map(b => ({ name: b.name, note: 'Cannot be used: ' + b.why, off: true })), q),
-      !q && { text: skills.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'Instructions for special tasks. Copy the folder of a skill, or a whole repository of them, to the folder below.' },
+      !q && { text: skills.length || broken.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'A click turns a skill on or off. To add others, copy the folder of a skill, or a whole repository of them, to the folder below.' },
       !q && { text: 'Kept in ' + folder }];
   },
 };

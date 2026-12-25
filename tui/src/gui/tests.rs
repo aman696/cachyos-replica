@@ -526,6 +526,9 @@ fn skills_are_switched_and_packs_listed() {
         let v = c.get("skills", &[]);
         assert_eq!((first(&v, "skills").get_str("name"), first(&v, "skills").get_str("state")), (Some("helper"), Some("off")));
         assert_eq!(first(&v, "broken").get_str("name"), Some("bad"));
+        assert_eq!((first(&v, "own").get_str("name"), first(&v, "own").get_str("state")), (Some("fix-bug"), Some("on")));
+        assert_eq!(c.act(r#"{"do":"skill","name":"fix-bug","on":false}"#).0, 200);
+        assert_eq!(first(&c.get("skills", &[]), "own").get_str("state"), Some("off"));
         assert_eq!(c.act(r#"{"do":"skill","name":"helper","on":true}"#).0, 200);
         assert_eq!(first(&c.get("skills", &[]), "skills").get_str("state"), Some("on"));
         assert_eq!((c.act(r#"{"do":"skill","name":"nope","on":true}"#).0, c.act(r#"{"do":"skill","name":"helper"}"#).0), (404, 400));

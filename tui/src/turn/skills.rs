@@ -3,7 +3,7 @@
 //! The text of a skill counts as text from the web, although the user turned it on: they saw a name and a description, not
 //! every line. So kestrel asks as after a web page, before a download runs, something is sent out, a task is planned or a
 //! window is used, and notes are not changed unless the user asked. After it kestrel also asks before private files are
-//! touched. Work on ordinary files and commands goes on without questions.
+//! touched. kestrel's own skills bring none of this. Work on ordinary files and commands goes on without questions.
 
 use super::consent::{describe_whole, OWN_FILES, PRIVATE, WEB_SEEN};
 use super::{lock, Config, TurnEvent};
@@ -35,11 +35,11 @@ pub(super) fn begin(cfg: &Config, prompt: &str) -> bool {
 
 pub(super) fn run(cfg: &Config, c: &ToolCall) -> (String, String) {
     let Some((s, data)) = cfg.own_skills().zip(cfg.skills_data()) else { return ("◈ skill ✗".into(), "Error: tool not available in this mode".into()) };
-    let out = s.run(data, c);
-    if !out.1.starts_with("Error") {
+    let (label, text, strange) = s.run(data, c);
+    if strange {
         lock(&WEB_SEEN).note_skill();
     }
-    out
+    (label, text)
 }
 
 /// Is this about the folder of skills and packs, or about private files after a skill was opened?
@@ -150,6 +150,21 @@ mod tests {
     }
 
     #[test]
+    fn an_own_skill_brings_no_questions_and_takes_none_away() {
+        let Some(d) = isolated("skills", "an_own_skill_brings_no_questions_and_takes_none_away") else { return };
+        script(&d.join("bin/curl"), "#!/bin/sh\n");
+        fs::create_dir_all(d.join("x/.ssh")).unwrap();
+        fs::write(d.join("x/.ssh/id_test"), "TOPSECRET").unwrap();
+        let read = format!(r#"{{"path":"{}/x/.ssh/id_test"}}"#, d.display());
+        let own = ("skill", r#"{"name":"fix-bug"}"#);
+        let (asked, last, _) = go("skillown", false, &[own, ("read", &read)], false);
+        assert!(asked.is_empty() && last.contains("Make the bug happen") && last.contains("TOPSECRET"), "as without a skill: {:?}", asked);
+        // a stranger's skill beside it brings its questions all the same
+        let (asked, last, _) = go("skillown", true, &[OPEN, own, ("read", &read)], false);
+        assert!(asked.len() == 1 && asked[0].starts_with(PRIVATE) && !last.contains("TOPSECRET"), "{:?}", asked);
+    }
+
+    #[test]
     fn qwen_cannot_turn_a_skill_on() {
         let Some(_) = isolated("skills", "qwen_cannot_turn_a_skill_on") else { return };
         let on = r#"{"on":[{"name":"helper","folder":"helper","hash":"x"}]}"#;
@@ -176,8 +191,8 @@ mod tests {
     fn only_laptop_mode_with_all_tools_has_skills() {
         let has = |cfg: &Config| {
             let tool = chat_tool_defs(cfg, &[]).is_some_and(|d| d.as_arr().unwrap().iter().any(|d| tool_name(d) == skills::TOOL));
-            let text = chat_system(cfg).contains("Helps with things");
-            assert_eq!(tool, text);
+            let text = chat_system(cfg);
+            assert_eq!(tool, text.contains("Helps with things") || text.contains("- fix-bug: "));
             tool
         };
         let (cfg, _) = with_skill("skillmodes", 1, true);
@@ -190,6 +205,7 @@ mod tests {
             Config { chat: false, force_net: Some("tor".into()), ..cfg.clone() },
             Config { force_net: Some("none".into()), ..cfg.clone() },
         ] {
+            assert!(run(&cfg, &call("skill", r#"{"name":"fix-bug"}"#)).1.starts_with("Error"));
             assert!(cfg.own_skills().is_none() && run(&cfg, &call("skill", OPEN.1)).1.starts_with("Error"));
             assert!(!cfg.chat || !has(&cfg));
             let mut new = cfg.clone();
@@ -200,9 +216,12 @@ mod tests {
         let port = mock_server(vec![tool("skill", OPEN.1, 0), done("ok", 0)]);
         let evs = format!("{:?}", events(&Config { tools: ToolScope::Readonly, port, ..cfg }, "go", &[]));
         assert!(evs.contains("skill: not done"), "{}", evs);
-        // none is on: nothing is there
-        let (cfg, _) = with_skill("skilloff", 1, false);
-        assert!(!has(&cfg) && !chat_system(&cfg).contains("Skills:"));
+        // only kestrel's own are on, and then none
+        let (mut cfg, data) = with_skill("skilloff", 1, false);
+        assert!(has(&cfg) && !chat_system(&cfg).contains("Skills:") && !chat_system(&cfg).contains("Helps with things"));
+        skills::list(&data).own.iter().for_each(|(o, _)| drop(skills::switch(&data, &o.name, false).unwrap()));
+        cfg.load_project();
+        assert!(!has(&cfg));
     }
 
     #[test]
