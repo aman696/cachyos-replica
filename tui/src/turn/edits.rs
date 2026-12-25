@@ -229,6 +229,11 @@ mod tests {
         let (_, ran, _) = go(vec![put("3"), done("a", 0), put("4"), done("b", 0), put("5"), done("c", 0), put("6"), done("d", 0), done("e", 0)], "add x");
         assert_eq!(ran, 3);
         assert_eq!(go(vec![put("3"), done("Added.", 0)], "add x, but do not run it").1, 0);
+        // a stranger's text or project is in the chat: what the check would run can be theirs, so kestrel does not start it
+        for first in ["echo http", "git clone ./none-such 2>&1 | true"] {
+            let (_, ran, _) = go(vec![tool("bash", &format!(r#"{{"command":"{}"}}"#, first), 0), put("2"), done("a", 0), done("b", 0)], "add x");
+            assert_eq!(ran, 0, "{}", first);
+        }
     }
 
     #[test]

@@ -222,6 +222,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     Verdict::Go
                 };
                 let name = sanitize::clean(&c.name);
+                let checked = from_web || chat_web;
                 match verdict {
                     Verdict::Refuse(why) => (format!("⚙ {}: not done, not in an approved plan ✗", name), why),
                     Verdict::Ask(why) if !confirmed(tx, describe_action(why, &with_text(m, c), m.window_of(&c.arguments).as_deref()), cancel) => {
@@ -232,7 +233,12 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                         (format!("⚙ {}: not done, the window changed ✗", name), WINDOW_GONE.into())
                     }
                     _ => {
+                        // an entry of a list that Qwen did not name in full can be a risky one
+                        m.refuse_entries((checked && !(matches!(verdict, Verdict::Ask(_)) && plan::says_risk(c))).then_some(plan::risky_button));
                         let mut out = m.run_step(c, more, cancel);
+                        if c.id == super::first_look::ID && c.name == "list_windows" {
+                            lock(&WEB_SEEN).note_strange(); // titles of pages, and Qwen did not ask for them
+                        }
                         let window = m.window_of(&c.arguments);
                         let seen = Seen { tool: &c.name, result: &out.1, screen: m.screen_text(), app: m.app_of(&c.arguments), window: window.as_deref() };
                         from_web = from_web || may_be_web(&seen);

@@ -127,6 +127,11 @@ impl Mcp {
         (!both.is_empty()).then(|| both.join(" "))
     }
 
+    /// For the next call: entries of a list with such a name are not taken. None: any may be.
+    pub fn refuse_entries(&mut self, risky: Option<fn(&str) -> bool>) {
+        self.desk.refused = risky;
+    }
+
     /// Ask again which windows there are: the id of a closed window can come back for another program.
     pub fn refresh_windows(&mut self, cancel: &AtomicBool) {
         if let Some(server) = self.servers.iter().position(|s| s.preset) {

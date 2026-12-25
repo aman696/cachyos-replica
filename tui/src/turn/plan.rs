@@ -17,6 +17,8 @@ const PLANS_MAX: u32 = 4;
 /// A list of steps that asks by itself: lines on the screen, and characters of each text in them.
 const LINES_MAX: usize = 12;
 const TEXT_CHARS: usize = 120;
+/// Of what is typed: a page could ask for local text behind the part that is shown.
+const TYPED_CHARS: usize = 3000;
 /// Reminders to make a plan; after them each action asks by itself.
 const REMIND_MAX: u32 = 2;
 
@@ -54,13 +56,14 @@ pub(super) fn tool_def() -> Val {
 fn said(c: &ToolCall) -> String {
     let args = json::parse(&c.arguments).unwrap_or(Val::Null);
     let arg = |k: &str| args.get(k).filter(|v| !matches!(v, Val::Null)).map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string));
-    let cut = |s: String| {
+    let cut_at = |s: String, max: usize| {
         let (s, n) = (visible(&s), s.chars().count());
-        if s.chars().count() > TEXT_CHARS { format!("{} [... {} characters in total]", s.chars().take(TEXT_CHARS).collect::<String>(), n) } else { s }
+        if s.chars().count() > max { format!("{} [... {} characters in total]", s.chars().take(max).collect::<String>(), n) } else { s }
     };
+    let cut = |s: String| cut_at(s, TEXT_CHARS);
     let on = |word: &str| arg("target").map_or(String::new(), |t| format!(" {}{}{}", word, cut(t), arg("nth").map_or(String::new(), |n| format!(" (number {})", cut(n)))));
     let then = arg("press_after").map_or(String::new(), |k| format!(", then press {}", cut(k)));
-    let quoted = |k: &str| format!("\"{}\"", cut(arg(k).unwrap_or_default()));
+    let quoted = |k: &str| format!("\"{}\"", cut_at(arg(k).unwrap_or_default(), TYPED_CHARS));
     match c.name.as_str() {
         "click" => format!("Click{}", on("")),
         crate::mcp::CLICK_OCR => format!("Click the text{} \"{}\"", on(""), cut(arg("text there").unwrap_or_default())),
@@ -100,7 +103,7 @@ pub(crate) fn is_terminal(id: &str) -> bool {
 }
 
 /// Looks at the words of a name, so notes that Qwen copied from the list (` (disabled)`) hide nothing.
-fn risky_button(target: &str) -> bool {
+pub(super) fn risky_button(target: &str) -> bool {
     const WORDS: [&str; 16] = [
         "buy", "pay", "purchase", "order", "checkout", "delete", "erase", "remove", "uninstall", "install", "send", "publish", "transfer", "authorize", "donate", "subscribe",
     ];
@@ -108,6 +111,15 @@ fn risky_button(target: &str) -> bool {
     let unseen = |c: char| matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xfffc);
     let risky = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w));
     risky(target) || risky(&sanitize::clean(&target.replace(unseen, "")))
+}
+
+/// Does the value itself name something risky, so that the user saw it in the question?
+pub(super) fn says_risk(c: &ToolCall) -> bool {
+    risky_button(&value_of(c))
+}
+
+fn value_of(c: &ToolCall) -> String {
+    json::parse(&c.arguments).ok().and_then(|a| a.get("value").map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string))).unwrap_or_default()
 }
 
 /// `button #1`: an element that only has a number in the list. In quotes it is a name, as in `page tab "Tab #3"`.
@@ -206,6 +218,8 @@ impl Plan {
     /// without a name (`button #1`) does.
     pub(super) fn check_shown(&mut self, c: &ToolCall, app: Option<&str>, meaning: Option<String>) -> Verdict {
         match self.check(c, app) {
+            // the entry of a list, if nobody knows yet what the target is
+            Verdict::Go if c.name == "set_value" && meaning.is_none() && says_risk(c) => Verdict::Ask(RISKY),
             // (a box that is not known cannot be clicked either, but nobody has to rely on that)
             Verdict::Go if c.name != "scroll" && meaning.map_or_else(|| unnamed(c) || c.name == crate::mcp::CLICK_OCR, |m| risky_button(&m)) => Verdict::Ask(RISKY),
             v => v,
@@ -286,6 +300,10 @@ mod tests {
         let click = |t: &str| call("click", &format!(r#"{{"window_id":1,"target":"{}"}}"#, t));
         assert_eq!(p.check(&click("New tab"), Some("zen")), Verdict::Go);
         assert_eq!(p.check(&call("type_text", r#"{"text":"delete"}"#), Some("zen")), Verdict::Go);
+        // the entry of a list that nobody has read yet
+        let set = |v: &str| call("set_value", &format!(r#"{{"target":"Actions","value":"{}"}}"#, v));
+        assert_eq!((p.check_shown(&set("Delete all"), Some("zen"), None), p.check_shown(&set("Berlin"), Some("zen"), None)), (Verdict::Ask(RISKY), Verdict::Go));
+        assert_eq!(p.check_shown(&set("please delete it"), Some("zen"), Some("text box \"Actions\"".into())), Verdict::Go);
         for t in ["Buy now", "button \\\"Delete\\\"", "SEND", "Install"] {
             assert_eq!(p.check(&click(t), Some("zen")), Verdict::Ask(RISKY), "{}", t);
         }
@@ -336,8 +354,11 @@ mod tests {
         assert!(q.starts_with("Qwen wants to do this in zen \"Shop\". One yes covers it and what is left of your task in zen:"), "{}", q);
         assert!(q.ends_with("1. Set Name to \"a\\u{200b}b\", then press Return\n2. Click OK (number 2)\n3. Press Tab (2 times)\n4. Type \"hi\" into To"), "{}", q);
         assert!(p.apps.is_empty(), "asked is not approved");
-        // a long text is cut, and that shows
-        assert!(ask(&mut p, &format!(r#"{{"do":"type_text","text":"{}"}}"#, "x".repeat(500))).unwrap().unwrap().contains("[... 500 characters in total]"));
+        // all of what is typed can be seen
+        let long = format!("{} my address is", "x".repeat(900));
+        assert!(ask(&mut p, &format!(r#"{{"do":"type_text","text":"{}"}}"#, long)).unwrap().unwrap().contains(&long));
+        // a very long text is cut, and that shows
+        assert!(ask(&mut p, &format!(r#"{{"do":"type_text","text":"{}"}}"#, "x".repeat(5000))).unwrap().unwrap().contains("[... 5000 characters in total]"));
         // only looking: no question; too many to see: none either, and nothing is done
         assert!(ask(&mut p, r#"{"do":"get_app_state"}"#).is_none());
         let many: Vec<String> = (0..13).map(|i| format!(r#"{{"do":"click","target":"b{}"}}"#, i)).collect();

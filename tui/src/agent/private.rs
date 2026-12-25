@@ -126,7 +126,7 @@ fn private_word(word: &str, cwd: &Path, sure: bool) -> bool {
     let (home, data) = own_folders();
     let word = word.strip_prefix("$HOME").map_or(word.to_string(), |rest| format!("~{}", rest));
     let p = resolve(&word, cwd, home.as_deref());
-    let harmless = ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].iter().any(|d| p == Path::new(d));
+    let harmless = ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].iter().any(|d| p == Path::new(d)) || p.starts_with("/dev/null");
     !harmless && (sure || word.contains('/') || p.exists()) && is_private_path(&p, &data.unwrap_or_default())
 }
 
@@ -281,6 +281,12 @@ mod tests {
 
     fn read(h: &Path, cwd: &Path, path: &str) -> bool {
         check(h, cwd, "read", &format!(r#"{{"path":"{}"}}"#, path))
+    }
+
+    #[test]
+    fn the_way_that_keeps_no_bytecode_is_not_private() {
+        assert!(!command_reaches_private("PYTHONPYCACHEPREFIX=/dev/null/none python3 -m unittest", Path::new("/")));
+        assert!(command_reaches_private("cat /dev/nvme0n1", Path::new("/")));
     }
 
     #[test]

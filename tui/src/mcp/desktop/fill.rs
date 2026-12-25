@@ -131,6 +131,10 @@ impl Mcp {
         let low = value.to_lowercase();
         let same: Vec<&Item> = now.iter().filter(|i| i.is_called(&low)).collect();
         let like: Vec<&Item> = if same.is_empty() { now.iter().filter(|i| i.starts_like(&low)).collect() } else { same };
+        if let Some(entry) = like.first().filter(|e| like.len() == 1 && self.desk.refused.is_some_and(|risky| risky(&e.meaning()))) {
+            let closed = if self.escape(at, cancel) { "closed again" } else { "perhaps still open" };
+            return mine(format!("\"{}\" fits {}, which may pay, delete, send or install something, so it was not chosen (the list is {}). If the user wants that, call set_value again with the full name of the entry: the user is then asked", clip(value, 80), entry.title(), closed));
+        }
         if let [entry] = like[..] {
             let last = self.desk.last.as_ref().ok_or(No::Other(Fault::Mine("the window was not read".into())))?;
             let found = self.found(last, entry);

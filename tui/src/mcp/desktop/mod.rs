@@ -88,6 +88,8 @@ pub(super) struct Desk {
     before: Option<eyes::Look>,
     /// Pictures that `see_window` asked about in this turn.
     seen: u32,
+    /// Which entries of a list may not be taken, because the user was not asked about them.
+    refused: Option<fn(&str) -> bool>,
     /// Windows whose text Qwen asked for in this turn, whether there was any or not.
     tried: BTreeSet<u64>,
 }

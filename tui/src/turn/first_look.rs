@@ -6,6 +6,8 @@ use crate::engine::ToolCall;
 use crate::mcp::Mcp;
 use std::sync::atomic::AtomicBool;
 
+/// The call that kestrel makes by itself.
+pub(super) const ID: &str = "look0";
 /// Words with which people speak of the screen, and nearly nothing else.
 const SCREEN: [&str; 13] = ["window", "windows", "click", "button", "screen", "desktop", "dialog", "checkbox", "popup", "dropdown", "toolbar", "taskbar", "slider"];
 /// These also stand in questions about code, so they only count together with the name of a program that is open.
@@ -52,7 +54,7 @@ pub(super) fn calls(m: &mut Mcp, asked: &str, cancel: &AtomicBool) -> Vec<ToolCa
         None if !sure => return Vec::new(),
         None => ("list_windows", "{}".to_string()),
     };
-    vec![ToolCall { id: "look0".into(), name: name.into(), arguments }]
+    vec![ToolCall { id: ID.into(), name: name.into(), arguments }]
 }
 
 #[cfg(test)]

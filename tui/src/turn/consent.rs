@@ -128,6 +128,12 @@ impl WebSeen {
         self.web || self.strange
     }
 
+    /// Can code of strangers be in the project, or code that Qwen wrote after reading a stranger's text? (A chat that was
+    /// resumed counts as one with web text.)
+    pub(super) fn code_of_strangers(&self) -> bool {
+        self.has_strange() || !self.downloads.is_empty()
+    }
+
     /// Could a page make Qwen send local text away? Only with both in the chat.
     pub(super) fn may_leak(&self) -> bool {
         self.has_strange() && self.local

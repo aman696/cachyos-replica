@@ -960,6 +960,13 @@ fn lists_sliders_numbers_and_dates_are_set_and_read_back() {
     assert!(out.starts_with("set_value: chose menu item \"Kassi\" in combo box \"City\"."), "{}", out);
     let out = put("City", "Kass");
     assert!(out.contains("has several entries like \"Kass\"") && out.contains("menu item \"Kassel\", menu item \"Kassi\"") && out.contains("closed again"), "{}", out);
+    // a part of a name is not enough for an entry that the user should have been asked about; the user has not seen it
+    m.refuse_entries(Some(|entry| entry.contains("Delhi")));
+    let out = on(&mut m, "set_value", r#""target":"City","value":"Del""#);
+    assert!(out.contains("fits menu item \"Delhi\"") && out.contains("was not chosen (the list is closed again)"), "{}", out);
+    assert!(fields(&mut m).contains(&"City=Kassi".to_string()));
+    m.refuse_entries(None);
+    let mut put = |target: &str, value: &str| on(&mut m, "set_value", &format!(r#""target":"{}","value":"{}""#, target, value));
     assert!(put("City", "Rome").contains("has no entry \"Rome\", so nothing was chosen"));
     assert!(put("Volume", "47").starts_with("set_value: slider \"Volume\" is at 47, read back."));
     assert!(put("Volume", "3").starts_with("set_value: slider \"Volume\" is at 3, read back."));

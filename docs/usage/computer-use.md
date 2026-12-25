@@ -85,7 +85,7 @@ The list has the order in which things stand in the window. A button or field wi
 
 `set_value` handles them like a text field, and kestrel reads the value back:
 
-- **A drop-down list**: `value` is the entry, or a beginning that only one entry has. If there is none, Qwen gets the entries.
+- **A drop-down list**: `value` is the entry, or a beginning that only one entry has. An entry that may delete, send, pay or install something is only taken by its full name, after a question to you. If there is none, Qwen gets the entries.
 - **A slider or number field**: `value` is a number. The list of the window shows the limits: `value 10 (0 to 100)`.
 - **A date or time field of a web page**: `2026-12-31` and `14:30`, whatever order the page shows. It is filled in part by part, which takes 2 to 3 seconds.
 
@@ -93,7 +93,7 @@ The list has the order in which things stand in the window. A button or field wi
 
 Some elements, mostly on web pages, have no action for a click. For them and for `click_ocr` kestrel moves the mouse and presses the left button. On Hyprland it uses a virtual pointer (Wayland protocol `wlr-virtual-pointer-unstable-v1`), which needs no root and no `/dev/uinput`. The mouse pointer you see moves there and stays there. On a computer without any mouse or touchpad a program can miss the click, because it only listens once there is a pointer.
 
-Qwen names the element and never a position. Right before the button is pressed kestrel asks Hyprland whether the pointer is at the right place, the screen is not locked, and the window has not moved and has nothing floating above that place. Otherwise nothing is clicked. It also refuses if another element lies above the one that Qwen means, or if it is outside the visible part of the window.
+Qwen names the element and never a position. Right before the button is pressed kestrel asks Hyprland whether the pointer is at the right place, the screen is not locked, and the window has not moved and has nothing floating above that place. Nothing of the desktop itself, such as a message or a bar, may lie above it either. Otherwise nothing is clicked. One gap: some desktops, for example Caelestia, draw their messages into one layer that always covers the whole screen, and Hyprland does not tell where that layer is empty. A message that appears there in the last moment can take the click. It also refuses if another element lies above the one that Qwen means, or if it is outside the visible part of the window.
 
 If a window's id is no longer valid, Qwen is told to list the windows again, or gets the new id.
 

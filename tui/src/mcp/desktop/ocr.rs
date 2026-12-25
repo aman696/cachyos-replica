@@ -73,9 +73,28 @@ fn holds(a: &Area, point: (f64, f64)) -> bool {
     (a.x as f64..=(a.x + a.w) as f64).contains(&point.0) && (a.y as f64..=(a.y + a.h) as f64).contains(&point.1)
 }
 
+/// The name of a message, bar or menu of the desktop that lies above the windows at this point. One that is as large as
+/// its monitor does not count: some desktops always have such a layer, which lets clicks through where it is empty.
+fn layer_at(layers: &str, monitors: &[Area], point: (f64, f64)) -> Result<Option<String>, String> {
+    let unknown = || "it is not known what lies above the windows".to_string();
+    let all = json::parse(layers).map_err(|_| unknown())?;
+    let Val::Obj(by_monitor) = &all else { return Err(unknown()) };
+    for m in by_monitor.values() {
+        let Some(Val::Obj(levels)) = m.get("levels") else { return Err(unknown()) };
+        let list = |k: &str| levels.get(k).and_then(Val::as_arr).unwrap_or_default();
+        let place = |l: &Val| Some(Area { x: number(l, "x")?, y: number(l, "y")?, w: number(l, "w")?, h: number(l, "h")? });
+        for l in ["2", "3"].iter().flat_map(|k| list(k)) {
+            let a = place(l).ok_or_else(unknown)?;
+            if !monitors.contains(&a) && holds(&a, point) {
+                return Ok(Some(clip(l.get_str("namespace").filter(|n| !n.is_empty()).unwrap_or("something"), 40)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The smallest box around all monitors.
-fn whole_desktop(monitors: &[Val]) -> Option<Area> {
-    let all: Vec<Area> = monitors.iter().map(|m| monitor_area(m).map(|a| a.0)).collect::<Option<_>>()?;
+fn whole_desktop(all: &[Area]) -> Option<Area> {
     let (x, y) = (all.iter().map(|a| a.x).min()?, all.iter().map(|a| a.y).min()?);
     Some(Area { x, y, w: all.iter().map(|a| a.x + a.w).max()? - x, h: all.iter().map(|a| a.y + a.h).max()? - y })
 }
@@ -280,20 +299,27 @@ impl Mcp {
     fn press(&mut self, at: At, place: &Place, point: (f64, f64), cancel: &AtomicBool) -> Result<(), Fault> {
         let screen = self.desk.screen.clone().ok_or("unknown tool")?;
         let monitors = screen.list("monitors", cancel)?;
-        let all = json::parse(&monitors).ok().and_then(|v| whole_desktop(v.as_arr()?)).ok_or("it is not known how large the desktop is, so nothing was clicked")?;
+        let monitors = json::parse(&monitors).ok().and_then(|v| v.as_arr()?.iter().map(|m| monitor_area(m).map(|a| a.0)).collect::<Option<Vec<Area>>>());
+        let monitors = monitors.unwrap_or_default();
+        let all = whole_desktop(&monitors).ok_or("it is not known how large the desktop is, so nothing was clicked")?;
         let point = (point.0.round() as i64, point.1.round() as i64);
         let owner = (place.app.as_str(), place.pid);
         // the last look before the button goes down: the pointer, the lock, the window and what lies above it
         let there = || {
-            let now = json::parse(&screen.list("cursorpos", cancel)?).ok().and_then(|v| Some((number(&v, "x")?, number(&v, "y")?)));
-            if !now.is_some_and(|n| (n.0 - point.0).abs() <= 1 && (n.1 - point.1).abs() <= 1) {
-                return Err("the mouse did not get to the right place".to_string());
+            let now = Place::now(&screen, at.id, owner, cancel)?;
+            let spot = (point.0 as f64, point.1 as f64);
+            if now.area != place.area || now.under.iter().any(|a| holds(a, spot)) {
+                return Err("the windows changed".to_string());
+            }
+            if let Some(name) = layer_at(&screen.list("layers", cancel)?, &monitors, spot)? {
+                return Err(format!("{} lies above this place, such as a message or a bar. Try again when it is gone", name));
             }
             if cancel.load(Ordering::SeqCst) {
                 return Err("stopped by user".into());
             }
-            let now = Place::now(&screen, at.id, owner, cancel)?;
-            if now.area != place.area || now.under.iter().any(|a| holds(a, (point.0 as f64, point.1 as f64))) { Err("the windows changed".into()) } else { Ok(()) }
+            // last of all, because the user's hand can move it at any time
+            let now = json::parse(&screen.list("cursorpos", cancel)?).ok().and_then(|v| Some((number(&v, "x")?, number(&v, "y")?)));
+            if !now.is_some_and(|n| (n.0 - point.0).abs() <= 1 && (n.1 - point.1).abs() <= 1) { Err("the mouse was moved to another place".into()) } else { Ok(()) }
         };
         pointer::click(point, all, there).map_err(|e| match e {
             Missed::NotPressed(why) => Fault::Mine(format!("nothing was clicked: {}", why)),
@@ -401,6 +427,22 @@ mod tests {
     }
 
     #[test]
+    fn a_message_above_the_window_takes_no_click() {
+        let screen = [Area { x: 0, y: 0, w: 1920, h: 1080 }];
+        let layer = |level: &str, x: i64, w: i64, h: i64| format!(r#"{{"eDP-1":{{"levels":{{"0":[{{"x":0,"y":0,"w":1920,"h":1080,"namespace":"wall"}}],"{}":[{{"x":{},"y":0,"w":{},"h":{},"namespace":"news"}}]}}}}}}"#, level, x, w, h);
+        let at = |layers: &str| layer_at(layers, &screen, (1700.0, 50.0));
+        assert_eq!(at(&layer("3", 1500, 400, 100)), Ok(Some("news".into())));
+        assert_eq!(at(&layer("2", 1500, 400, 100)), Ok(Some("news".into())));
+        // elsewhere, below the windows, or a layer that some desktops always have over all of the screen
+        for free in [layer("3", 0, 400, 100), layer("1", 1500, 400, 100), layer("2", 0, 1920, 1080), "{}".into()] {
+            assert_eq!(at(&free), Ok(None), "{}", free);
+        }
+        for odd in ["", "[]", r#"{"eDP-1":{}}"#, r#"{"eDP-1":{"levels":{"3":[{"x":1}]}}}"#] {
+            assert!(at(odd).is_err(), "{}", odd);
+        }
+    }
+
+    #[test]
     fn a_window_is_found_only_where_it_can_be_seen() {
         let p = find(&[client(8, "zen", 2, CALC, ""), client(7, "org.calc", 1, CALC, "")]).unwrap();
         assert_eq!((p.area, p.scale, p.shared, p.cut), (Area { x: 10, y: 20, w: 600, h: 400 }, 1.5, false, false));
@@ -444,6 +486,7 @@ mod tests {
         fs::write(f.0.join("clients"), format!("[{}]", clients.join(","))).unwrap();
         fs::write(f.0.join("monitors"), MONITORS).unwrap();
         fs::write(f.0.join("locked"), r#"{"locked": false}"#).unwrap();
+        fs::write(f.0.join("layers"), "{}").unwrap();
         let m = desk_with(Duration::from_secs(20), Some(f.screen()));
         (f, m)
     }

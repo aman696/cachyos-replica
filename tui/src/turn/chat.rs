@@ -171,8 +171,8 @@ impl ChatTurn<'_> {
     /// Changed code that was not run: kestrel runs the project's usual check. Some(true): it passed, so the answer stands.
     /// Some(false): it failed, and Qwen has to go on. None: there is no such check, or it said nothing.
     fn own_check(&mut self, answer: &str, tools: &mut Tools) -> Option<bool> {
-        // in a chat that downloaded files a check could run them, and there the user is only asked for commands that name one
-        if !super::lock(&super::consent::WEB_SEEN).downloads.is_empty() {
+        // a check runs what is in the project. That can be a stranger's code, or code that a stranger's text asked for
+        if super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
             return None;
         }
         let top = self.cfg.work_dir();
