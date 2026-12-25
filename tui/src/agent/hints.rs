@@ -6,7 +6,7 @@
 use super::{hashline, is_private_call, private, reaches_private, Agent};
 use crate::engine::ToolCall;
 use crate::files::SKIP;
-use crate::json::{self, Val};
+use crate::json::Val;
 use crate::sanitize;
 use ignore::WalkBuilder;
 use std::os::unix::fs::PermissionsExt;
@@ -72,7 +72,7 @@ impl Agent {
                 None => error,
             };
         }
-        let defs = if super::is_terminal_tool(&call.name) { super::terminal_defs() } else { super::tool_defs_as(self.hashline) };
+        let defs = if super::is_terminal_tool(&call.name) { super::terminal_defs() } else { super::tool_defs_as(self.hashline, self.map.is_some()) };
         let hints = [usage(&defs, &call.name, args), self.near_path(call, args), self.edit_hint(call, args)];
         hints.into_iter().flatten().fold(error, |all, h| format!("{}\n{}", all, h))
     }
@@ -404,7 +404,7 @@ fn several(text: &str, old: &str) -> String {
         seen.sort_unstable();
         whole && seen.windows(2).all(|w| w[0] != w[1])
     };
-    let found = (0..=8).find_map(|k| if unique(k, 0) { Some((k, 0)) } else { Some((0, k)).filter(|_| unique(0, k)) });
+    let found = (0..=8).find_map(|k| if unique(k, 0) { Some((k, 0)) } else { unique(0, k).then_some((0, k)) });
     let (up, down) = found.unwrap_or((2, 2));
     let what = match (found, up + down) {
         (None, _) => "Take more of the lines around the one you mean, until only one place fits.".to_string(),
@@ -578,7 +578,7 @@ mod tests {
         assert!(run(&d, "read", r#"{"file":"a"}"#).contains("Arguments of read: \"limit\" (integer)"));
         assert!(run(&d, "bash", r#"{"cmd":"ls"}"#).starts_with("Error: bash needs"));
         assert!(run(&d, "grep", r#"{"regex":"a"}"#).contains("\"pattern\" (string, needed)"));
-        assert!(run(&d, "symbols", r#"[1]"#) != "", "no crash");
+        assert!(!run(&d, "symbols", r#"[1]"#).is_empty(), "no crash");
         fs::write(d.join("a"), "x\n").unwrap();
         let out = run(&d, "read", r#"{"path":"a","ocr":"fast"}"#);
         assert!(out.contains("\"ocr\" (one of text, careful, picture)") && out.contains("Of the wrong kind: \"ocr\"."), "{}", out);

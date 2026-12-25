@@ -188,7 +188,7 @@ fn note(call: &ToolCall, text: &str, keep: &dyn Fn(&str) -> Option<PathBuf>) -> 
         "If you need it, make the same call again.".into()
     } else if crate::mcp::is_desktop_tool(&call.name) {
         "Look at the window again if you need to know what it shows.".into()
-    } else if let Some(f) = Some(text).filter(|_| !strange).and_then(keep) {
+    } else if let Some(f) = (!strange).then_some(text).and_then(keep) {
         format!("All of it is in {}: use grep or read (offset, limit) on it.", f.display())
     } else {
         "Make the same call again only if that changes nothing.".into()
