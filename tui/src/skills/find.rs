@@ -85,6 +85,10 @@ pub fn find(root: &Path) -> Found {
     let mut names = HashSet::new();
     let Found { skills, broken } = &mut out;
     skills.retain(|s| {
+        if super::own::named(&s.name).is_some() {
+            broken.push((s.source.clone(), format!("has the name of one of kestrel's own skills ({}). Give it another name in its SKILL.md", s.name)));
+            return false;
+        }
         let new = names.insert(s.name.to_lowercase());
         if !new {
             broken.push((s.source.clone(), format!("has the same name as another skill ({})", s.name)));

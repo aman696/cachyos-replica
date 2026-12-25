@@ -40,6 +40,7 @@ impl App {
         let name = skills::switch(&data, name, on)?;
         // later the start of the prompt stays as it is; a skill that is off is not opened all the same
         let now = self.history.is_empty();
+        let own = skills::is_own(&name);
         if now {
             self.cfg.skills.list_again(&data);
         }
@@ -47,7 +48,8 @@ impl App {
             return Ok(format!("The skill {} is off.", name));
         }
         let when = if now { "Qwen opens it by itself when a question fits".to_string() } else { format!("Qwen opens it by itself from the next chat on (/clear); in this one, use /skill {}", name) };
-        Ok(format!("The skill {} is on. {}. Somebody else wrote it, so kestrel asks more often once it is open.", name, when))
+        let who = if own { "It is one of kestrel's own" } else { "Somebody else wrote it, so kestrel asks more often once it is open" };
+        Ok(format!("The skill {} is on. {}. {}.", name, when, who))
     }
 
     /// `/skill NAME QUESTION`: the line itself is the question of the turn, and `along` adds the skill to it.
@@ -227,11 +229,15 @@ fn skill_list(data: &Path) -> String {
     if let Some(p) = &l.problem {
         s.push_str(&format!("{}.\n", p));
     }
+    s.push_str("kestrel's own, for work on code:\n");
+    for (k, on) in &l.own {
+        s.push_str(&format!("  {:7}  {}\n           {}\n", if *on { "on" } else { "off" }, k.name, k.about));
+    }
     if l.skills.is_empty() && l.broken.is_empty() {
-        return format!("{}No skills yet. Copy the folder of a skill (with its SKILL.md), or a whole repository of them, into {}", s, folder.display());
+        s.push_str("No others yet. Copy the folder of a skill (with its SKILL.md), or a whole repository of them, into the folder below.\n");
     }
     if !l.skills.is_empty() {
-        s.push_str("Skills:\n");
+        s.push_str("Others, from your folder:\n");
     }
     for (k, state) in &l.skills {
         s.push_str(&format!("  {:7}  {} · {} · {}\n           {}\n", state.name(), k.name, size(k.bytes), k.source, k.description));
@@ -283,6 +289,11 @@ mod tests {
         let (mut a, data) = with_skill("skills");
         enter(&mut a, "/skills");
         assert!(last(&a).contains("off      helper") && last(&a).contains("Helps."), "{}", last(&a));
+        assert!(last(&a).contains("on       fix-bug"), "{}", last(&a));
+        enter(&mut a, "/skills off fix-bug");
+        assert!(last(&a).contains("The skill fix-bug is off.") && !a.cfg.skills.prompt().contains("fix-bug"));
+        enter(&mut a, "/skills on fix-bug");
+        assert!(last(&a).contains("one of kestrel's own") && a.cfg.skills.prompt().contains("fix-bug"));
         enter(&mut a, "/skills on helper");
         assert!(!is_error(&a) && last(&a).contains("is on") && a.cfg.skills.names() == ["helper"], "an empty chat has it at once");
         fs::write(data.join("skills/helper/x"), "").unwrap();

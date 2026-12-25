@@ -8,6 +8,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ### Added
 - kestrel: `/help`, `/setup` and other lists keep their columns when a line is broken, and a command shows its answer also after you scrolled up. Grey rows in the menu of `kestrel gui` say why they are grey.
+- kestrel: five skills of its own for work on code, on by default: `fix-bug`, `build-feature`, `refactor`, `write-tests` and `review-code`. Qwen opens one when a task fits. `/skills off NAME` turns one off. A skill in your own folder cannot have one of these names any more.
 - kestrel: skills. Folders with a `SKILL.md` in `~/.local/share/kestrel/skills/` give Qwen instructions for special tasks. A new or changed one is off until you turn it on (`/skills on NAME`, or the menu in `kestrel gui`); `/skill NAME QUESTION` uses one for a question. Its text counts as text from the web, and once it is open kestrel also asks before keys, passwords and other private files are touched.
 - kestrel: `/pack NAME` loads your own notes for a subject into a chat; `/pack new NAME` makes the file. `/resume` loads them again.
 - kestrel: `/learn` shows what went wrong lately. `/learn test` saves the last question as a test with your own check, and `/learn try` lets Qwen propose one rule: it is kept only if the test passes more often with it, no other test gets worse, and you say yes (`KESTREL_LEARN=off` turns it off).

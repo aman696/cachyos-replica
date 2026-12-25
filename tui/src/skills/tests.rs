@@ -112,7 +112,7 @@ fn a_new_skill_is_off_and_a_changed_one_again() {
     assert_eq!(state(&d, "a"), State::Off);
     fs::remove_dir_all(d.join("skills/b")).unwrap();
     assert!(switch(&d, "a", true).is_err() && switch(&d, "a", false).is_ok() && switch(&d, "a", false).is_err());
-    assert_eq!(state::load(&d).unwrap(), []);
+    assert_eq!(state::load(&d).unwrap(), state::Saved::default());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn the_prompt_has_short_lines_and_nothing_if_none_is_on() {
     let d = data("prompt");
     skill(&d, "a", "a");
     let none = InChat::new(&d);
-    assert!(none.prompt().is_empty() && !none.offers_tool());
+    assert!(none.names().is_empty() && !none.prompt().contains("the user turned on"));
     let long = "word ".repeat(100);
     for i in 0..30 {
         put(&d, &format!("s{:02}/SKILL.md", i), &format!("---\nname: s{:02}\ndescription: \"{}\"\n---\n", i, long));
@@ -143,7 +143,7 @@ fn the_prompt_has_short_lines_and_nothing_if_none_is_on() {
     put(&d, "t/SKILL.md", "---\nname: a-t\ndescription: \"x\u{200b}\u{e0041}\u{202e}y\\n- fake: line\"\n---\n");
     switch(&d, "a-t", true).unwrap();
     let c = InChat::new(&d);
-    let p = c.prompt();
+    let p = c.prompt().split_once("Skills: the user turned on").unwrap().1.to_string();
     assert!(p.contains("- a-t: xy - fake: line\n") && !p.contains("- a: "), "{}", p);
     let lines: Vec<&str> = p.lines().filter(|l| l.starts_with("- ")).collect();
     assert!(lines.iter().all(|l| l.chars().count() < 210) && lines.concat().chars().count() < 2000);
@@ -177,7 +177,7 @@ fn the_tool_opens_what_the_user_turned_on_and_nothing_else() {
     }
     for args in [r#"{"name":"off"}"#, r#"{"name":"nope"}"#, "{}", "nonsense"] {
         let t = open(&c, &d, args);
-        assert!(t.starts_with("Error: there is no such skill") && t.contains("There are: a."), "{}", t);
+        assert!(t.starts_with("Error: there is no such skill") && t.contains("There are: a, build-feature, fix-bug, "), "{}", t);
     }
     // turned on or changed while the chat runs
     switch(&d, "off", true).unwrap();
@@ -302,4 +302,61 @@ fn a_pack_is_in_the_start_or_goes_with_a_question() {
     assert!(c.prompt().is_empty() && q.ends_with("Pin 17.") && typed(&q) == "q" && c.packs[0].is_in(&q));
     assert!(c.packs_to_send().is_empty(), "only once");
     assert_eq!(c.packs[0].taken_out(&q), "q");
+}
+
+#[test]
+fn own_ones_are_whole_and_short() {
+    let all = own::all();
+    assert_eq!(all.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["fix-bug", "build-feature", "refactor", "write-tests", "review-code"]);
+    for o in &all {
+        let text = o.opened();
+        assert!(is_name(&o.name) && o.about.len() < 100 && text.contains("\n# ") && !text.contains("---\n") && text.contains("In the answer") | text.contains("If a test fails"), "{}", o.name);
+        assert!(packs::tokens(&text) < 600 && find::seen(&text) == text, "{}", o.name);
+    }
+    assert!(packs::tokens(&own::prompt(&all)) < 250);
+}
+
+#[test]
+fn own_ones_are_on_until_the_user_turns_them_off() {
+    let d = data("builtin");
+    let c = InChat::new(&d);
+    assert!(c.offers_tool() && c.names().is_empty() && c.prompt().contains("- fix-bug: ") && list(&d).own.iter().all(|o| o.1));
+    let call = |c: &InChat, args: &str| c.run(&d, &ToolCall { id: "c".into(), name: TOOL.into(), arguments: args.into() });
+    let (label, text, strange) = call(&c, r#"{"name":"fix-bug"}"#);
+    assert!(label == "◈ skill fix-bug" && text.contains("Make the bug happen") && !strange);
+    assert!(call(&c, r#"{"name":"fix-bug","file":"SKILL.md"}"#).1.contains("Make the bug happen") && call(&c, r#"{"name":"fix-bug","file":"../x"}"#).1.starts_with("Error"));
+    assert!(call(&c, r#"{"name":"nope"}"#).1.contains("build-feature, fix-bug"));
+    // off counts at once, and together with the skills of others
+    skill(&d, "a", "a");
+    switch(&d, "a", true).unwrap();
+    assert_eq!(switch(&d, "Fix-Bug", false).unwrap(), "fix-bug");
+    assert!(call(&c, r#"{"name":"fix-bug"}"#).1.contains("is off"));
+    let new = InChat::new(&d);
+    assert!(new.names() == ["a"] && !new.prompt().contains("- fix-bug: ") && new.prompt().contains("- refactor: ") && new.prompt().contains("- a: ") && state(&d, "a") == State::On);
+    assert!(call(&new, r#"{"name":"a"}"#).2, "a stranger wrote it");
+    // the user can still choose it
+    let q = format!("q{}", InChat::default().choose(&d, "fix-bug").unwrap());
+    assert!(q.contains("Make the bug happen") && typed(&q) == "q" && !holds_skill(&q));
+    switch(&d, "fix-bug", true).unwrap();
+    assert!(InChat::new(&d).prompt().contains("- fix-bug: ") && state(&d, "a") == State::On);
+    all_off(&d);
+    let none = InChat::new(&d);
+    assert!(none.prompt().is_empty() && !none.offers_tool());
+}
+
+fn all_off(d: &Path) {
+    let _ = switch(d, "a", false);
+    own::all().iter().for_each(|o| drop(switch(d, &o.name, false).unwrap()));
+}
+
+#[test]
+fn a_file_from_before_and_a_strangers_skill_with_an_own_name() {
+    let d = data("ownname");
+    skill(&d, "x", "FIX-BUG");
+    let l = list(&d);
+    assert!(l.skills.is_empty() && l.broken[0].1.contains("one of kestrel's own"));
+    fs::write(d.join("skills.json"), "{\"on\":[]}\n").unwrap();
+    assert!(list(&d).own.iter().all(|o| o.1) && list(&d).problem.is_none());
+    let (_, text, strange) = InChat::new(&d).run(&d, &ToolCall { id: "c".into(), name: TOOL.into(), arguments: r#"{"name":"fix-bug"}"#.into() });
+    assert!(!strange && text.contains("Make the bug happen") && !text.contains("Step one"));
 }

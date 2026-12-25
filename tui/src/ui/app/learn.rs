@@ -220,7 +220,7 @@ mod tests {
         enter(&mut a, "/learn drop 1");
         assert!(!is_error(&a) && a.cfg.skills.prompt().contains(rule) && last(&a).contains("until /clear"));
         enter(&mut a, "/clear");
-        assert!(a.cfg.skills.prompt().is_empty());
+        assert!(!a.cfg.skills.prompt().contains(rule));
     }
 
     #[test]
