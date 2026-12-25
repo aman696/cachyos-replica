@@ -15,12 +15,31 @@ pub(super) const REPEATED: &str = "Error: not run. You already made exactly this
 /// Messages with a refused repetition: from the second on Qwen reads LAST_CHANCE, and after the last one the tools are over.
 const WARN_AT: u32 = 2;
 const END_AT: u32 = 4;
+/// Steps in a row without news, whatever their calls look like: Qwen can search for the same thing with another number each
+/// time. A result that was there before counts 3, a command that worked and printed nothing 1: it may have changed a file.
+const STALE_MAX: u32 = 60;
+const STALE: u32 = 3;
 /// How many calls taking turns are noticed: edit, test, edit back, test.
 const CYCLE_MAX: usize = 4;
 /// What a refusal of this guard starts with.
 const REFUSED: &str = "Error: not run. You already made exactly this call";
 const LAST_CHANCE: &str = "Error: not run. You already made exactly this call, and you were told that it gives the same result every time. Asking again changes nothing. ";
 const OR_ANSWER: &str = " Or answer now: say what you know and what is still open. If you go on repeating calls, there will be no more tools for this question.";
+/// Asks for the note with which a fresh start begins; `{}` is the last call.
+pub(super) const NOTE_ASK: &str = "(kestrel: you are going round in circles. Your last steps, such as {}, gave nothing new. They are removed now, and you get a fresh \
+    start with the user's task and a note. Write this note, for yourself. Use these headings: Parts of the task (every single part that the user asked for, each with \
+    done, half done or not started); Files changed (and what in them); Facts found (causes, paths with line numbers, commands that work); Answered already (what you \
+    kept looking up, and its answer, or that there is none); Next step (one concrete action that brings the task forward, not a search you did before). Only what is \
+    in the chat, no guesses. At most 600 words. Do not call tools and do not answer the user now.)";
+pub(super) const NO_NOTE: &str = "(There is no note. Look at the files as they are now, once, and see which parts of the task are done.)";
+/// Stands behind the user's task after a fresh start.
+pub(super) fn fresh_start(n: u32, max: u32, note: &str) -> String {
+    format!(
+        "\n\n(kestrel: you have worked on this already, and then you went round in circles. This is fresh start {} of {}. Your note from before:\n\n{}\n\nThe files are as you left them. \
+         Do not look up again what the note answers. Go on with its next step, do every part that is not done, check it, and then answer. Do not mention this remark.)",
+        n, max, note
+    )
+}
 /// For Qwen, when the tools are over.
 pub(super) const LOOP_ENDED: &str = "(kestrel: you kept repeating calls that give nothing new, so there are no more tools for this question. Answer now with what the results \
     above show. Say plainly what is done, what is not done, and what stopped you. Claim nothing that no result shows.)";
@@ -65,6 +84,9 @@ pub(super) struct LoopGuard {
     timed: HashMap<(String, String), u64>,
     /// Calls inside the row of actions that runs now, see `note_step`.
     row: HashSet<(String, String)>,
+    /// All results so far, and how much came since the last new one, see STALE_MAX.
+    results: HashSet<u64>,
+    stale: u32,
 }
 
 impl LoopGuard {
@@ -75,17 +97,33 @@ impl LoopGuard {
     }
 
     /// All calls of a message have their results. Several refusals in one message count once: Qwen had not read the first.
-    pub(super) fn end_message(&mut self) {
+    /// Returns whether it brought something new.
+    pub(super) fn end_message(&mut self) -> bool {
+        let news = !self.refused && self.stale == 0;
         match (std::mem::take(&mut self.refused), std::mem::take(&mut self.fresh)) {
             (true, _) => self.strikes += 1,
             (_, true) => self.strikes = self.strikes.saturating_sub(1),
             _ => {}
         }
+        news
     }
 
-    /// Qwen repeats itself whatever it is told: no more tools.
+    /// Qwen goes round in circles, whatever it is told.
     pub(super) fn ended(&self) -> bool {
-        self.strikes >= END_AT
+        self.strikes >= END_AT || self.stale >= STALE_MAX
+    }
+
+    /// Counts the steps that bring no news. Waiting, and acting on a window, have limits of their own.
+    fn note_news(&mut self, c: &engine::ToolCall, result: &str, h: u64) {
+        if c.name == crate::goal::TOOL || acts_on_window(&c.name) || self.limit(c) == SAME_MAX_LOOSE {
+            return;
+        }
+        let changed = matches!(c.name.as_str(), "write" | "edit") && !result.starts_with("Error");
+        if self.results.insert(h) || changed {
+            self.stale = 0;
+        } else {
+            self.stale += if result.starts_with("(no output)") { 1 } else { STALE };
+        }
     }
 
     /// Would this call begin the next round of 2 to 4 calls that took turns with the same results each time?
@@ -141,6 +179,7 @@ impl LoopGuard {
             self.timed.entry(key.clone()).and_modify(|r| *r = if only_times && *r != raw { 0 } else { raw }).or_insert(raw);
         }
         self.ran.push(Ran { key: key.clone(), result: h, limit: self.limit(c) });
+        self.note_news(c, result, h);
         if let Some(s) = self.seen.get_mut(&key) {
             // open answers the second time only that the page is there: nothing new
             if s.0 == h || (c.name == "open" && result.starts_with("Already open as ")) || (c.name == "get_app_state" && is_unchanged(result)) {
@@ -237,6 +276,31 @@ mod tests {
         assert_eq!((ran, no.len()), (SAME_MAX as usize, END_AT as usize));
         assert!(no[0] == REPEATED && no.iter().all(|r| is_refusal(r)) && g.ended());
         assert!(no[1..].iter().all(|r| r.contains("Act on it (click") && r.contains("no more tools for this question")), "{:?}", no);
+    }
+
+    #[test]
+    fn the_same_search_with_another_number_each_time_is_a_loop() {
+        // seen in a real run: about 900 times
+        let search = |i: usize| call("bash", &format!(r#"{{"command":"grep -n top main.py -B{}0000 | tail -1"}}"#, i));
+        let mut g = LoopGuard::default();
+        let ran = (0..100).take_while(|i| play(&mut g, &[(search(*i), "785: type=")], 1).0 == 1).count();
+        assert!(ran == 1 + (STALE_MAX / STALE) as usize && g.ended(), "{}", ran);
+        // something new in between, or a change: work
+        for new in [call("read", r#"{"path":"a"}"#), call("edit", r#"{"path":"a"}"#)] {
+            let mut g = LoopGuard::default();
+            for i in 0..100 {
+                let text = if new.name == "edit" { "Edited a".to_string() } else { format!("1 line {}", i) };
+                let other = if i % 15 == 0 { (new.clone(), text.as_str()) } else { (search(i), "785: type=") };
+                assert_eq!(play(&mut g, &[other], 1).0, 1, "{} {}", new.name, i);
+            }
+        }
+        // silent commands change files, so many of them are fine
+        let mut g = LoopGuard::default();
+        let quiet: Vec<_> = (0..50).map(|i| (call("bash", &format!(r#"{{"command":"cp a b{}"}}"#, i)), "(no output)")).collect();
+        assert_eq!(play(&mut g, &quiet, 1).0, 50);
+        // so is a build that is waited for
+        let waits: Vec<_> = (0..50).map(|i| (call("bash", &format!(r#"{{"command":"sleep {}; tail -1 log"}}"#, i)), "building")).collect();
+        assert_eq!(play(&mut LoopGuard::default(), &waits, 1).0, 50);
     }
 
     #[test]

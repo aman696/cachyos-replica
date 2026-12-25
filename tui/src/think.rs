@@ -60,6 +60,13 @@ const SYSTEMS: &[&str] = &[
     "refactor*", "state machine*", "protocol*", "memory safety", "thread safety", "tradeoff*", "trade-off*",
 ];
 
+/// Large work on a program: high. Three of these words in a task that is longer than a few lines.
+const BIG_WORK: &[&str] = &[
+    "implement*", "build", "toolchain", "library", "project", "repository", "codebase", "test suite", "tests", "regression test*",
+    "pipeline", "spec", "specification", "requirements", "issues", "bug reports", "performance", "public api*", "from scratch",
+];
+const BIG_WORK_CHARS: usize = 400;
+
 /// Words that make a calculation of a prompt that also has a number in it.
 const CALC: &[&str] = &[
     "sum", "sums", "average*", "mean of", "median", "total*", "add up", "multipl*", "divid*", "subtract*", "calculat*",
@@ -229,6 +236,12 @@ fn pick(prompt: &str) -> Think {
     }
 }
 
+/// Is this a large task on a program, and not one fix or question?
+fn is_big_work(prompt: &str) -> bool {
+    let t = prompt.to_lowercase();
+    t.chars().count() >= BIG_WORK_CHARS && BIG_WORK.iter().filter(|w| has(&t, &[w])).count() >= 3
+}
+
 fn is_follow_up(prompt: &str) -> bool {
     let low = prompt.to_lowercase();
     let mut words = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
@@ -282,7 +295,7 @@ impl Think {
             size += user.len() + answer;
             let user = crate::attach::typed(user); // the words in attached files say nothing about the question
             if user != compact::MARK {
-                let new = pick(user);
+                let new = if is_big_work(user) { Think::High } else { pick(user) };
                 if new != Think::Low || !is_follow_up(user) {
                     level = match new {
                         Think::High => new,
@@ -394,6 +407,18 @@ mod tests {
         assert_eq!(Think::Auto.resolve("review the architecture", &long, false, false).name(), "low", "a long chat keeps its level");
         let h = [turn("review the architecture", "a")];
         assert_eq!(Think::Auto.resolve("continue", &h, false, false).name(), "normal");
+    }
+
+    #[test]
+    fn large_work_on_a_program_thinks_most() {
+        let level = |p: &str, h: &[Turn]| Think::Auto.resolve(p, h, false, false).name();
+        let big = "Work in this checkout of the library. Users filed the three issues below. Fix all of them the way a maintainer would, add regression tests to the test suite, and keep the public API working. ".to_string() + &"The first one is about comments. ".repeat(10);
+        assert_eq!(level(&big, &[]), "high");
+        assert_eq!(level("go on", &[turn(&big, "half")]), "high", "it stays for what follows");
+        // short, or long but about one thing
+        assert_eq!(level("Fix the failing tests of this library project", &[]), "low");
+        assert_eq!(level(&("Fix this error: ".to_string() + &"at line 7 in main ".repeat(60)), &[]), "low");
+        assert!(!is_hard(&big), "only maths is calculated twice");
     }
 
     #[test]

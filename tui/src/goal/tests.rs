@@ -9,7 +9,54 @@ fn step(n: usize, state: &str, note: &str) -> String {
     format!(r#"{{"action":"step","step":{},"state":"{}","note":"{}"}}"#, n, state, note)
 }
 
-const FINISHED: &str = r#"{"action":"finished","note":"ran it, it prints 4"}"#;
+const FINISHED: &str = r#"{"action":"finished","note":"ran it, it prints 4","parts":[{"part":"adds","proof":"2+2 printed 4","state":"met"},{"part":"tests","proof":"3 tests pass","state":"met"}]}"#;
+
+/// In the round that checks, after a tool was used.
+fn checking(steps: &[&str]) -> Goal {
+    let mut g = planned(steps);
+    work(&mut g);
+    (1..=steps.len()).for_each(|i| assert!(g.update(&step(i, "done", "saw it")).is_ok()));
+    next(&mut g);
+    work(&mut g);
+    g
+}
+
+#[test]
+fn a_goal_is_not_reached_while_a_part_is_open() {
+    let finish = |parts: &[(&str, &str, &str)], note: &str| {
+        let parts: Vec<String> = parts.iter().map(|p| format!(r#"{{"part":"{}","proof":"{}","state":"{}"}}"#, p.0, p.1, p.2)).collect();
+        format!(r#"{{"action":"finished","note":"{}","parts":[{}]}}"#, note, parts.join(","))
+    };
+    let good = ("adds", "2+2 printed 4", "met");
+    let mut g = checking(&["write it", "test it"]);
+    for (parts, note, why) in [
+        (&[][..], "ran it", "every requirement"),
+        (&[good], "ran it", "only 1 for a goal with 2 steps"),
+        (&[good, ("smallest file", "", "met")], "ran it", "what you ran"),
+        (&[good, ("smallest file", "looked", "yes")], "ran it", "met, not_met or unsure"),
+        (&[good, ("smallest file", "it is greedy", "unsure")], "ran it", "open: smallest file."),
+        (&[good, ("bug 41", "3 of 7 cases fail", "not_met")], "ran it", "open: bug 41."),
+        // from a real run that counted as finished
+        (&[good, ("smallest file", "never larger, but not provably the absolute minimum", "met")], "ran it", "not provably"),
+        (&[good, good], "all fine, probably", "probably"),
+    ] {
+        let no = g.update(&finish(parts, note)).unwrap_err();
+        assert!(no.contains(why), "{} in {}", why, no);
+        assert!(!g.now.reached);
+    }
+    g.update(&finish(&[good, ("smallest file", "tried all 4096 ways, none is smaller", "met")], "ran it")).unwrap();
+    g.round_over(false);
+    assert_eq!(g.state, State::Done);
+}
+
+#[test]
+fn a_step_is_not_done_with_a_doubt_in_its_note() {
+    let mut g = planned(&["a", "b"]);
+    work(&mut g);
+    let no = g.update(&step(1, "done", "rounding passes (hmm, need to verify -0.0004)")).unwrap_err();
+    assert!(no.contains("need to verify") && no.contains("look at a") && states(&g)[0] == "in_progress", "{}", no);
+    g.update(&step(1, "done", "-0.0004 gives 0.000, as the spec says")).unwrap();
+}
 
 /// In its first round, with these steps.
 fn planned(steps: &[&str]) -> Goal {

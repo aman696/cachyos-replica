@@ -149,7 +149,7 @@ host (Linux)                                         guest (KVM, direct kernel b
   --footprint TOKEN --net tor` once a word; that VM reaches neither Qwen nor SearXNG, and the gate checks every note again.
 - **Dropped files (`ui/app/dropped.rs`, `attach.rs`):** a terminal pastes the paths, and if all of them exist they become `@path`. `@` on a picture or scan tells
   Qwen to look at it with `read`.
-- **Loop guard:** a call that gave the same result 3 times is not run again, and after four such messages the tools are over. There is no limit of tool steps per question: Esc ends it.
+- **Loop guard:** a call that gave the same result 3 times is not run again. After four such messages, or about 20 steps in a row that bring no news (also if the calls differ, for example in a number), the chat goes back to the question with a note that Qwen writes from what it had before the circle; after three such fresh starts it must answer. There is no limit of tool steps per question: Esc ends it.
 - **Memory limit:** each `bash` command runs in a systemd scope (`KESTREL_BASH_MEM`, 4G). Not a sandbox.
 - **Thinking (`auto`, `think.rs`):** off for pure formatting; low for coding, extracting and summarising; normal for architecture,
   security and visual design; high only for proofs and hard maths. Never off with links, sums, file paths, deep research, or

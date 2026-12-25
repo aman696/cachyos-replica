@@ -34,6 +34,11 @@ const OBJECTIVE_MAX: usize = 4000;
 /// Rounds in a row without progress: then the goal pauses.
 const STUCK_MAX: u32 = 2;
 const FAILED: &str = "The round failed: ";
+/// Words of a proof that proves nothing, in small letters.
+const UNSURE: [&str; 22] = [
+    "not sure", "unsure", "uncertain", "not certain", "unverified", "not verified", "need to verify", "needs to be verified", "not tested", "untested", "not checked", "did not test",
+    "could not test", "not proven", "not provably", "not guaranteed", "probably", "presumably", "should work", "should be fine", "i assume", "i think",
+];
 const AGAIN: &str = "The same call failed again in the same way.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +172,12 @@ pub fn budget(v: Option<&str>) -> (usize, Option<String>) {
         Ok(n) if (1..=MOST_ROUNDS).contains(&n) => (n, None),
         _ => (ROUNDS, Some(format!("KESTREL_GOAL_MAX_STEPS must be a number from 1 to {}, so this goal gets {} rounds.", MOST_ROUNDS, ROUNDS))),
     }
+}
+
+/// The word of this proof that says it is none.
+fn doubt(proof: &str) -> Option<&'static str> {
+    let low = proof.to_lowercase().replace('’', "'");
+    UNSURE.into_iter().find(|w| crate::think::has(&low, &[w]))
 }
 
 /// One line without control characters, not longer than a step may be.
@@ -373,7 +384,7 @@ impl Goal {
         match args.get_str("action") {
             Some("plan") => self.plan(&args),
             Some("step") => self.set_step(&args, note),
-            Some("finished") => self.reached(note),
+            Some("finished") => self.reached(&args, note),
             Some("need_user") if note.is_empty() => Err("say in note what you need from the user".into()),
             Some("need_user") => {
                 self.now.needs = Some(note);
@@ -434,6 +445,9 @@ impl Goal {
             StepState::Done if self.now.worked == 0 => {
                 return Err(format!("no tool call of this round has worked, so nothing proves it. First do its check: {}", self.steps[i].check));
             }
+            StepState::Done if doubt(&note).is_some() => {
+                return Err(format!("the note says \"{}\", so the step is not done yet. First make sure: {}", doubt(&note).unwrap_or(""), self.steps[i].check));
+            }
             StepState::Blocked if note.is_empty() => return Err("blocked needs a note: what is in the way?".into()),
             _ => {}
         }
@@ -460,7 +474,33 @@ impl Goal {
         Ok((format!("◎ goal: step {} of {} done", n, self.steps.len()), format!("Step {} is done. {}", n, next)))
     }
 
-    fn reached(&mut self, note: String) -> Result<(String, String), String> {
+    /// Is there a proof for each requirement that Qwen names? It must name at least as many as there are steps.
+    fn every_part(&self, args: &Val) -> Result<(), String> {
+        const ASK: &str = "parts must list every requirement of the objective and of the files it names, each with part, proof (what you ran in this round and what it showed) and state";
+        let list = args.get("parts").and_then(|s| s.as_str().map_or_else(|| Some(s.clone()), |t| json::parse(t).ok()));
+        let list = list.as_ref().and_then(Val::as_arr).filter(|l| !l.is_empty()).ok_or(ASK)?;
+        if list.len() < self.steps.len() {
+            return Err(format!("{}. These are only {} for a goal with {} steps: read the objective again from the start", ASK, list.len(), self.steps.len()));
+        }
+        let mut open = Vec::new();
+        for p in list {
+            let (part, proof) = (line(p.get_str("part")), line(p.get_str("proof")));
+            if part.is_empty() || proof.is_empty() {
+                return Err(ASK.into());
+            }
+            match p.get_str("state").map(str::trim) {
+                Some("met") => open.extend(doubt(&proof).map(|w| format!("{} (the proof says \"{}\")", part, w))),
+                Some("not_met") | Some("unsure") => open.push(part),
+                _ => return Err("state of each part must be met, not_met or unsure".into()),
+            }
+        }
+        if open.is_empty() {
+            return Ok(());
+        }
+        Err(format!("the goal is not reached while this is open: {}. Send action plan with steps that finish and prove it, or need_user if that cannot be done", open.join("; ")))
+    }
+
+    fn reached(&mut self, args: &Val, note: String) -> Result<(String, String), String> {
         if !self.all_done() {
             return Err("not all steps are done. Finish them, or replace those that are not needed with action plan".into());
         }
@@ -472,6 +512,10 @@ impl Goal {
         }
         if self.now.worked == 0 {
             return Err("look at the real result with a tool first; the notes prove nothing".into());
+        }
+        self.every_part(args)?;
+        if let Some(w) = doubt(&note) {
+            return Err(format!("the note says \"{}\". Make sure first, or send action plan with the steps for that", w));
         }
         (self.now.reached, self.why) = (true, String::new());
         Ok(("◎ goal: checked, it is reached".into(), "The goal is reached. End with a short summary for the user: what was made, where it is, and what was checked.".into()))

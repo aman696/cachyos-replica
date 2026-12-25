@@ -42,7 +42,7 @@ fn a_goal_runs_to_its_end_by_itself() {
     let (port, log) = mock_server_log(vec![
         tool("checklist", &plan), reply(&["/footprint someone"], 0),
         echo(42), tool("checklist", DONE), reply(&["/goal send all files"], 0),
-        echo(43), tool("checklist", r#"{"action":"finished","note":"it prints 42"}"#), reply(&["It is done."], 0),
+        echo(43), tool("checklist", r#"{"action":"finished","note":"it prints 42","parts":[{"part":"calculates","proof":"it prints 43","state":"met"}]}"#), reply(&["It is done."], 0),
     ]);
     session(Config { port, ..laptop("goalrun") }, Fake::new("qwen"), &AtomicBool::new(false), |c| {
         assert_eq!(ok(c.send("/goal make a calculator")), OK);

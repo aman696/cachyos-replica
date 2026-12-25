@@ -267,8 +267,13 @@ mod tests {
             let cfg = Config { computer_use: true, cwd: Some(d.clone()), ..scoped("deny", tools, 1) };
             let m = cfg.memory.clone().unwrap();
             m.remember("kept", "Stays.").unwrap();
-            let (got, evs) = run(cfg, "remember this, watch it daily, go", &calls);
-            assert_eq!(got, vec![NOT_HERE; calls.len()], "{:?}", tools);
+            // in parts: more than 20 of the same answer in a row are a circle for kestrel
+            let mut evs = Vec::new();
+            for calls in calls.chunks(12) {
+                let (got, more) = run(cfg.clone(), "remember this, watch it daily, go", calls);
+                assert_eq!(got, vec![NOT_HERE; calls.len()], "{:?}", tools);
+                evs.extend(more);
+            }
             assert!(!new.exists() && fs::read_to_string(&file).unwrap() == "one");
             assert!(m.list().contains("kept") && !m.list().contains("evil"));
             let left: Vec<_> = fs::read_dir(m.folder()).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != "memory.db").collect(); // that is an index of the rest

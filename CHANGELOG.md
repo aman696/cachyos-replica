@@ -55,6 +55,9 @@ Released versions are never edited after tagging; corrections go in a later entr
 
 ### Changed
 - kestrel: no limit of tool steps for one question any more (it was 40), so a long task is not cut off half-way. Esc ends it, and so does kestrel itself when Qwen keeps repeating calls that give nothing new.
+- kestrel: when Qwen goes round in circles, it gets a fresh start with a note of what is done and what is left, up to three times, instead of losing its tools at once. Circles are also noticed when the calls differ a little each time.
+- kestrel: a `/goal` counts as reached only when Qwen names every requirement with a proof from the checking round. "Not sure" or "probably" in a proof is not accepted, also not for a single step.
+- kestrel: `/think auto` picks high for large work on a program.
 - A kestrel that Qwen starts in one of its own commands shows no screen or page and takes no answers. In `bash`, a pipe that goes on in the next line now counts as a pipe for the questions before downloads and sending.
 - `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark (the default) and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.

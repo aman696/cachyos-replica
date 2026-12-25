@@ -46,7 +46,7 @@ Inside kestrel:
 |---|---|
 | `/mode chat\|auto\|direct\|web\|dark` | `chat` is laptop mode, the others are VM modes. Going from VM to laptop starts a new chat |
 | `/profile auto\|plain\|short\|deep` | Depth of research |
-| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; in a long chat it only rises for proofs and hard maths, and says so if it holds back |
+| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; large work on a program gets high; in a long chat it only rises for that, proofs and hard maths, and says so if it holds back |
 | `/compact` | Summarises the older part of the chat. Also happens by itself at about 50,000 tokens |
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
