@@ -82,6 +82,8 @@ pub(super) struct Desk {
     screen: Option<ScreenOcr>,
     /// What Qwen was shown of windows, to tell it only the news.
     shown: delta::Lists,
+    /// Lists without what a first look does not need (`screen/short.rs`).
+    short: bool,
     /// The last window that was read from a picture.
     boxes: Option<ocr::Boxes>,
     /// How a window looked before the last action in it.
@@ -96,7 +98,7 @@ pub(super) struct Desk {
 
 impl Desk {
     pub(super) fn new(screen: Option<ScreenOcr>) -> Desk {
-        Desk { screen, ..Default::default() }
+        Desk { screen, short: is_short(std::env::var("KESTREL_SHORT_WINDOWS").ok().as_deref()), ..Default::default() }
     }
 
     pub(super) fn reads_screen(&self) -> bool {
@@ -118,6 +120,11 @@ impl Desk {
         self.raw.clear();
         self.listed = false;
     }
+}
+
+/// `KESTREL_SHORT_WINDOWS=0` shows every element of a window, as `full: true` does for one reading.
+fn is_short(wish: Option<&str>) -> bool {
+    wish.is_none_or(|w| w.trim() != "0")
 }
 
 /// Text of a window between two lines that say whose text it is; no line in it can look like one of them. An action's
@@ -282,14 +289,16 @@ impl Mcp {
             "get_app_state" => {
                 let find = args.word("find").unwrap_or_default();
                 let offset = args.number("offset", 0)?.unwrap_or(0).min(u32::MAX as u64) as usize;
-                let view = View { find: &find, interactive_only: args.yes("interactive_only")?, offset };
+                let (only, full) = (args.yes("interactive_only")?, args.yes("full")?);
+                // after a full list the news are those of all of it
+                let short = self.desk.short && !full && !self.desk.shown.is_full(id, only);
+                let view = View { find: &find, interactive_only: only, offset, short };
                 let now = match self.read_window(server, id, cancel) {
                     Err(e) => return Err(self.hint_ocr(server, id, e, cancel)),
                     Ok(now) => now,
                 };
                 let mut out = listing(&now.items, &view);
                 let whole = find.trim().is_empty() && offset == 0;
-                let (only, full) = (view.interactive_only, args.yes("full")?);
                 if now.items.is_empty() {
                     out += if self.desk.reads_screen() { ocr::HINT } else { "" };
                 } else if args.yes(BRIEF)? && (full || !self.desk.shown.knows(id, only)) {
@@ -299,7 +308,7 @@ impl Mcp {
                         out = format!("{}\n[... {} more lines: get_app_state shows them ...]", out.lines().take(BRIEF_LINES).collect::<Vec<_>>().join("\n"), more);
                     }
                 } else if whole {
-                    out = self.desk.shown.show(id, only, out, now.hash(), full);
+                    out = self.desk.shown.show(id, delta::Kind { only, short }, out, now.hash(), full);
                 }
                 self.desk.last = Some(now);
                 Ok(out)

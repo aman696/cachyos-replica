@@ -81,7 +81,7 @@ fn changes_and_passwords() {
 }
 
 fn view(find: &str, interactive_only: bool, offset: usize) -> View<'_> {
-    View { find, interactive_only, offset }
+    View { find, interactive_only, offset, short: false }
 }
 
 /// `n` elements of one role without a parent, named by `name`.
@@ -554,4 +554,15 @@ fn a_page_is_read_from_top_to_bottom() {
     assert!(lines[4].starts_with("button #3 (after \"Bob") && !lines[4].contains('[') && lines[4].matches('"').count() == 2, "{}", lines[4]);
     assert_eq!(pick(&t, "button #3", None, false).unwrap().index, 8);
     assert_eq!(pick(&t, &lines[2], None, false).unwrap().index, 7, "the whole line is good, too");
+}
+
+/// The list of recorded trees: KESTREL_TREES="a.json b.json"
+#[test]
+#[ignore = "prints recorded trees"]
+fn print_recorded() {
+    for f in std::env::var("KESTREL_TREES").unwrap().split_whitespace() {
+        let raw = std::fs::read_to_string(f).unwrap();
+        let items = items(json::parse(&raw).unwrap().as_arr().unwrap());
+        println!("== {}\n{}", f, listing(&items, &view("", false, 0)));
+    }
 }

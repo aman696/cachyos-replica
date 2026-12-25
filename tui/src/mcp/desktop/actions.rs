@@ -1,6 +1,6 @@
 //! The changing tools. Two rules: an element is never guessed, and nothing that may have happened is done a second time.
 
-use super::super::screen::{pick, Item, Kind};
+use super::super::screen::{beside, pick, Item, Kind};
 use super::super::tools::{clip, result_text, text};
 use super::super::Mcp;
 use super::definitions::needs;
@@ -352,7 +352,7 @@ impl Mcp {
             found.put(&mut args);
             if remote == "perform_action" && !args.contains_key("action") {
                 // without a name the program takes the first one, which can be "delete the selection"
-                let none = || Fault::Mine(format!("{} has no action that stands for a click, so nothing was done. Name one with action", found.title));
+                let none = || Fault::Mine(format!("{} has no action that stands for a click, so nothing was done. {}", found.title, self.offers(&found)));
                 let name = found.primary.as_ref().ok_or_else(none)?;
                 args.insert("action".into(), text(name));
             }
@@ -369,12 +369,29 @@ impl Mcp {
                 Err(No::NotDone(e)) if tool == "click" && found.editable => {
                     return Err(No::NotDone(format!("{} To write into this field, call type_text or set_value with it as target; it need not be clicked.", e)));
                 }
+                Err(No::NotDone(e)) if tool == "set_value" && !found.editable => return Err(No::NotDone(e + &self.beside(&found, true))),
+                Err(No::NotDone(e)) if tool == "click" => return Err(No::NotDone(e + &self.beside(&found, false))),
+                Err(No::NotDone(e)) if tool == "perform_action" => return Err(No::NotDone(format!("{} {}", e, self.offers(&found)))),
                 Err(e) => return Err(e),
             };
             if again {
                 self.read_anew(at.server, at.id, cancel)?;
                 fresh = true;
             }
+        }
+    }
+
+    /// For an error: which elements next to this one can be used that way.
+    fn beside(&self, found: &Found, edit: bool) -> String {
+        self.desk.last.as_ref().map_or(String::new(), |l| beside(&l.items, found.index, edit))
+    }
+
+    /// For an error: the actions that this element does have.
+    fn offers(&self, found: &Found) -> String {
+        let item = self.desk.last.as_ref().and_then(|l| l.items.iter().find(|i| i.index == found.index));
+        match item.map_or(&[][..], |i| &i.offers) {
+            [] => format!("It has no actions at all.{}", self.beside(found, false)),
+            some => format!("Its actions are: {}", clip(&some.join(", "), 200)),
         }
     }
 
@@ -423,7 +440,7 @@ impl Mcp {
         let last = self.desk.last.as_ref().ok_or("the window was not read; nothing was done")?;
         let item = pick(&last.items, &target.name, target.nth, matches!(tool, "set_value" | "type_text"))?;
         if tool == "type_text" && !item.editable {
-            return Err(format!("{} is not a field for text, so nothing was done", item.title()));
+            return Err(format!("{} is not a field for text, so nothing was done.{}", item.title(), beside(&last.items, item.index, true)));
         }
         Ok(self.found(last, item))
     }
