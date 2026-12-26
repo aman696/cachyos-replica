@@ -931,12 +931,36 @@ const MODELS = {
     ...hits((d.skipped || []).map(m => ({ name: m.name, note: 'Cannot be used: ' + m.why, off: true })), q), { text: 'Changing takes a while. The chat stays.' }];
   },
 };
+const LIBRARY = {
+  find: 'Library',
+  rows: q => hits([
+    allTools() && { name: 'Notes', note: 'Saved facts across chats', keys: 'memory notes', page: NOTES },
+    allTools() && { name: 'Packs', note: 'Your own notes for a subject', keys: 'pack subject', page: PACKS },
+    (vm() || allTools()) && { name: savedWord(), note: vm() ? 'Saved answers from VM sessions' : 'Answers kept with their sources', keys: 'dossier saved', page: DOSSIERS },
+  ].filter(Boolean), q),
+};
+const EXPORT = {
+  find: 'Export and copy',
+  rows: q => [!q && wait(needsModel()), ...hits([
+    { name: 'Copy the last answer', keys: 'copy', run: copyLast },
+    !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
+    !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: needsModel(), run: handoff },
+    allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
+  ].filter(Boolean), q)],
+};
+const SYSTEM = {
+  find: 'System',
+  rows: q => hits([
+    { name: 'Model', value: S.no_model ? 'none' : S.model, keys: 'model', page: MODELS },
+    { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], keys: 'theme colours dark light', page: COLOURS },
+    { name: 'Status', keys: 'status ram memory', run: status },
+    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', off: blocked(), run: () => run('/setup') },
+  ].filter(Boolean), q),
+};
 const MORE = {
   find: 'More',
   rows: q => [!q && wait(needsModel()), ...hits([
-    { name: 'Copy the last answer', keys: 'copy', run: copyLast },
     { name: 'Answer the last question again', keys: 'regenerate retry', off: !canRepeat(), run: regenerate },
-    !vm() && { name: 'Copy the last code block', keys: 'copy code', run: copyCode },
     { name: allThinking ? 'Hide all thinking' : 'Show all thinking', value: 'Alt+T', run: toggleThinking },
     { name: 'Sum up the older part of this chat', note: 'Makes room when the context is nearly full', keys: 'compact', off: needsModel(), run: () => run('/compact') },
     !vm() && { name: 'Show the last file changes', gap: true, keys: 'diff', off: blocked(), run: () => run('/diff') },
@@ -945,12 +969,9 @@ const MORE = {
     allTools() && { name: 'Add a picture or file', keys: 'see attach upload', gap: true, run: () => $('file').click() },
     { name: 'Speak instead of typing', value: 'Alt+V', keys: 'voice microphone dictate', gap: !allTools(), run: speak },
     allTools() && { name: 'Show Qwen the picture on the clipboard', keys: 'see', off: needsModel(), run: () => run('/see') },
-    !vm() && { name: 'Hand this chat over to a cloud AI', note: 'As one text, without what looks like a password', keys: 'handoff', off: needsModel(), run: handoff },
     canCheck() && { name: 'Check my public footprint…', note: 'What anybody can find about you on the web', keys: 'footprint osint privacy search me', gap: true, off: needsModel(), run: footprint },
     canCheck() && { name: 'Earlier checks of my footprint', keys: 'osint list', off: needsModel(), run: () => run('/footprint list') },
-    allTools() && { name: 'Export Markdown', note: 'This chat as a file, without what looks like a password', keys: 'export download file', run: exportChat },
     allTools() && S.turns > 0 && { name: 'Delete this chat', keys: 'remove', bad: true, gap: true, off: blocked(), run: () => deleteChat() },
-    allTools() && { name: 'What is installed for kestrel', note: 'Which parts are on, off or missing', keys: 'setup settings', gap: true, off: blocked(), run: () => run('/setup') },
     { name: 'Commands and keys', keys: 'help', gap: true, run: help }].filter(Boolean), q)],
 };
 const mainRows = () => [
@@ -960,18 +981,15 @@ const mainRows = () => [
   allTools() && !goalOpen() && { name: 'Work towards a goal…', keys: 'goal', off: needsModel(), run: newGoal },
   allTools() && { name: 'Ask for a checked answer…', keys: 'sure reliable verify', off: needsModel(), run: newSure },
   { name: 'Where Qwen works', value: modeName(S.mode), keys: 'mode', gap: true, page: WHERE },
-  { name: 'Model', value: S.no_model ? 'none' : S.model, page: MODELS },
   { name: 'Thinking', value: cap(S.think), page: THINKING },
   { name: 'Research', value: cap(S.profile), keys: 'profile', page: RESEARCH },
-  allTools() && { name: 'Notes', keys: 'memory', gap: true, page: NOTES },
-  (vm() || allTools()) && { name: savedWord(), keys: 'dossier saved', gap: vm(), page: DOSSIERS },
+  (vm() || allTools()) && { name: 'Library', value: vm() ? savedWord() : 'Notes, packs, dossiers', keys: 'notes memory pack dossier saved', gap: true, page: LIBRARY },
   allTools() && { name: 'Skills', keys: 'skill instructions', page: SKILLS },
-  allTools() && { name: 'Packs', keys: 'pack notes subject', page: PACKS },
   allTools() && { name: 'Learning', keys: 'learn failures rules tests mistakes', page: LEARN },
   allTools() && { name: 'Tasks', value: results ? `${results} new` : '', keys: 'schedule', page: TASKS },
   { name: vm() ? 'Pages read' : 'Side panel', value: S.artifacts.length ? String(S.artifacts.length) : 'empty', keys: 'panel', gap: true, run: () => togglePanel() },
-  { name: 'Colours', value: { dark: 'Dark', light: 'Light', auto: 'As the system' }[kept('colours') || 'dark'], page: COLOURS },
-  { name: 'Status', run: status },
+  { name: 'Export', keys: 'copy handoff download markdown', page: EXPORT },
+  { name: 'System', value: S.no_model ? 'no model' : S.model, keys: 'model status setup colours theme', page: SYSTEM },
   { name: 'More', page: MORE },
   { name: 'Quit kestrel', bad: true, gap: true, run: quit },
 ].filter(Boolean);
@@ -981,7 +999,7 @@ const MAIN = {
   rows(q) {
     if (!q) return mainRows();
     const as = (label, list) => list.map(r => ({ ...r, name: `${label}: ${r.name}`, note: '', keys: `${r.keys || ''} ${label}` }));
-    const all = [...mainRows(), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
+    const all = [...mainRows(), ...LIBRARY.rows(''), ...EXPORT.rows(''), ...SYSTEM.rows(''), ...MORE.rows(''), ...as('Mode', modeRows()), ...as('Thinking', choices('think', S.think, THINK)), ...as('Research', choices('profile', S.profile, DEPTH))];
     const first = r => `${r.name} ${r.keys || ''}`.toLowerCase().split(' ').some(w => w === q) ? 0 : r.name.toLowerCase().startsWith(q) ? 1 : 2;
     const typed = find.value.trim().replace(/^\//, '');
     return [...hits(all, q).map(r => ({ ...r, on: false, gap: false })).sort((a, b) => first(a) - first(b)), COMMANDS.test(q) && q.includes(' ') && { name: 'Run /' + typed, off: !GOAL_NOW.test('/' + typed) && blocked(), run: () => run('/' + typed) }].filter(Boolean);
