@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use crate::vision::ScreenOcr;
 use desktop::Fault;
+pub use desktop::focus::{begin_turn, browser_addrs, ensure_browser_fullscreen, fullscreen_new_browsers, is_browser, launches_browser, raise_kestrel};
 pub use desktop::pointer::there as pointer_there;
 pub use desktop::{fence, is_unchanged, BRIEF, CLICK_OCR, HINT, RAW_CAP, READ_OCR, SEE, WAIT_CHANGE};
 use tools::{clip, obj, result_text, text};

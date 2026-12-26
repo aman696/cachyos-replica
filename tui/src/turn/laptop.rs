@@ -105,6 +105,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         return restricted_turn(cfg, prompt, history, cancel, tx); // shares nothing with the user's chat, WEB_SEEN neither
     }
     let mut chat_web = lock(&WEB_SEEN).start_turn(cfg.past, prompt, history);
+    let _focus = mcp::begin_turn(cancel);
     let mut lent = Lent::get(cfg, cancel, tx)?;
     let mcp_defs = lent.defs();
     let web = RefCell::new(crate::web::Web { repo_root: Some(cfg.repo_root.clone()), deep: deep(cfg), ..Default::default() });
@@ -189,7 +190,12 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
+                    let watch_browser = super::gui::gui_allowed(cfg) && mcp::launches_browser(&cmd);
+                    let before_browsers = watch_browser.then(|| mcp::browser_addrs(cancel));
                     let out = look_or_run(cfg, &mut agent, &mut looks, c, &mut from_web, cancel);
+                    if let Some(before) = before_browsers.filter(|_| !out.1.starts_with("Error")) {
+                        mcp::fullscreen_new_browsers(&before, cancel);
+                    }
                     if about_skills {
                         chat_web = true; // it can have shown the text of one
                         lock(&WEB_SEEN).note_skill();
@@ -259,9 +265,19 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                         (format!("⚙ {}: not done, the window changed ✗", name), WINDOW_GONE.into())
                     }
                     _ => {
+                        if acts_on_window(&c.name) {
+                            if let Some((id, app, pid)) = m.owner_of(&c.arguments) {
+                                if mcp::is_browser(&app) {
+                                    mcp::ensure_browser_fullscreen(id, &app, pid, cancel);
+                                }
+                            }
+                        }
                         // an entry of a list that Qwen did not name in full can be a risky one
                         m.refuse_entries((checked && !(matches!(verdict, Verdict::Ask(_)) && plan::says_risk(c))).then_some(plan::risky_button));
                         let mut out = m.run_step(c, more, cancel);
+                        for (id, app, pid) in m.take_new_browsers() {
+                            mcp::ensure_browser_fullscreen(id, &app, pid, cancel);
+                        }
                         if c.id == super::first_look::ID && c.name == "list_windows" {
                             lock(&WEB_SEEN).note_strange(); // titles of pages, and Qwen did not ask for them
                         }

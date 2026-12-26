@@ -47,8 +47,8 @@ const LOOK_RULE: &str = "Before you show a page, game, animation or drawing that
     For a game also press some keys there and compare its state with the picture.\n";
 
 const GUI_RULES: &str = "\n\nComputer use is on: get_app_state, steps and some other tools work on the windows of the user's desktop. \
-    Use bash instead whenever it is faster, for example to edit files, or to open a web address in a \
-    browser that already runs (xdg-open URL). \
+    Use bash instead whenever it is faster, for example to edit files, or to open a web address in the \
+    browser (xdg-open URL, which opens one if none runs). \
     Start programs with open_result: what bash starts in the background ends with the command. \
     Call get_app_state before you act, unless the window was just read for you, and name the element you want exactly as it stands there. Then put everything you can already name into \
     one call of steps: every field of a form and then its button; or ctrl+t, the search with press_after \"Return\", wait_for and get_app_state. \

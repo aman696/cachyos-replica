@@ -123,7 +123,7 @@ pub(super) fn run_drawing(job: &Job, display: bool, cancel: &AtomicBool) -> Resu
 
 /// A program of the desktop itself (`grim`, `hyprctl`), which gets no untrusted file: a plain child that can reach the
 /// desktop. The memory limit does not count for it.
-pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
+pub(crate) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
     run_in(job, cancel, false, &[], &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"], None)
 }
 
