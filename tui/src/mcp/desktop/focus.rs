@@ -31,7 +31,7 @@ pub fn is_browser(id: &str) -> bool {
     low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| WORDS.contains(&w) || PARTS.iter().any(|p| w.contains(p)))
 }
 
-fn parse_addr(s: &str) -> Option<u64> {
+pub(super) fn parse_addr(s: &str) -> Option<u64> {
     let hex = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X"))?;
     u64::from_str_radix(hex, 16).ok().filter(|n| *n != 0)
 }
@@ -40,8 +40,13 @@ fn fmt_addr(addr: u64) -> String {
     format!("0x{:x}", addr)
 }
 
-fn num_i64(v: &Val, k: &str) -> Option<i64> {
-    v.get(k).and_then(Val::as_f64).filter(|n| n.is_finite()).map(|n| n as i64)
+pub(super) fn num_i64(v: &Val, k: &str) -> Option<i64> {
+    v.get(k).and_then(Val::as_f64).filter(|n| n.is_finite()).map(|n| n.round() as i64)
+}
+
+pub(super) fn matches_owner(c: &Val, app: &str, pid: Option<u64>) -> bool {
+    let class_ok = app.is_empty() || ["class", "initialClass"].iter().any(|k| crate::mcp::tools::clip(c.get_str(k).unwrap_or(""), 80) == app);
+    class_ok && pid.is_none_or(|p| c.get("pid").and_then(Val::as_u64) == Some(p))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

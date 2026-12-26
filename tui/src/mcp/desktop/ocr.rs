@@ -8,6 +8,7 @@ use super::super::screen::Item;
 use super::super::tools::{clip, obj, text};
 use super::super::Mcp;
 use super::actions::{At, No};
+use super::focus::{matches_owner, num_i64 as number, parse_addr};
 use super::pointer::{self, Missed};
 use super::{failed, keep_raw, raw_text, Fault};
 use crate::json::{self, Val};
@@ -35,10 +36,6 @@ pub(super) struct Place {
     under: Vec<Area>,
     /// A part of the window is beyond the edge of the screen.
     cut: bool,
-}
-
-fn number(v: &Val, k: &str) -> Option<i64> {
-    v.get(k).and_then(Val::as_f64).map(|n| n.round() as i64)
 }
 
 /// `[a, b]`
@@ -117,11 +114,8 @@ fn place_in(clients: &str, monitors: &str, id: u64, owner: (&str, Option<u64>)) 
     let (Some(clients), Some(monitors)) = (list(clients), list(monitors)) else {
         return Err("the place of the window is not known, because hyprctl gave no list of windows and monitors".into());
     };
-    let is_it = |c: &Val| c.get_str("address").and_then(|a| u64::from_str_radix(a.strip_prefix("0x")?, 16).ok()) == Some(id);
-    let same_owner = |c: &Val| {
-        let app = ["class", "initialClass"].iter().any(|k| clip(c.get_str(k).unwrap_or(""), 80) == owner.0);
-        app && owner.1.is_none_or(|pid| c.get("pid").and_then(Val::as_u64) == Some(pid))
-    };
+    let is_it = |c: &Val| c.get_str("address").and_then(parse_addr) == Some(id);
+    let same_owner = |c: &Val| !owner.0.is_empty() && matches_owner(c, owner.0, owner.1);
     let unknown = "the place of this window on the screen is not known, so no picture was taken. Call list_windows for its id now";
     let at = clients.iter().position(|c| is_it(c) && same_owner(c)).ok_or(unknown)?;
     let window = &clients[at];
