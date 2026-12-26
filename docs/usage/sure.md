@@ -19,6 +19,7 @@ kestrel writes them from what really happened, never Qwen:
 
 - **Checked:** what was run, compared or looked up. "nothing" if nothing could be checked.
 - **Agreed:** what came out the same.
+- For something that does not exist there is no quote. Then "Checked" names what was searched without a hit.
 - **Unsure:** what is open. "no check found anything against it" is the best result, and still no proof: tests show only what they test, and the same model can make the same mistake twice.
 
 ## Tests

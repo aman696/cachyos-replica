@@ -1,4 +1,4 @@
-//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`, `symbols`, and terminals (`pty/`). Full auto: Qwen runs them without asking
+//! Laptop tools for chat mode: `bash`, `read`, `glob`, `grep`, `write`, `edit`, `open_result`, `crop_image`, `symbols`, `look_at`, and terminals (`pty/`). Full auto: Qwen runs them without asking
 //! (Aman's choice). Runs in kestrel's working directory as the user.
 
 mod broken;
@@ -45,6 +45,15 @@ pub fn tool_defs() -> Vec<Val> {
     tool_defs_as(edits_by_hash())
 }
 
+pub const LOOK: &str = "look_at";
+const LOOK_DEF: &str = r#"{"type":"function","function":{"name":"look_at","description":"See what you made: draws a page (.html), a drawing (.svg) or a picture in a hidden browser without internet, tells errors, cut or overlapping text, and what you see in the picture. Use it after you made or changed something visual and before you show it. At most 3 times for a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"expect":{"type":"string","description":"what the picture should show, one sentence"},"at":{"type":"array","items":{"type":"number"},"description":"seconds after loading for each picture, at most 3; default [1]. For an animation for example [1, 5, 10]"},"do":{"type":"array","items":{"type":"string"},"description":"keys and clicks before the first picture, for games and buttons: \"ArrowLeft\", \"a\", \"Space\", \"click #start\""},"state":{"type":"string","description":"a JavaScript expression that is read at the end, for example the board of a game, to compare it with the picture"}},"required":["path"]}}}"#;
+
+/// Is there what `look_at` needs? Asked once: a change of the tools makes the engine read the whole chat again.
+pub(crate) fn can_look() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| crate::vision::Drawer::find().is_some())
+}
+
 /// KESTREL_EDIT_FORMAT=hashline
 fn edits_by_hash() -> bool {
     hashline::wanted(std::env::var("KESTREL_EDIT_FORMAT").ok().as_deref())
@@ -70,6 +79,9 @@ fn tool_defs_as(by_hash: bool) -> Vec<Val> {
         v[1] = json::parse(&v[1].to_json().replace("Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).", hashline::READ)).expect("static tool defs");
         v[5] = json::parse(hashline::EDIT).expect("static tool defs");
     }
+    if can_look() {
+        v.push(json::parse(LOOK_DEF).expect("static tool defs"));
+    }
     v
 }
 
@@ -92,7 +104,7 @@ pub fn is_readonly_tool(name: &str) -> bool {
 }
 
 pub fn is_agent_tool(name: &str) -> bool {
-    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result" | "crop_image" | "symbols") || is_terminal_tool(name)
+    matches!(name, "bash" | "read" | "glob" | "grep" | "write" | "edit" | "open_result" | "crop_image" | "symbols" | LOOK) || is_terminal_tool(name)
 }
 
 pub struct Agent {
@@ -121,6 +133,10 @@ pub struct Agent {
     panel: Option<Arc<dyn Panel>>,
     /// None: this run has no terminals.
     pub terminals: Option<Terminals>,
+    /// The hidden browser for `look_at`; None: it is not installed.
+    pub drawer: Option<crate::vision::Drawer>,
+    /// What the last `look_at` drew, for Qwen's eyes.
+    pub drawn: Option<crate::vision::Drawn>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -143,7 +159,7 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), made: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), made: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None, drawer: None, drawn: None }
     }
 
     /// Tests give the agent a panel of its own.
@@ -280,6 +296,18 @@ impl Agent {
                     (format!("▤ crop_image {}", short(&p, 70)), self.seen.crop(self.ocr.as_ref(), &self.path(&p), &args, dir.as_deref(), cancel))
                 }
             },
+            LOOK => match s("path").filter(|p| !p.trim().is_empty()) {
+                None => ("◉ look_at (no path)".to_string(), Err("look_at needs a \"path\"".into())),
+                Some(p) => {
+                    let res = self.drawer.as_ref().ok_or_else(|| "look_at needs Firefox (or Zen, LibreWolf) and python3".to_string());
+                    let res = res.and_then(|d| d.look(&self.path(&p), &crate::vision::Order::from_args(&args)?, cancel));
+                    (format!("◉ look_at {}", short(&p, 70)), res.map(|d| {
+                        let facts = d.facts.clone();
+                        self.drawn = Some(d);
+                        facts
+                    }))
+                }
+            },
             t if is_terminal_tool(t) => self.terminal(call, cancel),
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
@@ -320,7 +348,7 @@ mod tests {
         let defs = readonly_tool_defs();
         let names: Vec<&str> = defs.iter().map(|d| d.get("function").unwrap().get_str("name").unwrap()).collect();
         assert_eq!(names, ["read", "glob", "grep", "symbols"]);
-        for t in ["bash", "write", "edit", "open_result", "crop_image", "remember", ""] {
+        for t in ["bash", "write", "edit", "open_result", "crop_image", LOOK, "remember", ""] {
             assert!(!is_readonly_tool(t), "{}", t);
         }
     }

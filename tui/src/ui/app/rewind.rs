@@ -29,6 +29,8 @@ pub(super) struct Asked {
     whole: Option<Vec<Turn>>,
     /// `App::compacted` before it.
     compacted: usize,
+    /// Changes of the notes before it. None: from an earlier session, which nobody can take back.
+    notes: Option<usize>,
 }
 
 impl Asked {
@@ -42,6 +44,10 @@ impl App {
     pub(super) fn note_asked(&mut self) {
         let saved = self.cfg.mem().map_or(0, |m| m.chat_size());
         self.add_asked(self.history.len(), saved, false);
+        let notes = self.cfg.mem().map(|m| m.changes());
+        if let Some(a) = self.asked.last_mut() {
+            a.notes = notes;
+        }
     }
 
     /// The newest block is a question of this chat.
@@ -49,7 +55,7 @@ impl App {
         self.asked_id += 1;
         let begins = |command: &str| matches!(self.blocks.last(), Some(Block::User(t)) if t.starts_with(command));
         let (goal, sure) = (self.goal_active() || begins(crate::goal::COMMAND), begins(crate::turn::SURE));
-        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, goal, sure, whole: None, compacted: self.compacted });
+        self.asked.push(Asked { id: self.asked_id, block: self.blocks.len() - 1, before, saved, image, goal, sure, whole: None, compacted: self.compacted, notes: None });
     }
 
     /// `start_turn` for `/see`.
@@ -149,6 +155,11 @@ impl App {
             }
             None => self.history.truncate(a.before),
         }
+        // what Qwen noted because of a question that is no longer there
+        let notes = a.notes.and_then(|n| self.cfg.mem().map(|m| m.take_back(n))).unwrap_or_default();
+        if !notes.is_empty() {
+            self.meta(format!("Saved notes are as before this question again: {}.", notes.join(", ")));
+        }
         if self.cfg.past == Past::New {
             self.cfg.past = Past::Cut;
         }
@@ -197,6 +208,25 @@ mod tests {
         save(a, q, &format!("to {}", q));
         finish(a, &format!("to {}", q));
     }
+    #[test]
+    fn a_note_goes_with_the_question_that_it_came_from() {
+        let mut a = page("notes", true);
+        let note = |a: &App, text: &str| {
+            let args = format!(r#"{{"name":"planet","text":"{}"}}"#, text);
+            a.cfg.mem().unwrap().run(&crate::engine::ToolCall { id: "c".into(), name: "remember".into(), arguments: args }, false);
+        };
+        ask(&mut a, "one");
+        ask(&mut a, "my planet is Mars");
+        note(&a, "Mars");
+        a.rewind(turn(&a, "my planet is Mars").unwrap()).unwrap();
+        assert!(a.cfg.mem().unwrap().show("planet").is_err() && matches!(a.blocks.last(), Some(Block::Meta(t)) if t.contains("planet")), "{:?}", a.blocks.last());
+        ask(&mut a, "my planet is Saturn");
+        note(&a, "Saturn");
+        ask(&mut a, "three");
+        a.rewind(turn(&a, "three").unwrap()).unwrap();
+        assert!(a.cfg.mem().unwrap().show("planet").unwrap().contains("Saturn") && !matches!(a.blocks.last(), Some(Block::Meta(_))));
+    }
+
     fn users(a: &App) -> Vec<&str> {
         a.history.iter().map(|t| t.user.as_str()).collect()
     }

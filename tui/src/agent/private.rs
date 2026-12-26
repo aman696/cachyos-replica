@@ -429,7 +429,7 @@ mod tests {
     fn other_tools_and_bad_arguments() {
         let h = home("other", &[".ssh/config", "work/a"]);
         let w = h.join("work");
-        for t in ["bash", "write", "edit", "open_result", "crop_image"] {
+        for t in ["bash", "write", "edit", "open_result", "crop_image", "look_at"] {
             assert!(check(&h, &w, t, "{}"), "{}", t);
         }
         // a picture is no exception, whatever its path is

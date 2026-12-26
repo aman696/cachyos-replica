@@ -190,7 +190,7 @@ impl LoopGuard {
         // Something new. Unless the tool only looks, other calls may give something else now (tests after an edit), so
         // they start from 0. They keep their results: two calls that take turns without any change are still noticed.
         // The first wait_for only shows what was there anyway; if it finds something else later, the window has changed.
-        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | SEE | WAIT_CHANGE | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
+        let looks = matches!(c.name.as_str(), "search" | "open" | "find" | "read" | "crop_image" | crate::agent::LOOK | "glob" | "grep" | "symbols" | "recall" | "pty_read" | READ_OCR | SEE | WAIT_CHANGE | crate::goal::TOOL) || (c.name == "wait_for" && !self.seen.contains_key(&key));
         self.fresh |= !result.starts_with("Error");
         if !looks && (runs(&c.name) || !result.starts_with("Error")) {
             // (a command can be a mere look: only a change that is sure takes away the strikes)

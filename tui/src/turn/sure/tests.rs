@@ -107,14 +107,20 @@ fn only_quotes_that_stand_in_the_text_count() {
     let good = "QUOTE: \"The supply voltage is 5.0 V.\" (spec.md)\nIt is 5.0 V.\nSHORT: 5.0 V";
     let q = "what voltage does Rev B in spec.md need?";
     let (a, reqs, ..) = sure("surequote", q, vec![read(), done(good, 0), done("SHORT: 3.3 V", 0), done("1 | 2", 0), read(), done(good, 0), done("1 3 | 2", 0)], Some(&d), None);
-    assert!(a.starts_with("It is 5.0 V.") && a.contains("2 of 3 answers: 5.0 V") && a.contains("from the quotes alone: 3.3 V") && !a.contains(report::CLEAN) && reqs[4].contains("- 3.3 V"), "{}", a);
+    assert!(a.starts_with("It is 5.0 V.") && a.contains("2 of 3 answers: 5.0 V") && a.contains("**Unsure:** little: one of the three readings said something else and was outvoted (3.3 V)") && !a.contains(report::CLEAN) && reqs[4].contains("- 3.3 V"), "{}", a);
     let (a, ..) = sure("surequote", q, vec![read(), done(good, 0), done("SHORT: 3.3 V", 0), done("1 | 2", 0), done("It is 9 V.\nSHORT: 9 V", 0)], Some(&d), None);
     assert!(a.starts_with("It is 5.0 V.") && a.contains("**Agreed:** no"), "no quote for the new answer: {}", a);
     // none is there, twice; and a command that prints the quote is no proof
     let echo = tool("bash", r#"{"command":"echo 'Rev B takes up to 6 V.'"}"#, 0);
     let lie = || done("QUOTE: \"Rev B takes up to 6 V.\" (spec.md)\nIt is 6 V.\nSHORT: 6 V", 0);
     let (a, ..) = sure("surequote", "what voltage does Rev B in spec.md need?", vec![echo, lie(), lie()], Some(&d), None);
-    assert!(a.contains("**Checked:** 0 of 1 quote") && a.contains("no quote supports this answer"), "{}", a);
+    assert!(a.contains("**Checked:** 0 of 1 quote") && a.contains("**Unsure:** all of it: no quote supports this answer"), "{}", a);
+    // what is not there has no quote: the searches are named, but not one that found something in the end
+    let grep = |p: &str| tool("grep", &format!(r#"{{"pattern":"{}","path":"spec.md"}}"#, p), 0);
+    let none = || done("The file says nothing about it:\nQUOTE: \"no theorem\" (spec.md)\nThere is no such theorem.\nSHORT: it does not exist", 0);
+    let (a, ..) = sure("surequote", "what does theorem 5 in spec.md say?", vec![grep("theorem"), grep("Rev"), none(), grep("Theorem|proof"), grep("theorem"), none()], Some(&d), None);
+    assert!(a.contains("**Checked:** searched in what was read, without a hit: \"theorem\", \"Theorem|proof\". 0 of 1 quote") && a.contains("**Unsure:** no quote supports this answer. If it says"), "{}", a);
+    assert!(a.starts_with("The file says nothing about it.\nThere is no such theorem."), "{}", a);
     fs::remove_dir_all(d).unwrap();
 }
 

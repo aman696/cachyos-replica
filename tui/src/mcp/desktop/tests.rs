@@ -275,6 +275,12 @@ fn scrolling_with_the_wheel_or_with_keys() {
     // no arrow keys: they could move a slider
     assert!(on(&mut m, "scroll", r#""direction":"left""#).starts_with("Error"));
     assert!(acts(&mut m).iter().all(|l| !l.starts_with("press_key")));
+    // the key would change what has the focus
+    set(&mut m, r#"{"role":"combo box","focused":1}"#);
+    let out = on(&mut m, "scroll", r#""direction":"down""#);
+    assert!(out.starts_with("Error") && out.contains("has the focus, and Page_Down would change it instead of scrolling. Nothing was pressed"), "{}", out);
+    assert!(acts(&mut m).iter().all(|l| !l.starts_with("press_key")));
+    set(&mut m, r#"{"role":"text box","focused":0}"#);
     // it may have scrolled: no keys on top
     set(&mut m, r#"{"why":"Absolute pointer scroll may have started before it failed"}"#);
     assert!(on(&mut m, "scroll", r#""direction":"down""#).starts_with("Error: Absolute pointer"));

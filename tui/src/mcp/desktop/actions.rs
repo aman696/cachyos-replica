@@ -471,6 +471,12 @@ impl Mcp {
             // an arrow key could move a slider or pick another option
             _ => return Err("there is no key that only scrolls to the side.".into()),
         };
+        // the key goes to what has the focus: a drop-down list would take another entry, a slider would move
+        // (a window that shows no text can still be scrolled)
+        let read = self.read_anew(at.server, at.id, cancel).is_ok();
+        if let Some(i) = self.desk.last.as_ref().filter(|_| read).and_then(|l| l.items.iter().find(|i| i.focused && i.turns_with_keys())) {
+            return Err(Fault::Mine(format!("{} has the focus, and {} would change it instead of scrolling. Nothing was pressed. Click on a text or an entry in the part that should scroll, then scroll again.", i.title(), key)));
+        }
         let mut reply = Val::Null;
         for n in 0..times {
             let mut send = at.args();

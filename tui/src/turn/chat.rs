@@ -192,6 +192,13 @@ impl ChatTurn<'_> {
             self.msgs.push(engine::msg("user", RUN_A_CHECK));
             return Ok(None);
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask_to_look(&text) {
+            let _ = self.tx.send(TurnEvent::Retract);
+            let _ = self.tx.send(TurnEvent::Activity("nobody has looked at the page yet; asking Qwen to do it".into()));
+            self.msgs.push(engine::msg("assistant", &text));
+            self.msgs.push(engine::msg("user", super::edits::LOOK_AT_IT));
+            return Ok(None);
+        }
         Ok(Some(text))
     }
 

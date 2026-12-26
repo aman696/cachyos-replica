@@ -105,6 +105,7 @@ In laptop mode Qwen can also:
 
 - list the functions and types of source code with their lines, and read one of them (`symbols`: Rust, Python, C, C++, JavaScript, TypeScript);
 - zoom into a part of a PNG, JPEG, GIF, BMP or PDF page, up to 4 times larger, and read its text (`crop_image`). WebP must be converted first. The crops are private files that go when the chat is cleared or kestrel ends;
+- look at a page, drawing or game that it made before it shows it to you (`look_at`): a hidden Firefox, Zen or LibreWolf without internet draws it, kestrel reports errors, empty pictures and cut or overlapping text, and Qwen looks at the picture itself. For that the engine must read images (Strata: `--vision` and a `vision` section in the run config). Without it Qwen is told that nobody has looked at the picture;
 - keep up to 2 terminals open for programs that ask something (`pty_open`). The rules of `bash` apply to what it types, and it never types passwords. A terminal ends after 30 idle minutes, with a new chat or a change of mode.
 
 Code blocks and diffs in these languages have colours, in the terminal and in the page. A block over 30 KB stays plain.

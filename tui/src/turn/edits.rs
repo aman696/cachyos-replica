@@ -15,6 +15,9 @@ pub(super) const RUN_A_CHECK: &str = "(kestrel: You edited code without running 
     cannot be run, then give your complete final answer. Do not mention this remark.)";
 pub(super) const CHECK_FAILED: &str = "(kestrel ran the usual check of this project after your changes, and it failed: see the result above. If your change caused \
     it, fix the cause; if it failed before your change or for another reason, say so. Then give your complete final answer. Do not mention this remark.)";
+pub(super) const LOOK_AT_IT: &str = "(kestrel: You made or changed something visual and never looked at it. Look at it now with look_at and repair a serious mistake, or say why it \
+    cannot be looked at, then give your complete final answer. Do not mention this remark.)";
+const VISUAL: &[&str] = &["html", "htm", "svg"];
 /// Checks that kestrel runs itself in one turn.
 const OWN_MAX: u32 = 3;
 /// Stands under the first answer if steps followed it but no other answer.
@@ -60,9 +63,13 @@ fn path_of(c: &ToolCall) -> Option<String> {
 }
 
 pub(super) fn is_code(c: &ToolCall) -> bool {
+    ends_in(c, CODE)
+}
+
+fn ends_in(c: &ToolCall, endings: &[&str]) -> bool {
     let path = path_of(c);
     let ext = path.as_deref().and_then(|p| Path::new(p).extension()).map(|e| e.to_string_lossy().to_lowercase());
-    ext.is_some_and(|e| CODE.contains(&e.as_str()))
+    ext.is_some_and(|e| endings.contains(&e.as_str()))
 }
 
 /// Did this command run? One that ran and failed ends with a line like "[exit code 2]"; one that was declined, refused or
@@ -77,6 +84,9 @@ pub(super) struct Edits {
     /// May Qwen still be told?
     may_ask: bool,
     unchecked: bool,
+    /// May Qwen still be told to look at what it made, and has it something that it did not look at?
+    may_look: bool,
+    unseen: bool,
     /// The files of that code, as Qwen named them.
     files: BTreeSet<String>,
     own: u32,
@@ -87,11 +97,17 @@ pub(super) struct Edits {
 
 impl Edits {
     pub(super) fn new(own_words: &str) -> Edits {
-        Edits { may_ask: auto_verify() && !forbids_running(own_words), unchecked: false, files: BTreeSet::new(), own: 0, first: None, went_on: false }
+        Edits { may_ask: auto_verify() && !forbids_running(own_words), unchecked: false, may_look: auto_verify() && crate::agent::can_look(), unseen: false, files: BTreeSet::new(), own: 0, first: None, went_on: false }
     }
 
     pub(super) fn note(&mut self, c: &ToolCall, result: &str) {
         self.went_on |= self.first.is_some();
+        match c.name.as_str() {
+            "write" | "edit" if !result.starts_with("Error") && ends_in(c, VISUAL) => self.unseen = true,
+            // also one that failed: Qwen has tried, and says so
+            crate::agent::LOOK => self.unseen = false,
+            _ => {}
+        }
         match c.name.as_str() {
             "write" | "edit" if !result.starts_with("Error") && is_code(c) => {
                 self.unchecked = true;
@@ -119,6 +135,16 @@ impl Edits {
         let ask = self.may_ask && self.unchecked;
         if ask {
             self.may_ask = false;
+            self.first = Some(answer.to_string());
+        }
+        ask
+    }
+
+    /// Qwen wants to end with `answer`: must it look at what it made first? True at most once; the answer is kept.
+    pub(super) fn ask_to_look(&mut self, answer: &str) -> bool {
+        let ask = self.may_look && self.unseen;
+        if ask {
+            self.may_look = false;
             self.first = Some(answer.to_string());
         }
         ask
@@ -261,6 +287,23 @@ mod tests {
         let mut e = Edits::new("go");
         e.note(&call("edit", r#"{"path":"/w/a.cpp","edits":[{"at":"3:ab","text":"x"}]}"#), "edited");
         assert!(e.ask("ok") && !e.ask("ok"));
+    }
+
+    #[test]
+    fn something_visual_is_looked_at_once() {
+        let made = |looks: bool| {
+            let mut e = Edits { may_look: looks, ..Edits::new("go") };
+            e.note(&call("write", r#"{"path":"/w/a.SVG","content":"x"}"#), "written");
+            e
+        };
+        let mut e = made(true);
+        assert!(e.ask_to_look("ok") && !e.ask_to_look("ok") && e.gave_nothing());
+        let mut e = made(true);
+        e.note(&call("look_at", r#"{"path":"/w/a.SVG"}"#), "Error: no file");
+        assert!(!e.ask_to_look("ok"), "it was tried");
+        e.note(&call("edit", r#"{"path":"/w/a.SVG","old":"x","new":"y"}"#), "edited");
+        assert!(e.ask_to_look("ok"), "changed after the look");
+        assert!(!made(false).ask_to_look("ok") && !Edits { may_look: true, ..Edits::new("go") }.ask_to_look("ok"));
     }
 
     #[test]

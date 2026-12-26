@@ -133,7 +133,7 @@ impl App {
 
     /// Out of the chat, also out of the questions that they came with.
     fn drop_packs(&mut self) -> String {
-        let gone: Vec<Pack> = std::mem::take(&mut self.cfg.skills.packs);
+        let gone: Vec<Pack> = self.cfg.skills.drop_packs(!self.history.is_empty());
         if gone.is_empty() {
             return "No pack is loaded.".into();
         }

@@ -120,7 +120,8 @@ fn scale(unit: &str) -> (f64, String) {
         return (x / y, format!("{}/{}", a, b));
     }
     let known = match u.to_lowercase().as_str() {
-        "" => Some((1.0, "")),
+        // how a number is written is no unit
+        "" | "fraction" | "decimal" | "float" | "exact" | "approx" | "approximately" | "rounded" => Some((1.0, "")),
         "%" | "percent" => Some((0.01, "")),
         "ohm" | "ohms" | "ω" => Some((1.0, "Ω")),
         "volt" | "volts" => Some((1.0, "V")),
@@ -178,7 +179,11 @@ impl Value {
 
 /// Each value of `a` with that of `b` for the same thing: by its name, or by its place if there are as many.
 pub(super) fn pairs<'a>(a: &'a [Value], b: &'a [Value]) -> Vec<(&'a Value, Option<&'a Value>)> {
-    a.iter().enumerate().map(|(i, v)| (v, b.iter().find(|o| o.key() == v.key()).or(if a.len() == b.len() { b.get(i) } else { None }))).collect()
+    a.iter().enumerate().map(|(i, v)| {
+        // the second result of a name belongs to the second one of that name
+        let nth = a[..i].iter().filter(|o| o.key() == v.key()).count();
+        (v, b.iter().filter(|o| o.key() == v.key()).nth(nth).or(if a.len() == b.len() { b.get(i) } else { None }))
+    }).collect()
 }
 
 /// Are all values of `a` in `b`, and the same?
@@ -237,5 +242,8 @@ mod tests {
         assert!(all_same(&r("I = 2 A"), &r("current = 2 A")));
         assert!(!all_same(&r("I = 2 A|U = 5 V"), &r("I = 2 A")) && !all_same(&[], &[]) && !all_same(&r("I = 2 A|U = 5 V"), &r("I = 2 A|U = 6 V")));
         assert_eq!(list(&r("I = 2 A|7")), "I = 2 A, 7");
+        // the same thing twice, once as a fraction and once as a decimal number
+        let twice = r("P = 3/7 fraction|P = 0.428571 float");
+        assert!(all_same(&twice, &twice) && all_same(&twice, &r("P = 0.428571 decimal|P = 3/7")) && !all_same(&twice, &r("P = 3/7 fraction|P = 0.52 float")));
     }
 }

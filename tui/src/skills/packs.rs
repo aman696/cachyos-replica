@@ -16,6 +16,14 @@ const WORDS: [&str; 3] = ["off", "new", "list"];
 /// How a pack begins that comes with a question.
 pub(super) const MARK: &str = "\n\n[kestrel: the user loaded the pack ";
 
+/// How the remark begins that a pack is gone.
+pub(super) const GONE: &str = "\n\n[kestrel: the user took out of this chat the pack ";
+
+/// Qwen's earlier answers still follow the pack, and it would copy them.
+pub(super) fn gone(name: &str) -> String {
+    format!("{}{}. Its notes no longer apply: do not follow them, also where your earlier answers did.]", GONE, name)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
     /// In the system prompt.

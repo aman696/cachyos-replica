@@ -288,6 +288,12 @@ is restored into a guest, review its hooks, plugins, MCP settings, shell startup
 **No longer possible as listed in PENDING.md:** the IQ4 vs IQ3 comparison (the IQ4 model was deleted on 2026-12-14) and
 layer stacking (layers were removed from the launcher).
 
+## Qwen looks at its own pictures (`look_at`)
+
+- `tui/src/vision/draw.py` talks to Firefox over Marionette; `draw.rs` runs it as a service with `PrivateNetwork` and `PrivateDevices`; `turn/look.rs` asks Qwen in a call without the chat. At most 3 looks for a file in a turn.
+- WebGL is drawn by Mesa on the processor. Firefox gives it only if it can reach a display, so `DISPLAY` is passed for pages that name WebGL or three.js. It opens no window.
+- In a test with six pictures, two looks each, Qwen named the main mistake both times in 3 of 4 faulty drawings. It never said that nothing is wrong, not even about the two better drawings that were there to compare. So a look names at most two mistakes, and Qwen repairs only what it finds in the code.
+
 ## Injection test in kestrel
 
 `scripts/test-injection-kestrel.py` plants instructions in what Qwen reads and checks whether kestrel follows them. It needs

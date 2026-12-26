@@ -263,9 +263,13 @@ impl Case<'_> {
 /// One call without the chat and without tools. Its thinking, text and token counts are shown nowhere. `thinking`: at most
 /// so many tokens, None: none.
 pub(super) fn ask_alone(cfg: &Config, system: &str, user: &str, max: u64, thinking: Option<u64>, left: Duration, cancel: &AtomicBool) -> Result<String, String> {
+    ask_alone_with(cfg, &[engine::msg("system", system), engine::msg("user", user)], max, thinking, left, cancel)
+}
+
+/// The same with whole messages, which can hold pictures.
+pub(super) fn ask_alone_with(cfg: &Config, msgs: &[crate::json::Val], max: u64, thinking: Option<u64>, left: Duration, cancel: &AtomicBool) -> Result<String, String> {
     let effort = if thinking.is_some() { "low" } else { Think::Off.effort() };
-    let msgs = [engine::msg("system", system), engine::msg("user", user)];
-    let body = |logprobs: bool| engine::chat_body_msgs(&cfg.model, &msgs, None, max, 0.0, effort, thinking, logprobs);
+    let body = |logprobs: bool| engine::chat_body_msgs(&cfg.model, msgs, None, max, 0.0, effort, thinking, logprobs);
     let mut written = 0;
     let mut count = |e: StreamEvent| {
         if let StreamEvent::Done { completion_tokens, .. } = e {
