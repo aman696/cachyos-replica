@@ -4,7 +4,6 @@
 use crate::web::Group;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -34,6 +33,15 @@ impl Clipboard {
     }
 
     pub fn copy(&self, text: &str) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.path.is_none() && !cfg!(test) {
+            return pipe(
+                Path::new("powershell"),
+                &["-NoProfile", "-Command", "$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+                text.as_bytes(),
+                LIMIT,
+            );
+        }
         let end = Instant::now() + LIMIT;
         let mut why = NO_TOOL.to_string();
         let tools = self.tools();
@@ -205,7 +213,7 @@ impl Drop for Lent {
 
 /// What a program prints, at most `cap` bytes. The inner Err: it failed, with what it said.
 fn take(prog: &Path, args: &[&str], cap: u64) -> Result<Result<Vec<u8>, String>, String> {
-    let spawned = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    let spawned = crate::sys::own_group(Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn();
     let mut child = spawned.map_err(|e| format!("cannot run wl-paste: {}", e))?;
     let (mut from, errors) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let mut group = Group(child);
@@ -243,12 +251,11 @@ fn pipe(prog: &Path, args: &[&str], data: &[u8], limit: Duration) -> Result<(), 
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| Path::new(d).is_absolute()) {
         command.env("TMPDIR", dir);
     }
-    let mut child = command
+    let mut child = crate::sys::own_group(command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null()))
         .spawn()
         .map_err(|e| format!("cannot run {}: {}", name, e))?;
     let (mut to, data) = (child.stdin.take().unwrap(), data.to_vec());
@@ -274,7 +281,7 @@ fn pipe(prog: &Path, args: &[&str], data: &[u8], limit: Duration) -> Result<(), 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod testutil {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -359,7 +366,7 @@ cat $D/data"#;
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::testutil::FakeClip;
     use super::*;

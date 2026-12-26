@@ -7,8 +7,6 @@ use crate::sanitize;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "SKILL.md";
@@ -191,7 +189,7 @@ pub fn files(dir: &Path) -> Result<Vec<Entry>, String> {
                 return Err(format!("is too large: at most {} files and {} MB", FILES, BYTES / 1_000_000));
             }
             let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
-            out.push(Entry { rel, bytes: m.len(), link: m.is_symlink(), program: m.permissions().mode() & 0o111 != 0, path });
+            out.push(Entry { rel, bytes: m.len(), link: m.is_symlink(), program: crate::sys::is_executable(&m), path });
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
@@ -206,10 +204,11 @@ pub fn hash(dir: &Path) -> Result<String, String> {
         h.add(data);
     };
     for f in files(dir)? {
-        part(f.rel.as_os_str().as_bytes());
+        part(&crate::sys::os_str_bytes(f.rel.as_os_str()));
         part(if f.link { b"link" } else if f.program { b"program" } else { b"file" });
         if f.link {
-            part(fs::read_link(&f.path).map_err(|e| e.to_string())?.as_os_str().as_bytes());
+            let link = fs::read_link(&f.path).map_err(|e| e.to_string())?;
+            part(&crate::sys::os_str_bytes(link.as_os_str()));
         } else {
             let mut data = Vec::new();
             fs::File::open(&f.path).and_then(|h| h.take(BYTES + 1).read_to_end(&mut data)).map_err(|e| format!("cannot be read: {}", e))?;

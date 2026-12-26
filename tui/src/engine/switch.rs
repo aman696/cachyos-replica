@@ -93,7 +93,7 @@ impl EngineUse {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fakes::{fake_llama, fake_qwen, stop_fake, up};
     use super::super::gate::{verify_port, verify_port_for};

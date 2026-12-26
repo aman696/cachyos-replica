@@ -5,7 +5,6 @@ use super::fetch::PAGE_CAP;
 use crate::json::{self, Val};
 use crate::sanitize;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,10 +18,7 @@ const JS_WAIT_MS: &str = "11000";
 
 /// First executable `name` on PATH.
 pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join(name))
-        .find(|p| p.is_absolute() && p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+    crate::sys::find_on_path_in(&std::env::var_os("PATH")?, name)
 }
 
 /// A child that leads its own process group; the whole group is killed when this is dropped.
@@ -30,11 +26,7 @@ pub(crate) struct Group(pub(crate) Child);
 
 impl Drop for Group {
     fn drop(&mut self) {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        // The leader is not reaped yet, so its group id cannot belong to anyone else.
-        unsafe { kill(-(self.0.id() as i32), 9) };
+        crate::sys::kill_group_hard(self.0.id());
         let _ = self.0.wait();
     }
 }
@@ -66,15 +58,15 @@ pub(super) fn js_fetch(bin: &Path, url: &str, socks: &str, limit: Duration, canc
     for p in js_block_patterns() {
         cmd.args(["--block-urls", &p]);
     }
-    let child = cmd
-        .arg(url)
+    cmd.arg(url)
         .env_clear()
         .envs([("PATH", "/usr/bin:/bin"), ("HOME", "/nonexistent"), ("LIGHTPANDA_DISABLE_TELEMETRY", "true")])
-        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    #[cfg(not(windows))]
+    cmd.current_dir("/");
+    let child = crate::sys::own_group(&mut cmd)
         .spawn()
         .map_err(|e| format!("cannot run lightpanda: {}", e))?;
     let mut group = Group(child);
@@ -120,7 +112,7 @@ pub(super) fn js_fetch(bin: &Path, url: &str, socks: &str, limit: Duration, canc
 }
 
 // The tests: curl talks to a fake WARP (SOCKS5) proxy, lightpanda is a script.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::super::Web;

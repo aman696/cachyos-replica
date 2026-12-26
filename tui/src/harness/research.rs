@@ -10,12 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SIGTERM: i32 = 15;
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
+#[cfg(not(windows))]
 const DEFAULT_JOBS_ROOT: &str = "/mnt/shared/AI/vm/cachy-research-jobs";
+#[cfg(windows)]
+const DEFAULT_JOBS_ROOT: &str = r"F:\AI\vm\cachy-research-jobs";
 
 pub fn slug(prefix: &str) -> String {
     let ns = SystemTime::now()
@@ -73,14 +71,14 @@ pub fn stop_search_vm(repo_root: &Path) {
 /// Waits for a run and passes its stderr lines to `status`; `cancel` stops it. Returns the last error line.
 fn follow_run(mut child: Child, cancel: &AtomicBool, status: &mut dyn FnMut(&str)) -> Option<String> {
     let mut last_err: Option<String> = None;
-    let pid = child.id() as i32;
+    let pid = child.id();
     let finished = AtomicBool::new(false);
     std::thread::scope(|sc| {
         // Esc/cancel: SIGTERM the research process; its own handler stops and removes the scout VM.
         sc.spawn(|| {
             while !finished.load(Ordering::SeqCst) {
                 if cancel.load(Ordering::SeqCst) {
-                    unsafe { kill(pid, SIGTERM) };
+                    crate::sys::kill_group_term(pid);
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));

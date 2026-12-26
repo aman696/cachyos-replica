@@ -40,6 +40,7 @@ mod plain;
 mod project;
 mod schedule;
 mod settings;
+mod sys;
 mod think;
 mod trash;
 mod undo;
@@ -56,25 +57,12 @@ mod probe;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use turn::Config;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-const SIGTERM: i32 = 15;
-const SIGHUP: i32 = 1;
-const SIGINT: i32 = 2;
-
-extern "C" fn on_stop_signal(_sig: i32) {
-    STOP_REQUESTED.store(true, Ordering::SeqCst);
-}
-
-extern "C" {
-    fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
-}
 
 /// Like eprintln!, which panics when the terminal window is closed; the clean-up must go on then.
 fn note(text: &str) {
@@ -100,7 +88,7 @@ fn check_engine(port: u16, model: &engine::Model) -> ! {
 /// This kestrel's share in the engine. Without a screen or page it uses the running Qwen or starts it now, and ends kestrel
 /// when there is none to use.
 fn attach_engine(cfg: &Config) -> engine::EngineUse {
-    let mut qwen = engine::EngineUse::new(cfg.port, engine::qwen_dir(), env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+    let mut qwen = engine::EngineUse::new(cfg.port, engine::qwen_dir(), sys::runtime_dir());
     if cfg.gui || is_screen(cfg) {
         return qwen; // the screen is there at once, and the model starts behind it (ui/work.rs)
     }
@@ -118,7 +106,7 @@ fn attach_engine(cfg: &Config) -> engine::EngineUse {
 /// Memory folder and project notes.
 fn load_session_data(cfg: &mut Config) {
     // Only laptop mode uses it (Config::mem).
-    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let data = sys::data_dir();
     if let Some(d) = data {
         cfg.memory = Some(memory::Memory::open(d.join("kestrel")));
     }
@@ -187,21 +175,17 @@ fn main() {
     if args.first().is_some_and(|a| a == "setup") {
         std::process::exit(settings::setup::run(&args[1..]));
     }
-    unsafe {
-        signal(SIGTERM, on_stop_signal);
-        signal(SIGHUP, on_stop_signal);
-        signal(SIGINT, on_stop_signal);
-    }
+    sys::install_stop_handler(&STOP_REQUESTED);
     if engine::keeper(&args, &STOP_REQUESTED).is_some() {
         return;
     }
     if let Some(mut c) = cli::script_command(&cli::find_repo_root(), &args) {
-        let e = c.exec(); // comes back only when it failed
+        let e = sys::exec_replace(&mut c); // comes back only when it failed
         note(&format!("cannot run {}: {}", c.get_program().to_string_lossy(), e));
         std::process::exit(1);
     }
     if let Some(by_hand) = engine::by_hand(&args, &|n| n.map_or_else(engine::default_model, engine::find_model)) {
-        let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", c.exec()));
+        let e = by_hand.map_or_else(|e| e, |mut c| format!("cannot start the launcher of the engine: {}", sys::exec_replace(&mut c)));
         note(&sanitize::clean(&e));
         std::process::exit(1);
     }

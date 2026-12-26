@@ -160,7 +160,7 @@ fn tidy(v: &Val, describe: bool) -> Val {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fake_server::names;
     use super::super::server::Server;

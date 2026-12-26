@@ -3,6 +3,7 @@
 
 use super::runs::Entry;
 use super::{Task, When};
+#[cfg(unix)]
 use std::ffi::c_char;
 use std::fs;
 use std::ops::RangeInclusive;
@@ -16,6 +17,7 @@ const RETRY_AFTER: i64 = 900;
 const MAX_TRIES: u32 = 3;
 
 /// `struct tm` of glibc and musl on 64-bit Linux: nine ints, 4 bytes of padding, then the two fields for the zone.
+#[cfg(unix)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Tm {
@@ -32,6 +34,22 @@ struct Tm {
     zone: *const c_char,
 }
 
+/// `struct tm` of the Windows CRT: nine ints.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Tm {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+}
+
 impl Tm {
     /// `day` may be past the end of the month or below 1: mktime and timegm put that right. isdst -1: libc finds out.
     fn new(year: i32, month: i32, day: i32, hour: u8, minute: u8) -> Tm {
@@ -45,17 +63,28 @@ impl Tm {
             wday: 0,
             yday: 0,
             isdst: -1,
+            #[cfg(unix)]
             gmtoff: 0,
+            #[cfg(unix)]
             zone: std::ptr::null(),
         }
     }
 }
 
+#[cfg(unix)]
 extern "C" {
     fn tzset();
     fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
     fn mktime(tm: *mut Tm) -> i64;
     fn timegm(tm: *mut Tm) -> i64;
+}
+
+#[cfg(windows)]
+extern "C" {
+    fn _tzset();
+    fn _localtime64_s(out: *mut Tm, t: *const i64) -> i32;
+    fn _mktime64(tm: *mut Tm) -> i64;
+    fn _mkgmtime64(tm: *mut Tm) -> i64;
 }
 
 /// Unix seconds.
@@ -68,10 +97,31 @@ fn broken_down(t: i64) -> Tm {
     // localtime_r alone need not notice that the user changed the time zone; tzset does. It only fails (and leaves tm
     // as it is) for years that do not fit an int.
     unsafe {
-        tzset();
-        localtime_r(&t, &mut tm);
+        #[cfg(unix)]
+        {
+            tzset();
+            localtime_r(&t, &mut tm);
+        }
+        #[cfg(windows)]
+        {
+            _tzset();
+            _localtime64_s(&mut tm, &t);
+        }
     }
     tm
+}
+
+fn gmt_offset(t: i64) -> i64 {
+    let tm = broken_down(t);
+    #[cfg(unix)]
+    {
+        tm.gmtoff
+    }
+    #[cfg(windows)]
+    {
+        let mut copy = tm;
+        unsafe { _mkgmtime64(&mut copy) - t }
+    }
 }
 
 /// (year, month, day, hour, minute, weekday 0 = Monday) in local time.
@@ -83,7 +133,14 @@ pub(super) fn local(t: i64) -> (i32, u8, u8, u8, u8, u8) {
 /// The clock on the wall in seconds, as if it showed UTC.
 fn wall(tm: Tm) -> i64 {
     let mut tm = tm;
-    unsafe { timegm(&mut tm) }
+    #[cfg(unix)]
+    unsafe {
+        timegm(&mut tm)
+    }
+    #[cfg(windows)]
+    unsafe {
+        _mkgmtime64(&mut tm)
+    }
 }
 
 /// Unix seconds of a local time. For a time that comes twice (end of summer time) or never (its start), the answer of
@@ -92,9 +149,12 @@ fn wall(tm: Tm) -> i64 {
 fn unix(tm: Tm) -> i64 {
     let wanted = wall(tm);
     let mut copy = tm;
+    #[cfg(unix)]
     let guess = unsafe { mktime(&mut copy) };
-    let shows = |t: i64| t + broken_down(t).gmtoff;
-    let by_old_offset = wanted - broken_down(guess - DAY).gmtoff;
+    #[cfg(windows)]
+    let guess = unsafe { _mktime64(&mut copy) };
+    let shows = |t: i64| t + gmt_offset(t);
+    let by_old_offset = wanted - gmt_offset(guess - DAY);
     if shows(by_old_offset) != wanted && shows(guess) == wanted {
         guess
     } else {

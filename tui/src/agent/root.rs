@@ -24,6 +24,7 @@ pub(crate) fn names_root(cmd: &str) -> bool {
 }
 
 /// What starts bash for this command. The program stays the same process: pid, group and stdin do not change.
+#[cfg(any(not(windows), test))]
 pub(super) fn bash(cmd: &str) -> &'static [&'static str] {
     static SETPRIV: OnceLock<bool> = OnceLock::new();
     let works = || *SETPRIV.get_or_init(|| super::memory_limit::ask(std::process::Command::new("setpriv").args(["--no-new-privs", "true"])).is_some());
@@ -37,7 +38,7 @@ pub(super) fn needed(out: &str, ok: bool) -> bool {
         || !ok && ["must be setuid root", "effective uid is not 0", "newuidmap: ", "newgidmap: ", "fusermount: ", "fusermount3: ", "must be superuser"].iter().any(|s| out.contains(s))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::agent::tests::tmpdir;

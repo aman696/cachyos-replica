@@ -26,8 +26,6 @@ use crate::ui::{act, CatchUp, Work, FRAME};
 use api::{refuse, status, Api, Ask, Call, Refused, Reply, Told};
 use artifacts::Artifacts;
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -367,9 +365,11 @@ struct Doorway(PathBuf);
 
 impl Doorway {
     fn new(url: &str) -> io::Result<Doorway> {
-        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(std::env::temp_dir);
+        let folder = crate::sys::runtime_dir().filter(|p| p.is_absolute()).unwrap_or_else(std::env::temp_dir);
         let path = folder.join(format!("kestrel-{}.html", &http::random()?[..16]));
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        let mut f = crate::sys::set_mode(&mut opts, 0o600).open(&path)?;
         let door = Doorway(path);
         write!(f, "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>kestrel</title><meta http-equiv=refresh content=\"0;url={}\">", url)?;
         Ok(door)
@@ -382,12 +382,14 @@ impl Drop for Doorway {
     }
 }
 
+#[cfg(unix)]
 extern "C" {
     fn poll(fds: *mut PollFd, count: u64, wait_ms: i32) -> i32;
     fn tcgetpgrp(fd: i32) -> i32;
     fn getpgrp() -> i32;
 }
 
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -398,14 +400,17 @@ struct PollFd {
 /// Each Enter in the terminal prints a new address, for one more tab. Never reads in the background, where that would stop kestrel.
 fn addresses_on_enter(server: &http::Server, ended: &AtomicBool) {
     while !ended.load(Ordering::SeqCst) {
-        let mut p = PollFd { fd: 0, events: 1, revents: 0 }; // POLLIN
-        // SAFETY: one valid pollfd; the other calls take no pointers.
-        let (ready, front) = unsafe { (poll(&mut p, 1, 300), tcgetpgrp(0) == getpgrp()) };
-        if ready <= 0 || !front {
-            if ready != 0 {
-                thread::sleep(Duration::from_millis(300));
+        #[cfg(unix)]
+        {
+            let mut p = PollFd { fd: 0, events: 1, revents: 0 }; // POLLIN
+            // SAFETY: one valid pollfd; the other calls take no pointers.
+            let (ready, front) = unsafe { (poll(&mut p, 1, 300), tcgetpgrp(0) == getpgrp()) };
+            if ready <= 0 || !front {
+                if ready != 0 {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                continue;
             }
-            continue;
         }
         match io::stdin().read_line(&mut String::new()) {
             Ok(n) if n > 0 => show_address(server),
@@ -423,8 +428,10 @@ fn show_address(server: &http::Server) {
 }
 
 /// Known browser binaries tried directly before falling back to `xdg-open`.
+#[cfg(not(windows))]
 const BROWSERS: [&str; 7] = ["zen-browser", "firefox", "librewolf", "waterfox", "chromium", "google-chrome", "brave"];
 
+#[cfg(not(windows))]
 fn browser_in(path: &std::ffi::OsStr) -> PathBuf {
     BROWSERS.iter().find_map(|b| crate::mcp::on_path_in(path, b)).unwrap_or_else(|| PathBuf::from("xdg-open"))
 }
@@ -432,9 +439,20 @@ fn browser_in(path: &std::ffi::OsStr) -> PathBuf {
 /// In the user's browser directly (avoiding `xdg-open` indirection when a browser binary is on `PATH`). It stays open when
 /// kestrel ends, and still receives only the private `Doorway` file so the one-time login code never appears in argv.
 fn open_browser(file: &Path) -> io::Result<()> {
-    let prog = std::env::var_os("PATH").map(|p| browser_in(&p)).unwrap_or_else(|| PathBuf::from("xdg-open"));
-    let mut c = Command::new(prog);
-    let mut child = c.arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    #[cfg(not(windows))]
+    let mut c = {
+        let prog = std::env::var_os("PATH").map(|p| browser_in(&p)).unwrap_or_else(|| PathBuf::from("xdg-open"));
+        let mut c = Command::new(prog);
+        c.arg(file);
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(file);
+        c
+    };
+    let mut child = crate::sys::own_group(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn()?;
     // Some setups keep it running as long as the browser. A builder, because thread::spawn panics when there is no room.
     thread::Builder::new().stack_size(256 << 10).spawn(move || child.wait()).map(drop)
 }
@@ -502,5 +520,5 @@ pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool, open:
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

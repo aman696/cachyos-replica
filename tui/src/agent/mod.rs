@@ -184,7 +184,7 @@ impl Agent {
     }
 
     pub(crate) fn path(&self, p: &str) -> PathBuf {
-        resolve(p, &self.cwd, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+        resolve(p, &self.cwd, crate::sys::home_dir().as_deref())
     }
 
     fn open_target(&self, args: &Val) -> Result<Target, String> {

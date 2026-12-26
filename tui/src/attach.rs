@@ -265,7 +265,7 @@ pub fn expand(prompt: &str, cwd: &Path, cancel: &AtomicBool) -> Option<(String, 
     Some((out, notes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

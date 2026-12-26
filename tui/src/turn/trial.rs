@@ -69,7 +69,7 @@ pub(super) fn refused(cfg: &Config, agent: &Agent, c: &ToolCall) -> Option<(Stri
 fn leaves(cmd: &str, work: &Path, from: &str) -> bool {
     let plain: String = cmd.chars().filter(|c| !"\"'\\".contains(*c)).collect();
     let plain = plain.replace(&*work.to_string_lossy(), ".");
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::sys::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let folders = [from, home.as_str(), "~/", "$HOME", "${HOME", "/mnt/", "/run/user"];
     folders.iter().any(|f| f.len() > 1 && plain.contains(f)) || plain.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c))).any(|w| PROGRAMS.contains(&w))
 }
@@ -129,7 +129,7 @@ pub fn trial(cfg: &Config, t: Trial, work: &Path, question: &str, limit: Duratio
     Ok(ran)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

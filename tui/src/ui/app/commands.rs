@@ -191,11 +191,7 @@ impl App {
 }
 
 fn mem_available_mib() -> usize {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<usize>().ok()))
-        .map(|kb| kb / 1024)
-        .unwrap_or(0)
+    (crate::sys::mem_available() / (1024 * 1024)) as usize
 }
 
 #[cfg(test)]

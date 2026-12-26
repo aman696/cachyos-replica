@@ -80,7 +80,7 @@ fn is_lost(old: &[u8], now: &[u8]) -> bool {
 
 impl Watch {
     pub(super) fn new(cmd: &str, cwd: &Path) -> Watch {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::sys::home_dir();
         let words = words(cmd);
         let at = |w: &str, base: &Path| resolve(&w.strip_prefix("$HOME").map_or(w.to_string(), |r| format!("~{}", r)), base, home.as_deref());
         let mut folders = vec![cwd.to_path_buf()];

@@ -4,7 +4,6 @@ use super::config::Spec;
 use super::tools::{clip, obj, text};
 use crate::json::{self, Val};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -49,13 +48,13 @@ pub(super) struct Server {
 impl Server {
     /// Start it, shake hands and get its tools.
     pub(super) fn start(spec: &Spec, limit: Duration, cancel: &AtomicBool) -> Result<(Server, Vec<Val>), String> {
-        let mut child = Command::new(&spec.command)
-            .args(&spec.args)
+        let mut cmd = Command::new(&spec.command);
+        cmd.args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
+            .stderr(Stdio::null());
+        let mut child = crate::sys::own_group(&mut cmd)
             .spawn()
             .map_err(|e| format!("cannot start {}: {}", spec.command, e))?;
         let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
@@ -194,17 +193,14 @@ impl Server {
     /// End the server and everything in its process group: close stdin, then SIGTERM, then SIGKILL. The child is collected
     /// last: until then its number, which is also the group's, cannot be given to another process.
     fn stop(&mut self) -> String {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
         self.input = None;
         if self.dead.is_none() {
-            let group = -(self.child.id() as i32);
+            let pid = self.child.id();
             if !self.ends_within(STOP_WAIT) {
-                unsafe { kill(group, 15) };
+                crate::sys::kill_group_term(pid);
                 self.ends_within(STOP_WAIT);
             }
-            unsafe { kill(group, 9) };
+            crate::sys::kill_group_hard(pid);
         }
         self.child.wait().map_or("unknown status".into(), |s| s.to_string())
     }
@@ -229,9 +225,7 @@ impl Drop for Server {
 
 /// Is the process there, and not only waiting to be collected?
 fn running(pid: u32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).unwrap_or_default();
-    // "PID (NAME) STATE ...": the name may have brackets too
-    stat.rsplit_once(") ").is_some_and(|(_, r)| !r.starts_with(['Z', 'X']))
+    crate::sys::pid_alive(pid)
 }
 
 /// Pass on the server's lines. A line over the cap is reported at once and dropped as it comes.
@@ -269,7 +263,7 @@ fn read_lines(out: impl Read, tx: SyncSender<Msg>) {
     let _ = tx.send(Msg::End);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Server {
     /// Without a running program behind it.
     pub(super) fn idle() -> Server {
@@ -278,7 +272,7 @@ impl Server {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fake_server::{call, fake, spec, start, NO};
     use super::super::{Limits, Mcp};

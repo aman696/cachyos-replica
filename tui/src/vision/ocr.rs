@@ -365,7 +365,14 @@ impl ScreenRead {
 
 /// Its helper has the device for it.
 fn ydotool_runs() -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::os::unix::net::UnixStream::connect(PathBuf::from(d).join(".ydotool_socket")).is_ok())
+    #[cfg(unix)]
+    {
+        std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::os::unix::net::UnixStream::connect(PathBuf::from(d).join(".ydotool_socket")).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 impl ScreenOcr {
@@ -542,7 +549,7 @@ fn pages(t: &Tools, path: &Path, reader: Reader, first: u64, count: u64, cancel:
     Ok(r)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl super::testutil::Fakes {
     /// With the fake `grim` and `hyprctl` in this folder.
     pub(crate) fn screen(&self) -> ScreenOcr {
@@ -550,7 +557,7 @@ impl super::testutil::Fakes {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

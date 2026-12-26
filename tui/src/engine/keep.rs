@@ -9,7 +9,6 @@
 use super::launch::on_battery_now;
 use super::models::Model;
 use super::sharing::{try_lock, EngineUse, LOCK_EX};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,17 +91,13 @@ impl EngineUse {
         let me = std::env::current_exe().ok().filter(|p| p.is_file()).unwrap_or_else(|| "/proc/self/exe".into());
         let mut c = Command::new(me);
         c.args([KEEPER, &self.port.to_string(), &time.as_secs().to_string(), &mark]);
-        c.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        extern "C" {
-            fn setsid() -> i32;
-        }
+        #[cfg(not(windows))]
+        c.current_dir("/");
+        #[cfg(windows)]
+        c.current_dir(dir);
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // a session of its own: closing the terminal does not end it
-        unsafe {
-            c.pre_exec(|| {
-                setsid();
-                Ok(())
-            })
-        };
+        crate::sys::detach_session(&mut c);
         spawn(&mut c).map_err(|e| {
             let _ = std::fs::remove_file(&path);
             format!("the keeper does not start: {}", e)
@@ -132,14 +127,14 @@ impl EngineUse {
 pub fn keeper(args: &[String], stop: &AtomicBool) -> Option<()> {
     let [word, port, secs, mark] = args else { return None };
     let (port, secs) = (port.parse().ok()?, secs.parse().ok().filter(|_| word == KEEPER)?);
-    let engine = EngineUse::new(port, super::qwen_dir(), std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+    let engine = EngineUse::new(port, super::qwen_dir(), crate::sys::runtime_dir());
     // the time of the clock: it goes on while the laptop sleeps
     let end = SystemTime::now() + Duration::from_secs(secs);
     engine.keep(mark, stop, TICK, &|| SystemTime::now() >= end || in_the_way_now().is_some());
     Some(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fakes::{fake_qwen, up};
     use super::*;

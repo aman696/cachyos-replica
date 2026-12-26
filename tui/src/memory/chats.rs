@@ -278,7 +278,7 @@ pub(super) fn turn_lines(data: &[u8]) -> impl Iterator<Item = (usize, Turn, Stri
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

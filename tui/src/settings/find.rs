@@ -8,15 +8,26 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::net::TcpStream;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+#[cfg(not(windows))]
 const TOOLS: &str = "/mnt/shared/AI/tools";
+#[cfg(windows)]
+const TOOLS: &str = r"F:\AI\tools";
+#[cfg(not(windows))]
 const MODELS: &str = "/mnt/shared/AI/models";
+#[cfg(windows)]
+const MODELS: &str = r"F:\AI\models";
+#[cfg(not(windows))]
 const SEARXNG: &str = "/mnt/shared/AI/searxng-host";
+#[cfg(windows)]
+const SEARXNG: &str = r"F:\AI\searxng-host";
+#[cfg(not(windows))]
 const VMS: &str = "/mnt/shared/AI/vm/cachy-m3";
+#[cfg(windows)]
+const VMS: &str = r"F:\AI\vm\cachy-m3";
 /// Cloudflare WARP's proxy, the only way to the web.
 const WARP: u16 = 40_000;
 /// A program may lie this deep in the folder of tools.
@@ -55,7 +66,7 @@ pub(super) struct Part {
 impl Places {
     pub fn here(run: bool) -> Places {
         let mut bin: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|p| p.is_absolute()).collect();
-        bin.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin")));
+        bin.extend(crate::sys::home_dir().map(|h| h.join(".local/bin")));
         Places {
             bin,
             tools: TOOLS.into(),
@@ -266,13 +277,11 @@ fn is_ours(p: &Path) -> Result<(), String> {
         return Err("not a full path".into());
     }
     let m = fs::metadata(p).map_err(|_| "it is not there".to_string())?;
-    if !m.is_file() || m.permissions().mode() & 0o111 == 0 {
+    if !crate::sys::is_executable(&m) {
         return Err("it is not a program".into());
     }
-    let me = fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
     let real = fs::canonicalize(p).map_err(|e| e.to_string())?;
-    let safe = |p: &Path| fs::metadata(p).is_ok_and(|m| (m.uid() == me || m.uid() == 0) && m.permissions().mode() & 0o002 == 0);
-    match safe(&real) && real.parent().is_none_or(safe) {
+    match crate::sys::is_safe_program(&real) {
         true => Ok(()),
         false => Err("somebody else could change it, so it is not started".into()),
     }

@@ -3,9 +3,8 @@
 
 use crate::json::{self, escape_str, Val};
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "skills.json";
@@ -57,8 +56,10 @@ pub fn write_private(file: &Path, text: &[u8]) -> Result<(), String> {
     let tmp = file.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
     let write = || {
-        DirBuilder::new().recursive(true).mode(0o700).create(file.parent().unwrap_or(Path::new("/")))?;
-        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(text)?;
+        crate::sys::create_private_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        crate::sys::set_mode(&mut opts, 0o600).open(&tmp)?.write_all(text)?;
         fs::rename(&tmp, file)
     };
     write().map_err(|e| format!("{}: {}", file.display(), e))

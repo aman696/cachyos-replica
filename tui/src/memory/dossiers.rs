@@ -5,8 +5,7 @@ use super::store::{slug, Note};
 use super::{cut, Memory};
 use crate::harness::iso_utc;
 use crate::sanitize;
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -57,7 +56,7 @@ impl Memory {
             // copied before the new one takes its place, so there is a whole file at every moment
             let stem = format!("{}-{}", slug(name), now.replace(':', "-"));
             let to = (0..).map(|i| old.join(format!("{}-{}.md", stem, i))).find(|p| !p.exists()).expect("a free name");
-            DirBuilder::new().recursive(true).mode(0o700).create(&old).and_then(|()| fs::copy(&file, &to)).map_err(|e| format!("the earlier version could not be kept: {}", e))?;
+            crate::sys::create_private_dir_all(&old).and_then(|()| fs::copy(&file, &to)).map_err(|e| format!("the earlier version could not be kept: {}", e))?;
         }
         self.replace("dossiers", &file, &text)?;
         let mut msg = format!("Saved as {} with {} source{}.", slug(name), urls.len(), if urls.len() == 1 { "" } else { "s" });

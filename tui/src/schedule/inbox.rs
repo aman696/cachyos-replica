@@ -6,7 +6,6 @@ use crate::json::{self, Val};
 use crate::sanitize;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Entries kept in inbox.json. The files of older ones stay.
@@ -38,7 +37,9 @@ pub(super) fn save_run(root: &Path, name: &str, slot: i64, answer: &str, now: i6
         let file = if n == 1 { format!("{}.md", base) } else { format!("{}_{}.md", base, n) };
         let to = runs.join(&file);
         // takes the name first, as a rename would replace an older result; a link counts as taken
-        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to) {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        match crate::sys::set_mode(&mut opts, 0o600).open(&to) {
             Ok(_) => {
                 return rename(&tmp, &to).map(|()| file).inspect_err(|_| {
                     let _ = fs::remove_file(&to);
@@ -128,7 +129,7 @@ pub fn show_run(root: &Path, which: &str) -> Result<String, String> {
     Ok(text)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::runs::tests::{answer, root, state_text, task};
     use super::super::{record_run, Recorded};

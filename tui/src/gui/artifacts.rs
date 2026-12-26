@@ -10,7 +10,7 @@ mod names;
 mod reader;
 mod serve;
 mod store;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 use super::http::{Request, Response};
@@ -18,8 +18,7 @@ use crate::json::Val;
 use crate::opener::{self, Panel};
 use crate::sanitize;
 use kinds::Kind;
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -70,7 +69,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// 16 random bytes, so that a page cannot guess the address of another one.
 fn new_id() -> Option<String> {
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    crate::sys::random_bytes(&mut b).ok()?;
     Some(b.iter().map(|x| format!("{:02x}", x)).collect())
 }
 
@@ -91,7 +90,7 @@ impl Default for Artifacts {
 
 impl Artifacts {
     fn with(started: SystemTime, desktop: Box<Desktop>) -> Self {
-        let home = std::env::var_os("HOME").map(|h| PathBuf::from(&h).canonicalize().unwrap_or(h.into()));
+        let home = crate::sys::home_dir().map(|h| h.canonicalize().unwrap_or(h));
         Artifacts(Arc::new(Inner { state: Default::default(), disk: Mutex::new(()), temp: Mutex::new(None), closed: AtomicBool::new(false), started, home, desktop, pause: Duration::from_secs(1) }))
     }
 
@@ -415,16 +414,18 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Result<Temp, String> {
-        let name = format!("kestrel-show-{}", new_id().ok_or("no random numbers from /dev/urandom")?);
+        let name = format!("kestrel-show-{}", new_id().ok_or("no random numbers from OS")?);
         let d = std::env::temp_dir().join(name);
         // fails if somebody else made it before
-        std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("no temp folder: {}", e))?;
+        crate::sys::create_private_dir(&d).map_err(|e| format!("no temp folder: {}", e))?;
         Ok(Temp(d))
     }
 
     fn put(&self, name: &str, text: &str) -> Result<PathBuf, String> {
         let p = self.0.join(name);
-        let f = std::fs::File::options().write(true).create(true).truncate(true).mode(0o600).open(&p);
+        let mut opts = std::fs::File::options();
+        opts.write(true).create(true).truncate(true);
+        let f = crate::sys::set_mode(&mut opts, 0o600).open(&p);
         f.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("cannot write a temp file: {}", e))?;
         Ok(p)
     }

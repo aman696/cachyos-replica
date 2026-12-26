@@ -2,7 +2,7 @@
 
 use super::{rules, Action, App, Block};
 use crate::turn::See;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A path at the start of `arg`, and the rest. A path has a slash or the ending of an image; with spaces it needs quotes.
 fn parse(arg: &str) -> See {
@@ -21,8 +21,8 @@ pub(super) fn question_or_default(q: &str) -> String {
 }
 
 fn expand(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+    match (p.strip_prefix("~/"), crate::sys::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => super::saved::cwd().join(p),
     }
 }

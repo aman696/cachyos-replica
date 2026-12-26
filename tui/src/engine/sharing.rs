@@ -7,8 +7,6 @@ use super::models::Model;
 use super::running::Running;
 use super::stop::{alive, start_time, stop_own, stop_running, Proc};
 use std::fs;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -20,11 +18,14 @@ const LOCK_UN: i32 = 8;
 
 /// Never waits. When a held lock cannot be changed to `kind`, it is lost.
 pub(super) fn try_lock(f: &fs::File, kind: i32) -> bool {
-    extern "C" {
-        fn flock(fd: i32, op: i32) -> i32;
+    match kind {
+        LOCK_UN => {
+            crate::sys::unlock(f);
+            true
+        }
+        LOCK_EX => crate::sys::try_lock(f, true),
+        _ => crate::sys::try_lock(f, false),
     }
-    const LOCK_NB: i32 = 4;
-    unsafe { flock(f.as_raw_fd(), kind | LOCK_NB) == 0 }
 }
 
 /// This kestrel's share in the Qwen on `port`. The last kestrel to leave stops Qwen, if a kestrel started it.
@@ -161,7 +162,7 @@ impl EngineUse {
     fn mark_started(&mut self, pid: u32) {
         self.started = start_time(pid).map(|t| (pid, t));
         if let (Some((_, users)), Some((pid, t))) = (&self.files, self.started) {
-            let _ = users.set_len(0).and_then(|()| users.write_all_at(format!("{} {}\n", pid, t).as_bytes(), 0));
+            let _ = users.set_len(0).and_then(|()| crate::sys::write_all_at(users, format!("{} {}\n", pid, t).as_bytes(), 0));
         }
     }
 
@@ -249,7 +250,7 @@ pub(super) fn users_file(runtime: &Path, port: u16) -> PathBuf {
 /// The launcher that a kestrel started, from the text of `.users`.
 pub(super) fn marker_in(users: &fs::File) -> Option<Proc> {
     let mut buf = [0u8; 64];
-    let n = users.read_at(&mut buf, 0).ok()?;
+    let n = crate::sys::read_at(users, &mut buf, 0).ok()?;
     let (pid, t) = std::str::from_utf8(&buf[..n]).ok()?.trim_end().split_once(' ')?;
     Some((pid.parse().ok()?, t.parse().ok()?))
 }
@@ -272,7 +273,7 @@ fn wait_lock(f: &fs::File, kind: i32, end: Instant, stop: &AtomicBool, status: &
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fakes::{fake_engine, fake_qwen, stop_fake, temp_dir, up};
     use super::*;

@@ -209,7 +209,7 @@ impl Web {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

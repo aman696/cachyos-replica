@@ -5,6 +5,7 @@ use crate::engine::testutil::{mock_server_log, sse_delta};
 use crate::harness::Turn;
 use crate::{engine, json};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,6 +123,7 @@ pub(super) fn isolated(module: &str, name: &str) -> Option<PathBuf> {
 
 pub(super) fn script(path: &std::path::Path, text: &str) {
     fs::write(path, text).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 

@@ -376,6 +376,7 @@ mod tests {
         rx.into_iter().collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_long_chat_is_handed_over_as_a_summary() {
         let f = crate::clipboard::testutil::FakeClip::working("longchat");
@@ -390,6 +391,7 @@ mod tests {
         assert!(!evs.iter().any(|e| matches!(e, TurnEvent::Compacted { .. })), "the chat stays as it is");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_handoff_without_a_summary_has_the_newest_turns() {
         let f = crate::clipboard::testutil::FakeClip::working("nosummary");
@@ -399,6 +401,7 @@ mod tests {
         assert!(failed(&hand_over(&Config { no_model: true, ..mem_cfg("handoff3", 1) }, &long_history(10), &f.clipboard(), false)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stopped_or_forbidden_handoff_leaves_nothing() {
         let f = crate::clipboard::testutil::FakeClip::working("stopped");

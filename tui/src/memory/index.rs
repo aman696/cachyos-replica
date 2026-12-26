@@ -11,8 +11,7 @@ use crate::json;
 use crate::sanitize;
 use rusqlite::{params, Connection, ErrorCode, Result, TransactionBehavior};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions, Permissions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -102,7 +101,9 @@ fn open_file(file: &Path) -> Result<Connection> {
     }
     let make = || -> Result<Connection> {
         // SQLite gives its journal the mode of the file
-        OpenOptions::new().append(true).create(true).mode(0o600).open(file).and_then(|f| f.set_permissions(Permissions::from_mode(0o600))).map_err(io)?;
+        let mut opts = OpenOptions::new();
+        opts.append(true).create(true);
+        crate::sys::set_mode(&mut opts, 0o600).open(file).and_then(|f| crate::sys::set_file_mode(&f, 0o600)).map_err(io)?;
         let mut c = Connection::open(file)?;
         c.busy_timeout(Duration::from_millis(300))?;
         // what is deleted is overwritten, and no text stays behind in a log
@@ -305,7 +306,7 @@ pub(super) fn notes_with(c: &Connection, words: &[String]) -> Result<HashMap<Str
     Ok(v)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

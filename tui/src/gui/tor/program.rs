@@ -3,7 +3,6 @@
 use super::{address, lock, thread, Inner, Phase, State};
 use crate::json::{self, Val};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
@@ -12,12 +11,6 @@ use std::time::{Duration, Instant};
 const LINE_MAX: u64 = 16 << 10;
 const TICK: Duration = Duration::from_millis(50);
 const TEXT_MAX: usize = 400;
-
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-const SIGKILL: i32 = 9;
-const SIGTERM: i32 = 15;
 
 /// The lines of the program. It ends with the program or with the receiver.
 fn lines(out: impl Read + Send + 'static) -> std::io::Result<Receiver<String>> {
@@ -55,11 +48,11 @@ fn finish(mut child: Child, time: Duration) {
     if ended(&mut child, time) {
         return;
     }
-    let pid = child.id() as i32;
-    unsafe { kill(pid, SIGTERM) };
+    let pid = child.id();
+    crate::sys::kill_group_term(pid);
     if !ended(&mut child, time) {
         // with all that it started in its group; what is left of the VM goes at its next start
-        unsafe { kill(-pid, SIGKILL) };
+        crate::sys::kill_group_hard(pid);
         let _ = child.wait();
     }
 }
@@ -67,7 +60,8 @@ fn finish(mut child: Child, time: Duration) {
 fn command(inner: &Inner) -> Command {
     let mut c = Command::new(&inner.bin);
     // a group of its own: Ctrl-C in the terminal goes to kestrel, which then ends the VM in order
-    c.stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::sys::own_group(&mut c);
     c
 }
 

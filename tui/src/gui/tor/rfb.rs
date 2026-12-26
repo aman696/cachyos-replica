@@ -2,8 +2,11 @@
 //! because the socket is local. The server is in the VM and untrusted: every number is checked, and none decides how much
 //! memory is used.
 
+#[cfg(unix)]
 use std::io::{Error, ErrorKind, Read, Result, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 pub const MAX_W: u16 = 2560;
@@ -24,8 +27,10 @@ pub const RECT: u8 = 2;
 pub const COPY: u8 = 3;
 
 /// Where the messages for the page go.
+#[cfg(unix)]
 pub type Page<'a> = dyn FnMut(&[u8]) -> Result<()> + 'a;
 
+#[cfg(unix)]
 fn bad(why: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, why)
 }
@@ -38,6 +43,7 @@ fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
+#[cfg(unix)]
 pub struct Screen {
     guest: UnixStream,
     /// For one piece of a message.
@@ -59,6 +65,7 @@ pub enum Got {
     Other,
 }
 
+#[cfg(unix)]
 impl Screen {
     /// The greeting, up to the size of the screen.
     pub fn open(guest: UnixStream, time: Duration) -> Result<Screen> {

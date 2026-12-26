@@ -15,8 +15,7 @@ use crate::json::{self, Val};
 use config::{config_path, parse_config, Spec};
 use server::{Fail, Server};
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -211,8 +210,7 @@ fn on_path(prog: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn on_path_in(path: &std::ffi::OsStr, prog: &str) -> Option<PathBuf> {
-    let runs = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(prog)).find(|p| runs(p))
+    crate::sys::find_on_path_in(path, prog)
 }
 
 #[cfg(test)]

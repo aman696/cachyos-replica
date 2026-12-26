@@ -13,9 +13,7 @@ use super::file_tools::{glob_start, rg_file_args};
 use super::{is_agent_tool, is_readonly_tool, resolve, symbols};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -82,9 +80,8 @@ pub fn is_private_call(call: &ToolCall, cwd: &Path) -> bool {
 
 /// The home folder and kestrel's own.
 fn own_folders() -> (Option<PathBuf>, Option<PathBuf>) {
-    let dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    let home = dir("HOME");
-    let data = dir("XDG_DATA_HOME").or(home.as_ref().map(|h| h.join(".local/share"))).map(|d| d.join("kestrel"));
+    let home = crate::sys::home_dir();
+    let data = crate::sys::data_dir().map(|d| d.join("kestrel"));
     (home, data)
 }
 
@@ -102,7 +99,7 @@ fn below_in(base: &Path, home: Option<&Path>, data: Option<&Path>) -> impl Fn(&P
 
 /// Is this file in a private place, by its path or its name? `data`: kestrel's own folder.
 pub fn is_private_path(p: &Path, data: &Path) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::sys::home_dir();
     let places = places(home.as_deref(), Some(data));
     [plain(p), real(p)].iter().any(|p| private_name(p) || places.iter().any(|x| p.starts_with(x)))
 }
@@ -170,7 +167,7 @@ fn places(home: Option<&Path>, data: Option<&Path>) -> Vec<PathBuf> {
             continue;
         };
         let found = p.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
-        all.extend(found.map(|e| e.path()).filter(|f| f.file_name().is_some_and(|n| n.as_bytes().starts_with(start.as_bytes()))));
+        all.extend(found.map(|e| e.path()).filter(|f| f.file_name().is_some_and(|n| crate::sys::os_str_bytes(n).starts_with(start.as_bytes()))));
     }
     all.retain(|p| p.symlink_metadata().is_ok());
     let targets: Vec<PathBuf> = all.iter().filter_map(|p| p.canonicalize().ok()).collect();
@@ -220,8 +217,8 @@ fn grep_reaches_private(base: &Path, cwd: &Path, filter: Option<&str>) -> bool {
     // links are not followed below `base`, so the names below it are enough
     let found = BufReader::new(out).split(0).any(|f| match f {
         Ok(f) => {
-            let f = Path::new(OsStr::from_bytes(&f));
-            private_name(f.strip_prefix(base).unwrap_or(f))
+            let f = crate::sys::path_from_bytes(&f);
+            private_name(f.strip_prefix(base).unwrap_or(&f))
         }
         Err(_) => true,
     });
@@ -257,7 +254,7 @@ fn real(p: &Path) -> PathBuf {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::agent::tests::{call, tmpdir};

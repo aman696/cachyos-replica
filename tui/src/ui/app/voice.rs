@@ -110,14 +110,14 @@ impl App {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn with_voice(mut self, mic: crate::voice::testutil::FakeMic, tools: Tools) -> App {
         self.voice = Voice { mic: Arc::new(mic), tools: Box::new(move || tools.clone()), ..Default::default() };
         self
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::enter;
     use super::super::Action;

@@ -1,8 +1,7 @@
 //! Files that the user gives to the page: kept in a private folder until kestrel ends.
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -26,7 +25,7 @@ pub struct Uploads(Mutex<Kept>);
 /// 16 random bytes as hex.
 fn random_id() -> Result<String, String> {
     let mut b = [0; 16];
-    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("/dev/urandom: {}", e))?;
+    crate::sys::random_bytes(&mut b).map_err(|e| format!("random: {}", e))?;
     Ok(b.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
@@ -58,7 +57,7 @@ impl Uploads {
         }
         let err = |e: std::io::Error| format!("The file could not be kept: {}", e);
         // fails if somebody else made it before
-        let private = |d: &PathBuf| DirBuilder::new().mode(0o700).create(d).map_err(err);
+        let private = |d: &PathBuf| crate::sys::create_private_dir(d).map_err(err);
         let dir = match &k.dir {
             Some(d) => d.clone(),
             None => {
@@ -71,7 +70,9 @@ impl Uploads {
         let (id, name) = (random_id()?, safe_name(name));
         private(&dir.join(&id))?;
         let path = dir.join(&id).join(&name);
-        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(data)).map_err(err)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        crate::sys::set_mode(&mut opts, 0o600).open(&path).and_then(|mut f| f.write_all(data)).map_err(err)?;
         k.size += data.len();
         k.files.push((id.clone(), name));
         Ok((id, path))
@@ -101,7 +102,7 @@ impl Drop for Uploads {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

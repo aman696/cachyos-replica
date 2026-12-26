@@ -1,9 +1,13 @@
 //! How far a model is that is being loaded: what its engine has read from the disk so far, beside what it read in all the
 //! last time. The engine itself tells only its log file.
 
+#[cfg(not(windows))]
 use super::gate::{descendants, read_cmdline};
+#[cfg(not(windows))]
 use super::sharing::{marker_in, users_file};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// One line for each model: name, bytes read, seconds.
@@ -18,12 +22,21 @@ pub struct Start {
 
 /// Bytes that the engine on `port` has read since a kestrel started it. None: there is no such engine (yet).
 pub fn read_so_far(port: u16) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let _ = port;
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute())?;
     let (launcher, _) = marker_in(&std::fs::File::open(users_file(&runtime, port)).ok()?)?;
     let engine = descendants(launcher).into_iter().find(|p| read_cmdline(*p).is_ok_and(|c| c.iter().any(|a| a == "--native")))?;
     rchar(&std::fs::read_to_string(format!("/proc/{}/io", engine)).ok()?)
+    }
 }
 
+#[cfg(any(not(windows), test))]
 fn rchar(io: &str) -> Option<u64> {
     io.lines().find_map(|l| l.strip_prefix("rchar:"))?.trim().parse().ok()
 }
@@ -64,7 +77,7 @@ pub fn describe(read: Option<u64>, last: Option<Start>) -> String {
 /// How often a new line comes.
 pub const EVERY: Duration = Duration::from_secs(1);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

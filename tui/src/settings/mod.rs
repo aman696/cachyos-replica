@@ -12,8 +12,7 @@ const PREFIX: &str = "KESTREL_";
 
 /// kestrel's data folder: models.toml, mcp.toml, settings.toml, the chats.
 pub fn data_dir() -> Option<PathBuf> {
-    let dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    dir("XDG_DATA_HOME").or(dir("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("kestrel"))
+    crate::sys::data_dir().map(|d| d.join("kestrel"))
 }
 
 /// The value of the variable `key` ("KESTREL_…"), or else what settings.toml has for it. A variable that is set but empty

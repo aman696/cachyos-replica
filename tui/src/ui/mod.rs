@@ -302,6 +302,7 @@ mod tests {
         assert!(log.lock().unwrap().iter().all(|r| r.contains("name = ")), "also with the second question");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_long_handoff_runs_beside_the_screen() {
         let f = crate::clipboard::testutil::FakeClip::working("screen");

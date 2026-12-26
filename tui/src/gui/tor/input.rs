@@ -2,9 +2,13 @@
 //! page goes away.
 
 use crate::json::Val;
+#[cfg(unix)]
 use std::io::{Result, Write};
+#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::time::Instant;
 
 /// In one request.
@@ -44,6 +48,7 @@ pub fn read(events: &Val) -> Option<Vec<Event>> {
     }).collect()
 }
 
+#[cfg(unix)]
 pub struct Input {
     guest: UnixStream,
     pub size: (u16, u16),
@@ -54,17 +59,20 @@ pub struct Input {
     since: Instant,
 }
 
+#[cfg(unix)]
 fn pointer(out: &mut Vec<u8>, (x, y): (u16, u16), buttons: u8) {
     out.extend([5, buttons]);
     out.extend(x.to_be_bytes());
     out.extend(y.to_be_bytes());
 }
 
+#[cfg(unix)]
 fn key(out: &mut Vec<u8>, k: u32, down: bool) {
     out.extend([4, u8::from(down), 0, 0]);
     out.extend(k.to_be_bytes());
 }
 
+#[cfg(unix)]
 impl Input {
     /// `guest` has a time limit for writing.
     pub fn new(guest: UnixStream, size: (u16, u16)) -> Self {
@@ -130,7 +138,15 @@ impl Input {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+pub struct Input;
+
+#[cfg(not(unix))]
+impl Input {
+    pub fn release(&mut self) {}
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::json::parse;

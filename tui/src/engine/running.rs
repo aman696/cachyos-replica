@@ -44,7 +44,7 @@ impl Running {
             None if cmds.iter().any(|c| is_llama_server(c)) => Kind::LlamaServer,
             None => Kind::Unknown,
         };
-        let cfg = server.and_then(|c| value_of(c, "--config")).and_then(|p| StrataCfg::read(Path::new("/"), Path::new(p)).ok());
+        let cfg = server.and_then(|c| value_of(c, "--config")).and_then(|p| StrataCfg::read(Path::new("."), Path::new(p)).ok());
         Running { kind, listener, cmds, cfg }
     }
 
@@ -67,7 +67,7 @@ impl Running {
 
     /// Only the names tell this, so every argument of every process counts, also where a link leads.
     fn abliterated(&self) -> bool {
-        let named = |a: &String| says_abliterated(a) || (a.starts_with('/') && path_says_abliterated(Path::new(a)));
+        let named = |a: &String| says_abliterated(a) || (Path::new(a).is_absolute() && path_says_abliterated(Path::new(a)));
         self.cmds.iter().flatten().any(named) || self.cfg.as_ref().is_some_and(StrataCfg::says_abliterated)
     }
 
@@ -86,7 +86,7 @@ impl Running {
 
     /// For messages.
     fn describe(&self) -> String {
-        let file = |k: &str| self.value(k).map_or("unknown model", |p| p.rsplit('/').next().unwrap_or(p)).to_string();
+        let file = |k: &str| self.value(k).map_or("unknown model", |p| p.rsplit(['/', '\\']).next().unwrap_or(p)).to_string();
         match self.kind {
             Kind::Strata if self.abliterated() => format!("an abliterated model ({})", file("--native")),
             Kind::Strata => format!("Strata with {}", file("--native")),
@@ -121,7 +121,7 @@ impl Running {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fakes::{temp_dir, write_cfg};
     use super::super::models::DEFAULT_CFG;

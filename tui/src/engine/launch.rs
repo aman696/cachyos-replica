@@ -7,15 +7,17 @@ use super::running::Running;
 use super::stop::{kill_group, stop_child, LAUNCHER_GRACE};
 use super::DEFAULT_PORT;
 use std::env;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Has run-qwen4.sh; another folder: KESTREL_QWEN_DIR.
+/// Has run-qwen4.sh (or run-qwen4.ps1 on Windows); another folder: KESTREL_QWEN_DIR.
+#[cfg(not(windows))]
 const DEFAULT_QWEN_DIR: &str = "/mnt/shared/AI/qwen4";
+#[cfg(windows)]
+const DEFAULT_QWEN_DIR: &str = r"F:\AI\qwen4";
 
 /// GiB of memory for the experts in the launcher's low-RAM profile.
 const LOW_RAM_GIB: &str = "6";
@@ -32,6 +34,7 @@ fn qwen_dir_from(set: Option<std::ffi::OsString>) -> PathBuf {
     set.filter(|s| !s.is_empty()).map_or_else(|| DEFAULT_QWEN_DIR.into(), PathBuf::from)
 }
 
+#[cfg(not(windows))]
 fn strata_args(runcfg: Option<&Path>, ctx: u32, port: u16, low_ram: bool) -> Vec<String> {
     let mut args = vec!["run-qwen4.sh".to_string(), "--ctx".into(), ctx.to_string()];
     if let Some(cfg) = runcfg {
@@ -46,12 +49,39 @@ fn strata_args(runcfg: Option<&Path>, ctx: u32, port: u16, low_ram: bool) -> Vec
     args
 }
 
+#[cfg(windows)]
+fn strata_args(runcfg: Option<&Path>, ctx: u32, port: u16, low_ram: bool) -> Vec<String> {
+    let mut args = vec![
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        "run-qwen4.ps1".into(),
+        "-Ctx".into(),
+        ctx.to_string(),
+    ];
+    if let Some(cfg) = runcfg {
+        args.extend(["-RunCfg".into(), cfg.to_string_lossy().into_owned()]);
+        if cfg.to_string_lossy().to_ascii_lowercase().contains("abliterated") {
+            args.push("-Abliterated".into());
+        }
+    }
+    if low_ram {
+        args.extend(["-LowRam".into(), "-ResidentGiB".into(), LOW_RAM_GIB.into()]);
+    }
+    if port != DEFAULT_PORT {
+        args.extend(["-Port".into(), port.to_string()]);
+    }
+    args
+}
+
 /// Variables that would change llama-server or that the gate refuses, such as those of a surrounding agent.
 fn not_for_llama(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     n.starts_with("LLAMA_") || n.contains("MCP")
 }
 
+#[cfg(not(windows))]
 const SUPPLIES: &str = "/sys/class/power_supply";
 
 /// The warning for a chat on battery power: once, and again after the charger was in between.
@@ -65,10 +95,18 @@ fn note_once(battery: bool, told: &AtomicBool) -> Option<&'static str> {
 }
 
 pub(super) fn on_battery_now() -> bool {
-    on_battery(Path::new(SUPPLIES))
+    #[cfg(windows)]
+    {
+        crate::sys::on_battery()
+    }
+    #[cfg(not(windows))]
+    {
+        on_battery(Path::new(SUPPLIES))
+    }
 }
 
 /// Like `on_ac` in qwen4_linux.py, but a computer without a mains device in the list is not "on battery".
+#[cfg(any(not(windows), test))]
 fn on_battery(supplies: &Path) -> bool {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
     let mains: Vec<PathBuf> = std::fs::read_dir(supplies).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| read(p.join("type")) == "Mains").collect();
@@ -81,8 +119,19 @@ pub fn by_hand(args: &[String], find: &dyn Fn(Option<&str>) -> Result<Model, Str
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let model = match words[..] {
         ["stop"] => {
-            let mut c = Command::new("sh");
-            c.args(["run-qwen4.sh", "--stop"]).current_dir(qwen_dir());
+            #[cfg(not(windows))]
+            let mut c = {
+                let mut c = Command::new("sh");
+                c.args(["run-qwen4.sh", "--stop"]);
+                c
+            };
+            #[cfg(windows)]
+            let mut c = {
+                let mut c = Command::new("powershell");
+                c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "run-qwen4.ps1", "-Stop"]);
+                c
+            };
+            c.current_dir(qwen_dir());
             return Some(Ok(c));
         }
         ["engine"] => find(None),
@@ -93,7 +142,10 @@ pub fn by_hand(args: &[String], find: &dyn Fn(Option<&str>) -> Result<Model, Str
     };
     Some(model.and_then(|m| match &m.start {
         Start::Strata { runcfg } => {
+            #[cfg(not(windows))]
             let mut c = Command::new("sh");
+            #[cfg(windows)]
+            let mut c = Command::new("powershell");
             c.args(strata_args(runcfg.as_deref(), m.ctx, DEFAULT_PORT, false)).current_dir(qwen_dir());
             Ok(c)
         }
@@ -103,7 +155,10 @@ pub fn by_hand(args: &[String], find: &dyn Fn(Option<&str>) -> Result<Model, Str
 
 /// Start the launcher of `model`. Its output is dropped.
 pub(super) fn spawn(qwen: &Path, port: u16, model: &Model, low_ram: bool) -> Result<Child, String> {
+    #[cfg(not(windows))]
     let mut cmd = Command::new("bash");
+    #[cfg(windows)]
+    let mut cmd = Command::new("powershell");
     match &model.start {
         Start::Strata { runcfg } => {
             cmd.args(strata_args(runcfg.as_deref(), model.ctx, port, low_ram)).current_dir(qwen);
@@ -112,14 +167,14 @@ pub(super) fn spawn(qwen: &Path, port: u16, model: &Model, low_ram: bool) -> Res
             env::vars_os().filter(|(k, _)| not_for_llama(&k.to_string_lossy())).for_each(|(k, _)| {
                 cmd.env_remove(k);
             });
-            cmd.arg(script).arg(model.ctx.to_string()).env("PORT", port.to_string()).current_dir(script.parent().unwrap_or(Path::new("/")));
+            cmd.arg(script).arg(model.ctx.to_string()).env("PORT", port.to_string()).current_dir(script.parent().unwrap_or(qwen));
         }
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
-        .process_group(0)
+        .stderr(Stdio::null());
+    // Own group: Ctrl-C must not reach the launcher as well, a second signal would interrupt its cleanup.
+    crate::sys::own_group(&mut cmd)
         .spawn()
         .map_err(|e| format!("failed to start the model {}: {}", model.name, e))
 }
@@ -191,7 +246,7 @@ pub(super) fn wait_started(mut child: Child, model: &Model, wait_s: u64, stop: &
     Err(why)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

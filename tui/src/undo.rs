@@ -222,7 +222,7 @@ fn hunks(old: &[u8], new: &[u8], deadline: Instant) -> String {
     }).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

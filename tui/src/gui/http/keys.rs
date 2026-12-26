@@ -1,12 +1,11 @@
 //! The session key and the one-time codes that the page swaps for it.
 
-use std::io::Read;
 use std::time::{Duration, Instant};
 
 /// 32 random bytes as hex.
 pub fn random() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    crate::sys::random_bytes(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

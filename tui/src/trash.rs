@@ -2,7 +2,6 @@
 
 use crate::web::Group;
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -18,11 +17,21 @@ pub struct Trash {
 impl Trash {
     /// Err: the file is still there, or nobody knows where it went.
     pub fn put(&self, file: &Path) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.path.is_none() && !cfg!(test) {
+            let escaped = file.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+            );
+            let ok = Command::new("powershell").args(["-NoProfile", "-Command", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            let gone = file.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            return if ok && gone { Ok(()) } else { Err("the recycle bin did not take it".into()) };
+        }
         let path = self.path.clone().or_else(|| if cfg!(test) { None } else { std::env::var_os("PATH") });
         let gio = path.and_then(|p| crate::mcp::on_path_in(&p, "gio")).ok_or("there is no trash program (gio)")?;
         let mut c = Command::new(gio);
-        c.args(["trash", "--"]).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        let mut child = c.spawn().map_err(|e| format!("gio does not run: {}", e))?;
+        c.args(["trash", "--"]).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = crate::sys::own_group(&mut c).spawn().map_err(|e| format!("gio does not run: {}", e))?;
         let end = Instant::now() + LIMIT;
         let done = loop {
             match child.try_wait() {
@@ -40,7 +49,7 @@ impl Trash {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::clipboard::testutil::FakeClip;

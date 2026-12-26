@@ -89,7 +89,7 @@ impl Transcriber {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::api::Api;
     use super::super::http::{Response, Server};

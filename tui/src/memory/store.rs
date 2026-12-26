@@ -3,9 +3,8 @@
 use super::Memory;
 use crate::harness::iso_utc;
 use crate::sanitize;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,9 +18,11 @@ impl Memory {
     /// Open for adding; only the user can read it.
     pub(super) fn private_file(&self, dir: &str, file: &Path) -> std::io::Result<fs::File> {
         for d in [self.root.clone(), self.root.join(dir)] {
-            DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+            crate::sys::create_private_dir_all(&d)?;
         }
-        OpenOptions::new().append(true).create(true).mode(0o600).open(file)
+        let mut opts = OpenOptions::new();
+        opts.append(true).create(true);
+        crate::sys::set_mode(&mut opts, 0o600).open(file)
     }
 
     /// Write a whole file next to `file` first, so a full disk never destroys the old one.
@@ -68,7 +69,7 @@ pub(super) fn slug(name: &str) -> String {
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(60).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

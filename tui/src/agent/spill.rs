@@ -3,10 +3,9 @@
 //! `crop_image`, until the chat is cleared.
 
 use super::{Agent, OUT_CAP};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Output up to this many bytes is shown whole.
@@ -17,7 +16,7 @@ fn root() -> Option<PathBuf> {
         return Some(std::env::temp_dir().join("kestrel-test-output"));
     }
     let set = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    Some(set("XDG_CACHE_HOME").or_else(|| Some(set("HOME")?.join(".cache")))?.join("kestrel/output"))
+    Some(set("XDG_CACHE_HOME").or_else(crate::sys::cache_dir)?.join("kestrel/output"))
 }
 
 /// The folder of this kestrel.
@@ -44,7 +43,7 @@ pub fn clean_up() {
     let Some(root) = root() else { return };
     for e in fs::read_dir(root).into_iter().flatten().flatten() {
         let pid = e.file_name().to_string_lossy().parse::<u32>().ok();
-        if pid.is_some_and(|p| p == std::process::id() || !Path::new("/proc").join(p.to_string()).exists()) {
+        if pid.is_some_and(|p| p == std::process::id() || !crate::sys::pid_alive(p)) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -55,8 +54,10 @@ pub(super) fn save(dir: &Path, text: &[u8], ending: &str) -> Option<PathBuf> {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     let file = dir.join(format!("{:016x}.{}", h.finish(), ending));
-    DirBuilder::new().recursive(true).mode(0o700).create(dir).ok()?;
-    let written = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).and_then(|mut f| f.write_all(text));
+    crate::sys::create_private_dir_all(dir).ok()?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    let written = crate::sys::set_mode(&mut opts, 0o600).open(&file).and_then(|mut f| f.write_all(text));
     if written.is_err() {
         let _ = fs::remove_file(&file); // half of it would look like all of it
     }
@@ -94,7 +95,7 @@ impl Agent {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::tests::{call, tmpdir};
     use super::*;

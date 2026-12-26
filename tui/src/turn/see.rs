@@ -49,7 +49,7 @@ pub fn see_now(cfg: &Config, see: &See, history: &[Turn], clip: &Clipboard, tool
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::*;
     use super::*;

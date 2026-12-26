@@ -92,7 +92,7 @@ pub fn from_rate(sound: &[f32], rate: u32) -> Vec<i16> {
     (0..sound.len() * parts / step).map(one).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::tone;
     use super::*;

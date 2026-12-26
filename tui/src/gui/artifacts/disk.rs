@@ -3,10 +3,7 @@
 use super::kinds::{self, Kind};
 use std::fs::{self, File, Metadata};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-
-const O_NONBLOCK: i32 = 0o4000;
 
 /// Time, size and inode: another one means that the file was changed.
 pub type Stamp = (i64, i64, u64, u64);
@@ -19,7 +16,7 @@ pub enum Why {
 }
 
 fn stamp(m: &Metadata) -> Stamp {
-    (m.mtime(), m.mtime_nsec(), m.len(), m.ino())
+    crate::sys::file_stamp(m)
 }
 
 pub fn stamp_of(p: &Path) -> Option<Stamp> {
@@ -28,14 +25,7 @@ pub fn stamp_of(p: &Path) -> Option<Stamp> {
 
 /// `real` has no links in it. If one was put in its place since that was checked, this fails.
 fn open(real: &Path) -> Option<(File, Metadata)> {
-    // looked at first, because opening a device can already do something
-    if !fs::metadata(real).ok()?.is_file() {
-        return None;
-    }
-    let f = File::options().read(true).custom_flags(O_NONBLOCK).open(real).ok()?;
-    let m = f.metadata().ok().filter(Metadata::is_file)?;
-    let opened = fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))).ok()?;
-    (opened == real).then_some((f, m))
+    crate::sys::open_regular_exact(real)
 }
 
 /// The whole file, if it has at most `max` bytes.

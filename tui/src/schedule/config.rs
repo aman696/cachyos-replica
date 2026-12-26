@@ -16,7 +16,6 @@ use parse::{parse, Doc, Table};
 use crate::turn::ToolScope;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -320,10 +319,12 @@ fn edit<T>(root: &Path, f: impl Fn(Option<&str>, &Doc) -> Result<(String, T), St
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir = path.parent().ok_or(ErrorKind::NotFound)?;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    crate::sys::create_private_dir_all(dir)?;
     let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
     let tmp = dir.join(format!(".{}.{}-{}-{}.tmp", FILE, std::process::id(), N.fetch_add(1, Ordering::Relaxed), nanos));
-    let mut f = fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut opts = fs::File::options();
+    opts.write(true).create_new(true);
+    let mut f = crate::sys::set_mode(&mut opts, 0o600).open(&tmp)?;
     let done = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&tmp, path));
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -331,5 +332,5 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     done
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

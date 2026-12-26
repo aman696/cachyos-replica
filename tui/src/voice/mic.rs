@@ -7,6 +7,7 @@
 use super::{wav, Fail, Tools};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
+#[cfg(target_os = "linux")]
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -65,6 +66,7 @@ impl Microphone for DefaultInput {
             return Err("a test does not open the real microphone".into());
         }
         // SAFETY: only sets the handler of this thread, and that one touches nothing of what it gets.
+        #[cfg(target_os = "linux")]
         unsafe { snd_lib_error_set_local(Some(quiet)) };
         // not default_host(), which panics without a sound system
         let host = cpal::available_hosts().first().ok_or(ErrorKind::HostUnavailable.into()).and_then(|id| cpal::host_from_id(*id)).map_err(explain)?;
@@ -115,10 +117,13 @@ fn explain(e: cpal::Error) -> String {
 }
 
 /// alsa-lib writes its errors to the terminal, right across the screen of kestrel. cpal returns them as well.
+#[cfg(target_os = "linux")]
 extern "C" fn quiet(_: *const c_char, _: c_int, _: *const c_char, _: c_int, _: *const c_char, _: *mut c_void) {}
 
+#[cfg(target_os = "linux")]
 type Handler = extern "C" fn(*const c_char, c_int, *const c_char, c_int, *const c_char, *mut c_void);
 
+#[cfg(target_os = "linux")]
 extern "C" {
     fn snd_lib_error_set_local(handler: Option<Handler>) -> Option<Handler>;
 }

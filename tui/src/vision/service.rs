@@ -8,7 +8,6 @@ use super::KEEP_FREE;
 use crate::web::Group;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -154,8 +153,10 @@ pub(crate) fn stay(job: &Job, dir: &Path, service: bool) -> Result<Stays, String
     let unit = service.then(unit_name);
     let mut cmd = command(unit.as_deref(), job.mem, job.limit, &STAYS, None);
     cmd.args(["sh", "-c", TIED, "sh"]).arg(dir).args(["nice", "-n", "10"]).arg(job.prog).args(&job.args);
-    cmd.current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-    let mut group = Group(cmd.spawn().map_err(|e| e.to_string())?);
+    #[cfg(not(windows))]
+    cmd.current_dir("/");
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut group = Group(crate::sys::own_group(&mut cmd).spawn().map_err(|e| e.to_string())?);
     let input = group.0.stdin.take();
     Ok(Stays { running: Running { client: Some(group), unit }, _input: input })
 }
@@ -206,9 +207,11 @@ fn run_in(job: &Job, cancel: &AtomicBool, service: bool, more: &[&str], pass: &[
         }
     }
     cmd.args(["nice", "-n", "10"]).arg(job.prog).args(&job.args);
-    cmd.current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    #[cfg(not(windows))]
+    cmd.current_dir("/");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let t0 = Instant::now();
-    let mut group = Group(cmd.spawn().map_err(|e| format!("cannot run {}: {}", name, e))?);
+    let mut group = Group(crate::sys::own_group(&mut cmd).spawn().map_err(|e| format!("cannot run {}: {}", name, e))?);
     let (out, err) = (collect(group.0.stdout.take()), collect(group.0.stderr.take()));
     let mut running = Running { client: Some(group), unit };
     let ok = loop {
@@ -250,7 +253,7 @@ fn collect(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     rx
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::Fakes;
     use super::*;

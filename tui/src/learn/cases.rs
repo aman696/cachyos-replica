@@ -5,8 +5,7 @@ use super::{day, folder, Failure};
 use crate::json::{self, escape_str};
 use crate::memory::secrets::redact;
 use crate::skills::{self, write_private};
-use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Tests, files of one test, and bytes of all its files.
@@ -115,7 +114,7 @@ fn copy(cwd: &Path, data: &Path, word: &str, before: &Before) -> Result<Copy, St
     if crate::agent::is_private_path(&path, data) {
         return no("is private, and is not copied into a test");
     }
-    let program = fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+    let program = fs::metadata(&path).is_ok_and(|m| crate::sys::owner_only_exec(&m));
     if fs::metadata(&path).is_ok_and(|m| m.len() > BYTES as u64) {
         return no("is too large for a test");
     }
@@ -134,7 +133,7 @@ fn copy(cwd: &Path, data: &Path, word: &str, before: &Before) -> Result<Copy, St
 }
 
 fn private_folder(d: &Path) -> Result<(), String> {
-    DirBuilder::new().recursive(true).mode(0o700).create(d).map_err(|e| format!("{}: {}", d.display(), e))
+    crate::sys::create_private_dir_all(d).map_err(|e| format!("{}: {}", d.display(), e))
 }
 
 /// The question without the folder it was asked in: a run works in a copy of it.
@@ -183,7 +182,7 @@ pub fn save(data: &Path, cwd: &Path, line: &str, question: &str, about: Option<F
             let to = dir.join(if c.hidden { "check" } else { "files" }).join(&c.rel);
             write_private(&to, &c.bytes)?;
             if c.program {
-                fs::set_permissions(&to, Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+                crate::sys::set_path_mode(&to, 0o700).map_err(|e| e.to_string())?;
             }
         }
         let about = about.as_ref().map_or("null".into(), Failure::json);
@@ -242,7 +241,7 @@ impl Place {
         let tmp = tmp.canonicalize().unwrap_or(tmp);
         let top = tmp.join(format!("kestrel-learn-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         // it must be new: another user could have put one there
-        DirBuilder::new().mode(0o700).create(&top).map_err(|e| format!("{}: {}", top.display(), e))?;
+        crate::sys::create_private_dir(&top).map_err(|e| format!("{}: {}", top.display(), e))?;
         let p = Place { work: top.join("work"), answer: top.join("answer.txt"), top };
         private_folder(&p.work)?;
         copy_to(data, &case.name, "files", &p.work)?;

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 /// Bash without the user's start files, as the tool `bash` has it, and without anything that changes a line after it was
 /// checked: no completion, no history, no `!!`.
+#[cfg(not(windows))]
 const SHELL: [&str; 6] = ["--norc", "--noprofile", "--noediting", "+H", "+o", "history"];
 const TICK: Duration = Duration::from_millis(20);
 /// Output that comes faster is slowed down: bytes in one `WINDOW`.
@@ -81,12 +82,20 @@ pub(super) struct Session {
 impl Session {
     /// `command` None: a shell. `mem`: the memory limit of `bash`.
     pub(super) fn start(id: u64, command: Option<&str>, cwd: &Path, mem: Option<&str>) -> Result<Session, String> {
+        #[cfg(not(windows))]
         let start = root::bash(command.unwrap_or_default());
+        #[cfg(windows)]
+        let start: &[&str] = &["powershell", "-NoProfile"];
         let (mut c, fuse) = shell::start_bash(mem, start);
+        #[cfg(not(windows))]
         match command {
             None => c.args(SHELL),
             Some(t) => c.arg("-c").arg(t),
         };
+        #[cfg(windows)]
+        if let Some(t) = command {
+            c.arg("-Command").arg(t);
+        }
         let mut b = CommandBuilder::from_argv(std::iter::once(c.get_program()).chain(c.get_args()).map(Into::into).collect());
         b.cwd(cwd);
         // It is no real terminal, and programs must not wait for its answers. Nor do they get the user's old command lines.
@@ -96,11 +105,19 @@ impl Session {
         let failed = |e: &dyn std::fmt::Display| format!("cannot open a terminal: {}", e);
         let pair = native_pty_system().openpty(PtySize { rows: 40, cols: 120, pixel_width: 0, pixel_height: 0 }).map_err(|e| failed(&e))?;
         let (master, slave) = (pair.master, pair.slave);
-        // Not take_writer: that one types Enter and Ctrl-D when it is dropped, and an unfinished line would run.
-        let fd = master.as_raw_fd().ok_or_else(|| failed(&"no number"))?;
-        // SAFETY: `master` is open until the end of this function.
-        let fd = || unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().map(std::fs::File::from).map_err(|e| failed(&e));
-        let (from, to) = (fd()?, fd()?);
+        #[cfg(unix)]
+        let (from, to) = {
+            // Not take_writer: that one types Enter and Ctrl-D when it is dropped, and an unfinished line would run.
+            let fd = master.as_raw_fd().ok_or_else(|| failed(&"no number"))?;
+            // SAFETY: `master` is open until the end of this function.
+            let fd = || unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().map(std::fs::File::from).map_err(|e| failed(&e));
+            (fd()?, fd()?)
+        };
+        #[cfg(not(unix))]
+        let (from, to) = (
+            master.try_clone_reader().map_err(|e| failed(&e))?,
+            master.take_writer().map_err(|e| failed(&e))?,
+        );
         let shared = Arc::new(Shared::default());
         let (keys, typed) = mpsc::channel::<Vec<u8>>();
         let (s, w) = (shared.clone(), shared.clone());
@@ -149,13 +166,27 @@ impl Session {
 
     /// The process group that gets what is typed.
     pub(super) fn foreground(&self) -> Option<i32> {
-        lock(&self.master).as_ref()?.process_group_leader()
+        #[cfg(unix)]
+        {
+            lock(&self.master).as_ref()?.process_group_leader()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     /// Does a program ask for a password? Then whole lines are read and not shown.
     pub(super) fn hides_input(&self) -> bool {
-        let (whole_lines, shown): (u32, u32) = (2, 8); // ICANON and ECHO
-        lock(&self.master).as_ref().and_then(|m| m.get_termios()).is_some_and(|t| t.local_flags.bits() & (whole_lines | shown) == whole_lines)
+        #[cfg(unix)]
+        {
+            let (whole_lines, shown): (u32, u32) = (2, 8); // ICANON and ECHO
+            lock(&self.master).as_ref().and_then(|m| m.get_termios()).is_some_and(|t| t.local_flags.bits() & (whole_lines | shown) == whole_lines)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     /// Goes up when there is something new, but not often.
@@ -251,10 +282,12 @@ impl Drop for Session {
     }
 }
 
+#[cfg(unix)]
 extern "C" {
     fn poll(fds: *mut PollFd, count: u64, wait_ms: i32) -> i32;
 }
 
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -263,6 +296,7 @@ struct PollFd {
 }
 
 /// Until the last program has let go of the terminal, or kestrel closes it.
+#[cfg(unix)]
 fn read(mut from: std::fs::File, s: &Shared) {
     use std::os::fd::AsRawFd;
     let mut buf = [0u8; 8192];
@@ -289,7 +323,28 @@ fn read(mut from: std::fs::File, s: &Shared) {
     }
 }
 
-fn write(mut to: std::fs::File, typed: mpsc::Receiver<Vec<u8>>, s: &Shared) {
+#[cfg(not(unix))]
+fn read(mut from: Box<dyn Read + Send>, s: &Shared) {
+    let mut buf = [0u8; 8192];
+    let (mut began, mut got) = (Instant::now(), 0);
+    while !s.closing.load(Ordering::SeqCst) {
+        match from.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                lock(&s.screen).push(&buf[..n]);
+                got += n;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return,
+        }
+        if began.elapsed() >= WINDOW {
+            (began, got) = (Instant::now(), 0);
+        } else if got > FAST {
+            thread::sleep(WINDOW.saturating_sub(began.elapsed()));
+        }
+    }
+}
+
+fn write(mut to: impl Write, typed: mpsc::Receiver<Vec<u8>>, s: &Shared) {
     for b in typed {
         let ok = to.write_all(&b).is_ok(); // waits while the program does not read
         s.unread.fetch_sub(b.len(), Ordering::SeqCst);

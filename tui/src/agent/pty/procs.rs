@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+#[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -51,16 +52,37 @@ impl Proc {
 
     /// False if it has ended or belongs to somebody else.
     pub(super) fn signal(&self, sig: i32) -> bool {
-        // SAFETY: plain numbers.
-        Proc::read(self.pid).is_some_and(|now| now.start == self.start) && unsafe { kill(self.pid, sig) } == 0
+        #[cfg(unix)]
+        {
+            // SAFETY: plain numbers.
+            Proc::read(self.pid).is_some_and(|now| now.start == self.start) && unsafe { kill(self.pid, sig) } == 0
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = sig;
+            if self.pid > 1 {
+                crate::sys::kill_group_hard(self.pid as u32);
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 
 /// A signal for a whole process group.
 pub(super) fn signal_group(group: i32, sig: i32) {
+    #[cfg(unix)]
     if group > 1 {
         // SAFETY: plain numbers.
         unsafe { kill(-group, sig) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sig;
+        if group > 1 {
+            crate::sys::kill_group_hard(group as u32);
+        }
     }
 }
 

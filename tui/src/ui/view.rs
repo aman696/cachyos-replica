@@ -605,6 +605,7 @@ mod tests {
         assert!(!drawn(&mut app, 80, 12).join("\n").contains("Commands wait"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn view_the_microphone_is_seen_while_it_is_on() {
         use crate::voice::testutil::{installed, tools, FakeMic};

@@ -16,7 +16,7 @@ mod own;
 pub mod packs;
 mod sha256;
 mod state;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use add::add;

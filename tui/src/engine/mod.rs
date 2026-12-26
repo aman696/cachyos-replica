@@ -2,7 +2,7 @@
 //! sharing it between kestrels, and a loopback HTTP/1.1 client for chat requests.
 
 mod confidence;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod fakes;
 mod gate;
 mod http;

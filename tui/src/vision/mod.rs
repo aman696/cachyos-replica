@@ -24,7 +24,6 @@ use service::{run_with, Job};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -115,7 +114,11 @@ pub struct Tools {
 
 impl Tools {
     pub fn find() -> Tools {
-        let dir = var("KESTREL_MODELS_DIR").unwrap_or_else(|| "/mnt/shared/AI/models".into());
+        #[cfg(not(windows))]
+        let default_models = "/mnt/shared/AI/models";
+        #[cfg(windows)]
+        let default_models = r"F:\AI\models";
+        let dir = var("KESTREL_MODELS_DIR").unwrap_or_else(|| default_models.into());
         let file = |key: &str| var(key).unwrap_or_else(|| dir.join(usual_file(key).unwrap_or_default()));
         let model = |keys: [&str; 2], what, page| Model {
             file: file(keys[0]),
@@ -134,7 +137,19 @@ impl Tools {
             ),
             ocr: model(["KESTREL_OCR_MODEL", "KESTREL_OCR_MMPROJ"], "OCR", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF"),
             // a test must not depend on what is installed here
-            light: var("KESTREL_RAPIDOCR_DIR").or_else(|| (!cfg!(test)).then(|| "/mnt/shared/AI/tools/rapidocr".into())).map(|d| d.join("bin/python")).filter(|p| p.is_file()),
+            light: {
+                #[cfg(not(windows))]
+                let default_ocr = "/mnt/shared/AI/tools/rapidocr";
+                #[cfg(windows)]
+                let default_ocr = r"F:\AI\tools\rapidocr";
+                var("KESTREL_RAPIDOCR_DIR")
+                    .or_else(|| (!cfg!(test)).then(|| default_ocr.into()))
+                    .map(|d| {
+                        let bin = d.join("bin/python");
+                        if bin.is_file() { bin } else { d.join("Scripts/python.exe") }
+                    })
+                    .filter(|p| p.is_file())
+            },
             free: mem_available,
         }
     }
@@ -319,9 +334,7 @@ fn check_image(data: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) fn mem_available() -> u64 {
-    let t = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kib = t.lines().find_map(|l| l.strip_prefix("MemAvailable:")).and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
-    kib.unwrap_or(0) * 1024
+    crate::sys::mem_available()
 }
 
 /// A folder that only the user can open; removed with everything in it when this is dropped.
@@ -333,7 +346,7 @@ impl Temp {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let d = std::env::temp_dir().join(format!("kestrel-image-{}-{}-{}", std::process::id(), t, N.fetch_add(1, Ordering::SeqCst)));
         // fails if somebody else made it before
-        fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("{}: {}", d.display(), e))?;
+        crate::sys::create_private_dir(&d).map_err(|e| format!("{}: {}", d.display(), e))?;
         Ok(Temp(d))
     }
 
@@ -343,7 +356,9 @@ impl Temp {
 
     pub fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
         let p = self.0.join(name);
-        let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        let f = crate::sys::set_mode(&mut opts, 0o600).open(&p);
         f.and_then(|mut f| f.write_all(data)).map_err(|e| format!("{}: {}", p.display(), e))?;
         Ok(p)
     }
@@ -356,7 +371,7 @@ impl Drop for Temp {
 }
 
 /// Fake programs and models for the tests.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod testutil {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -419,7 +434,7 @@ printf '\\x89PNG\\r\\n\\x1a\\npage %s' $p > $1.png";
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::testutil::*;
     use super::*;

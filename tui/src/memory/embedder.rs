@@ -7,13 +7,16 @@ use super::meaning::{Embedder, Fail, Kind};
 use crate::json::{self, escape_str};
 use crate::vision::service::{stay, Job, Stays};
 use crate::vision::{mem_available, Temp, GIB, KEEP_FREE};
+#[cfg(unix)]
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Without a request for this long it ends.
+#[cfg(any(unix, test))]
 const IDLE: Duration = Duration::from_secs(60);
 /// After a failed start no search waits for another one so soon.
 const PAUSE: Duration = Duration::from_secs(300);
@@ -23,6 +26,7 @@ const START: Duration = Duration::from_secs(60);
 const LONGEST: Duration = Duration::from_secs(3600);
 const TICK: Duration = Duration::from_millis(50);
 /// Most bytes of an answer: one vector as JSON has about 10,000.
+#[cfg(any(unix, test))]
 const ANSWER_CAP: usize = 1 << 20;
 
 /// What a model wants to see before a question and a text, and how alike the two must be to count as related.
@@ -36,6 +40,7 @@ struct Style {
 /// By the name of the model's file. EmbeddingGemma 300M, tried with 30 made-up notes and 448 paragraphs: the right text got
 /// 0.29 to 0.56 in 21 of 22 questions, questions about something else at most 0.26, random letters up to 0.37. Of a model
 /// that is not known here, unrelated texts can be much more alike.
+#[cfg(any(unix, test))]
 fn style(file: &str) -> Style {
     let name: String = file.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     match name.contains("embeddinggemma") {
@@ -78,10 +83,16 @@ enum Phase {
 impl Server {
     /// None: not set up.
     pub(super) fn find() -> Option<Server> {
-        let file = |k| crate::settings::get(k).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
-        Some(Self::new(file("KESTREL_EMBED_SERVER")?, file("KESTREL_EMBED_MODEL")?))
+        #[cfg(not(unix))]
+        return None;
+        #[cfg(unix)]
+        {
+            let file = |k| crate::settings::get(k).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+            Some(Self::new(file("KESTREL_EMBED_SERVER")?, file("KESTREL_EMBED_MODEL")?))
+        }
     }
 
+    #[cfg(any(unix, test))]
     fn new(prog: PathBuf, model: PathBuf) -> Server {
         let file = model.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (name, style) = (format!("{} {}", file, size(&model)), style(&file));
@@ -217,6 +228,7 @@ fn size(file: &Path) -> u64 {
 }
 
 /// One HTTP request. The status and the body, or None if there is no whole answer until `end`.
+#[cfg(unix)]
 fn request(sock: &Path, what: &str, body: &str, end: Instant) -> Option<(u16, Vec<u8>)> {
     let left = || Some(end.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero());
     let mut s = UnixStream::connect(sock).ok()?;
@@ -241,7 +253,13 @@ fn request(sock: &Path, what: &str, body: &str, end: Instant) -> Option<(u16, Ve
     }
 }
 
+#[cfg(not(unix))]
+fn request(_sock: &Path, _what: &str, _body: &str, _end: Instant) -> Option<(u16, Vec<u8>)> {
+    None
+}
+
 /// `ended`: nothing more comes. Before that only an answer that names its length can be whole. llama-server names it here.
+#[cfg(any(unix, test))]
 fn answer(all: &[u8], ended: bool) -> Option<(u16, Vec<u8>)> {
     let at = all.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&all[..at]).ok()?.to_lowercase();
@@ -260,7 +278,7 @@ fn vector(answer: &[u8]) -> Option<Vec<f32>> {
     list.iter().map(|x| x.as_f64().map(|n| n as f32)).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::vision::testutil::Fakes;

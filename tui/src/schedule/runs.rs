@@ -6,11 +6,9 @@ use crate::json::{self, Val};
 use crate::sanitize;
 use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Characters of the last result that go into the next prompt.
@@ -20,13 +18,15 @@ const READ_MAX: u64 = 4 * 1024 * 1024;
 /// The end of the year 9999. Later times are damage, and would not fit the file names.
 const TIME_MAX: f64 = 253_402_300_799.0;
 
-#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "arm")))]
 const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+#[cfg(all(unix, not(any(target_arch = "aarch64", target_arch = "arm"))))]
 const O_NOFOLLOW: i32 = 0o400000;
 /// So that opening a pipe does not wait for its other end.
+#[cfg(unix)]
 const O_NONBLOCK: i32 = 0o4000;
 /// Rust sets it by itself; written out because the lock depends on it: a child such as curl would keep it.
+#[cfg(unix)]
 const O_CLOEXEC: i32 = 0o2000000;
 
 /// One task in state.json.
@@ -49,26 +49,16 @@ type State = BTreeMap<String, Entry>;
 pub(super) fn folder(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("schedules");
     let bad = |d: &Path, e: &dyn std::fmt::Display| format!("{}: {}", d.display(), e);
-    DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| bad(root, &e))?;
+    crate::sys::create_private_dir_all(root).map_err(|e| bad(root, &e))?;
     for d in [dir.clone(), dir.join("runs")] {
-        match DirBuilder::new().mode(0o700).create(&d) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(bad(&d, &e)),
-            _ => {}
-        }
-        let m = fs::symlink_metadata(&d).map_err(|e| bad(&d, &e))?;
-        if !m.is_dir() {
-            return Err(bad(&d, &"is not a folder (links are not followed)"));
-        }
-        if m.permissions().mode() & 0o077 != 0 {
-            fs::set_permissions(&d, Permissions::from_mode(0o700)).map_err(|e| bad(&d, &e))?;
-        }
+        crate::sys::ensure_private_dir(&d).map_err(|e| bad(&d, &e))?;
     }
     Ok(dir)
 }
 
 /// None: there is no such file. Links, folders and pipes are errors.
 pub(super) fn read(path: &Path) -> io::Result<Option<String>> {
-    let f = match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path) {
+    let f = match crate::sys::open_nofollow_read(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         f => f?,
     };
@@ -88,7 +78,9 @@ fn random_mark() -> String {
 /// A new private file beside `path` with this text, to be renamed to it.
 pub(super) fn temp_beside(path: &Path, text: &str) -> Result<PathBuf, String> {
     let tmp = path.with_file_name(format!(".{}.tmp", random_mark()));
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| format!("{}: {}", tmp.display(), e))?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    let mut f = crate::sys::set_mode(&mut opts, 0o600).open(&tmp).map_err(|e| format!("{}: {}", tmp.display(), e))?;
     if let Err(e) = f.write_all(text.as_bytes()).and_then(|()| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("{}: {}", path.display(), e));
@@ -170,34 +162,37 @@ pub(super) fn load_state(root: &Path) -> State {
 /// Held as long as it lives. While someone has it, nobody else runs tasks or writes state.json.
 pub struct Lock(File);
 
+#[cfg(unix)]
 extern "C" {
     fn flock(fd: i32, op: i32) -> i32;
 }
+#[cfg(unix)]
 const LOCK_EX: i32 = 2;
+#[cfg(unix)]
 const LOCK_NB: i32 = 4;
+#[cfg(unix)]
 const LOCK_UN: i32 = 8;
 
 impl Drop for Lock {
     /// Not only by closing: a child that is just starting may still have a copy for a moment.
     fn drop(&mut self) {
-        unsafe { flock(self.0.as_raw_fd(), LOCK_UN) };
+        crate::sys::unlock(&self.0);
     }
 }
 
 /// None: somebody else has it (only without `wait`).
 pub(super) fn lock_file(path: &Path, wait: bool) -> Result<Option<Lock>, String> {
     let bad = |e: io::Error| format!("{}: {}", path.display(), e);
-    let flags = O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
-    let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(flags).open(path).map_err(bad)?;
+    let f = crate::sys::open_lock_file(path).map_err(bad)?;
     loop {
-        if unsafe { flock(f.as_raw_fd(), if wait { LOCK_EX } else { LOCK_EX | LOCK_NB }) } == 0 {
-            return Ok(Some(Lock(f)));
+        if !wait {
+            return if crate::sys::try_lock(&f, true) { Ok(Some(Lock(f))) } else { Ok(None) };
         }
-        let e = io::Error::last_os_error();
-        match e.kind() {
-            ErrorKind::WouldBlock => return Ok(None),
-            ErrorKind::Interrupted => {}
-            _ => return Err(bad(e)),
+        match crate::sys::lock_blocking(&f, true) {
+            Ok(()) => return Ok(Some(Lock(f))),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(bad(e)),
         }
     }
 }
@@ -318,6 +313,6 @@ pub fn record_run(root: &Path, task: &Task, slot: i64, outcome: &Outcome, now: i
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "runs_tests.rs"]
 pub(super) mod tests;

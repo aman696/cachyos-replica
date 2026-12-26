@@ -409,7 +409,7 @@ impl Mcp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::super::fake_server::{call, desk_with, log, names, set};
     use super::super::fence;

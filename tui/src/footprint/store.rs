@@ -1,9 +1,8 @@
 //! The folder of the dossiers: only for the user, outside every git repository, and nothing else of kestrel reads it. The VM
 //! modes have a folder of their own inside, so that dark web text never shows up in laptop mode.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Err: this data folder may not hold a dossier. Nothing is made.
@@ -20,24 +19,19 @@ pub fn check(data: &Path) -> Result<(), String> {
 fn folder(data: &Path, vm: bool) -> Result<PathBuf, String> {
     check(data)?;
     let mut dir = data.join("footprints");
-    DirBuilder::new().recursive(true).mode(0o700).create(data).map_err(|e| e.to_string())?;
+    crate::sys::create_private_dir_all(data).map_err(|e| e.to_string())?;
     for more in [None, vm.then_some("vm")] {
         dir = more.map_or(dir.clone(), |m| dir.join(m));
-        match DirBuilder::new().mode(0o700).create(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
-            _ => {}
-        }
-        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            return Err(format!("{} is not a plain folder.", dir.display()));
-        }
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        crate::sys::ensure_private_dir(&dir).map_err(|e| e.to_string())?;
     }
     Ok(dir)
 }
 
 fn write(file: &Path, text: &str) -> Result<(), String> {
     // never an existing file, and so no link
-    let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(file);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    let f = crate::sys::set_mode(&mut opts, 0o600).open(file);
     f.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("{}: {}", file.display(), e))
 }
 
@@ -93,7 +87,7 @@ pub fn delete(data: &Path, vm: bool, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

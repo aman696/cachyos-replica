@@ -117,7 +117,7 @@ pub(super) fn restricted_turn(cfg: &Config, prompt: &str, history: &[Turn], canc
     }, &unread, &[], &[])
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::consent::WEB_SEEN;
     use super::super::Past;

@@ -10,7 +10,6 @@
 use super::find::{self, is_name, one_line, FILE};
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -176,7 +175,7 @@ fn copy_clean(src: &Path, dst: &Path, depth: usize, files: &mut usize, bytes: &m
             }
             fs::copy(&from, &to).map_err(|e| format!("Could not copy {}: {}", from.display(), e))?;
             // Strip executable bits so dropped files never become runnable by accident.
-            let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o644));
+            let _ = crate::sys::set_path_mode(&to, 0o644);
         } else {
             return Err(format!("Unsupported special file: {}", one_line(&name_str)));
         }

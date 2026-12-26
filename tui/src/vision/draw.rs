@@ -12,6 +12,7 @@ use crate::sanitize;
 use ::image::{DynamicImage, ImageFormat};
 use std::ffi::OsString;
 use std::fmt::Write as _;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -144,9 +145,19 @@ impl Order {
 
 /// The address of a file, with every special character written as a code.
 fn address(file: &Path) -> String {
-    file.as_os_str().as_bytes().iter().fold("file://".to_string(), |mut s, b| {
+    #[cfg(unix)]
+    let bytes = file.as_os_str().as_bytes();
+    #[cfg(not(unix))]
+    let norm = {
+        let s = file.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') { s } else { format!("/{s}") }
+    };
+    #[cfg(not(unix))]
+    let bytes = norm.as_bytes();
+    bytes.iter().fold("file://".to_string(), |mut s, b| {
         match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => s.push(*b as char),
+            b':' if cfg!(windows) => s.push(':'),
             _ => s += &format!("%{:02X}", b),
         }
         s

@@ -14,7 +14,7 @@ pub mod cases;
 pub mod cycle;
 pub mod failures;
 pub mod rules;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use failures::{Failure, Kind};

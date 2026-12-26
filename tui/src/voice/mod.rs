@@ -251,7 +251,7 @@ fn without_repeats(text: &str) -> String {
     once.trim().to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub mod testutil;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -9,10 +9,9 @@ use crate::{pdf, sanitize};
 use ::image::imageops::FilterType;
 use ::image::metadata::Orientation;
 use ::image::{DynamicImage, GenericImageView, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Cursor, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -195,8 +194,10 @@ fn save(dir: &Path, page: Page, what: impl Hash, img: &DynamicImage) -> Result<P
     img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).map_err(|e| format!("cannot make a PNG: {}", e))?;
     let file = dir.join(format!("{:016x}-{}-{:016x}.png", page.0, page.1, hash(what)));
     let err = |e: std::io::Error| format!("{}: {}", file.display(), e);
-    DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(err)?;
-    let written = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).and_then(|mut f| f.write_all(&png));
+    crate::sys::create_private_dir_all(dir).map_err(err)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    let written = crate::sys::set_mode(&mut opts, 0o600).open(&file).and_then(|mut f| f.write_all(&png));
     if let Err(e) = written {
         let _ = fs::remove_file(&file); // no half picture
         return Err(err(e));
@@ -265,7 +266,7 @@ impl Seen {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::ocr::SLOW_LIMIT;
     use super::super::testutil::*;

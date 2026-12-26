@@ -23,7 +23,7 @@ fn below_kestrel(proc: &Path, me: u32) -> bool {
     std::iter::successors(parent(me), |p| parent(*p)).take_while(|p| *p > 1).take(100).any(kestrel)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

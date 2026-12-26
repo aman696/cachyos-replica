@@ -64,13 +64,22 @@ pub(super) fn start_bash(mem: Option<&str>, start: &[&str]) -> (Command, Option<
 impl Agent {
     /// Ok(output) for exit 0; Err(output + exit code) otherwise.
     pub(super) fn bash(&self, cmd: &str, cancel: &AtomicBool) -> Result<String, String> {
+        #[cfg(not(windows))]
         let start = root::bash(cmd);
+        #[cfg(windows)]
+        let start: &[&str] = &["powershell", "-NoProfile", "-Command"];
         let (mut c, fuse) = start_bash(self.mem.as_deref(), start);
+        #[cfg(not(windows))]
         c.arg("-c").arg(format!("exec 2>&1\n{}", cmd));
+        #[cfg(windows)]
+        c.arg(cmd);
         let (text, code) = self.run_command(c, cancel, fuse.as_ref().map(|f| f.1.as_str()));
         let silent = text.is_empty();
         let mut text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        #[cfg(not(windows))]
         let needs_root = start.len() > 1 && root::needed(&text, code == Ok(0));
+        #[cfg(windows)]
+        let needs_root = false;
         text = self.fit(text, true);
         if needs_root {
             text.push_str(root::NOTE);
@@ -94,14 +103,14 @@ impl Agent {
 
     /// Output and exit code (-1: killed by a signal), or why it was stopped. `unit`: the scope the command runs in.
     pub(super) fn run_command(&self, mut cmd: Command, cancel: &AtomicBool, unit: Option<&str>) -> (String, Result<i32, String>) {
-        use std::os::unix::process::CommandExt;
-        let child = cmd
-            .current_dir(&self.cwd)
+        cmd.current_dir(&self.cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
+            .stdout(Stdio::piped());
+        #[cfg(not(windows))]
+        cmd.stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.stderr(Stdio::piped());
+        let child = crate::sys::own_group(&mut cmd).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => return (String::new(), Err(format!("cannot start bash: {}", e))),
@@ -120,9 +129,22 @@ impl Agent {
             }
             let _ = done_tx.send(());
         });
+        #[cfg(windows)]
+        if let Some(mut err) = child.stderr.take() {
+            let b3 = buf.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = err.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    b3.lock().unwrap().push(&chunk[..n]);
+                }
+            });
+        }
         let start = Instant::now();
         let kill = |pid: u32| {
-            let _ = Command::new("kill").arg("-KILL").arg(format!("-{}", pid)).stderr(Stdio::null()).status();
+            crate::sys::kill_group_hard(pid);
         };
         let mut why = None;
         let status = loop {
@@ -155,7 +177,7 @@ impl Agent {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use crate::agent::tests::{call, tmpdir};
     use super::super::{BASH_TIMEOUT, OUT_CAP};

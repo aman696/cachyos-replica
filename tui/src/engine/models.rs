@@ -5,24 +5,33 @@ use super::launch::qwen_dir;
 use super::models_file::{self, Entry, File};
 use super::strata_cfg::{same_file, StrataCfg};
 use super::DEFAULT_MODEL;
+#[cfg(not(windows))]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The most that fits on the 8 GB GPU: 65,536 runs out of memory. With 41,600 tokens in it 618 MiB stay free.
-const MIRO_CTX: u32 = 49_152;
+#[cfg(not(windows))]
 const DEFAULT_MODELS_DIR: &str = "/mnt/shared/AI/models";
-const MIROTHINKER_SCRIPT: &str = "run-mirothinker.sh";
-const MIROTHINKER_FILE: &str = "mirothinker-v1.5-30b/MiroThinker-v1.5-30B.i1-IQ4_XS.gguf";
+#[cfg(windows)]
+const DEFAULT_MODELS_DIR: &str = r"F:\AI\models";
 
 /// The run config of the launcher without --runcfg. This and other paths of run configs may be relative to `qwen_dir()`.
+#[cfg(not(windows))]
 pub(super) const DEFAULT_CFG: &str = "results/bench/runcfg.json";
+#[cfg(windows)]
+pub(super) const DEFAULT_CFG: &str = r"strata\install\strata-qwen4-35b-a3b-ud-iq3_xxs.json";
+#[cfg(not(windows))]
 const ABLITERATED_CFG: &str = "strata-linux/install/strata-qwen4-35b-a3b-abliterated-huihui.json";
+#[cfg(windows)]
+const ABLITERATED_CFG: &str = r"strata\install\strata-qwen4-35b-a3b-abliterated-huihui.json";
+#[cfg(not(windows))]
 const FOUND_IN: &str = "strata-linux/install";
+#[cfg(windows)]
+const FOUND_IN: &str = r"strata\install";
 
 /// The most context that run-qwen4.sh gives a server; compact::COMPACT_AT fits it.
 pub(super) const STRATA_CTX: u32 = 131_072;
-pub(super) const BUILT_IN: [&str; 3] = ["qwen", "abliterated", "mirothinker"];
+pub(super) const BUILT_IN: [&str; 2] = ["qwen", "abliterated"];
 
 /// How to start a model.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,18 +82,6 @@ impl Model {
             abliterated: true,
             start: Start::Strata { runcfg: Some(ABLITERATED_CFG.into()) },
             ..Model::default()
-        }
-    }
-
-    fn mirothinker(models_dir: &Path) -> Self {
-        Model {
-            name: "mirothinker".into(),
-            description: "MiroThinker 1.5 30B, trained for web research (llama-server)".into(),
-            id: "mirothinker-v1.5-30b".into(),
-            abliterated: false,
-            start: Start::LlamaServer { script: models_dir.join(MIROTHINKER_SCRIPT), file: Some(models_dir.join(MIROTHINKER_FILE)) },
-            ctx: MIRO_CTX,
-            compact_at: compact_at(MIRO_CTX),
         }
     }
 
@@ -151,6 +148,7 @@ pub fn default_model() -> Result<Model, String> {
 /// Where to look.
 struct Places {
     qwen: PathBuf,
+    #[allow(dead_code)]
     models: PathBuf,
     user_file: Option<PathBuf>,
 }
@@ -163,8 +161,7 @@ struct Catalog {
 
 impl Places {
     fn from_env() -> Self {
-        let dir = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let data = dir("XDG_DATA_HOME").or(dir("HOME").map(|h| h.join(".local/share")));
+        let data = crate::sys::data_dir();
         Places {
             qwen: qwen_dir(),
             models: crate::settings::get("KESTREL_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| DEFAULT_MODELS_DIR.into()),
@@ -174,8 +171,6 @@ impl Places {
 
     fn catalog(&self) -> Catalog {
         let mut c = Catalog { models: vec![Model::default(), Model::abliterated_qwen()], skipped: Vec::new(), default: None };
-        let miro = Model::mirothinker(&self.models);
-        c.add("mirothinker", miro.check_files(&self.qwen).map(|()| miro));
         let file = self.user_models(&mut c.skipped);
         c.default = file.default;
         for e in file.entries {
@@ -298,7 +293,7 @@ impl Catalog {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::fakes::{temp_dir, write_cfg};
     use super::*;
@@ -321,18 +316,8 @@ mod tests {
         let p = places("builtin");
         let c = p.catalog();
         assert_eq!(names(&c), ["qwen", "abliterated"]);
-        assert!(why(&c, "mirothinker").contains("run-mirothinker.sh is missing"));
-        assert!(c.find("miro").unwrap_err().contains("there are: qwen, abliterated"));
-        assert!(c.find("mirothinker").unwrap_err().contains("is missing"));
-
-        fs::create_dir_all(p.models.join(MIROTHINKER_FILE).parent().unwrap()).unwrap();
-        fs::write(p.models.join(MIROTHINKER_SCRIPT), "").unwrap();
-        assert!(why(&p.catalog(), "mirothinker").contains("gguf is missing"));
-        fs::write(p.models.join(MIROTHINKER_FILE), "").unwrap();
-        let c = p.catalog();
         assert!(c.skipped.is_empty(), "{:?}", c.skipped);
-        let m = c.find("Miro").unwrap();
-        assert!(m.is_llama_server() && !m.abliterated && m.compact_at == compact_at(MIRO_CTX) && m.ctx == MIRO_CTX);
+        assert!(c.find("miro").unwrap_err().contains("there are: qwen, abliterated"));
         assert_eq!(c.find("qwen"), Ok(Model::default()));
         assert_eq!(c.find("ab"), Ok(Model::abliterated_qwen()));
         assert!(Model::abliterated_qwen().abliterated && !Model::default().abliterated && Model::default().compact_at == 0);

@@ -6,7 +6,6 @@ use super::find::{Part, Places};
 use super::{data_dir, file};
 use crate::{agent, sanitize};
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "\
@@ -178,10 +177,12 @@ fn write(path: &Path, set: &Set) -> Result<(), String> {
     };
     let text = file::with(&old, set).map_err(|e| format!("{}: {}", path.display(), e))?;
     if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(bad)?;
+        crate::sys::create_private_dir_all(dir).map_err(bad)?;
     }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(bad)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    let mut f = crate::sys::set_mode(&mut opts, 0o600).open(&tmp).map_err(bad)?;
     f.write_all(text.as_bytes()).and_then(|()| f.sync_all()).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         bad(e)
@@ -253,6 +254,6 @@ fn ask(rows: &[Row], n: usize, path: PathBuf) -> i32 {
     0
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "setup_tests.rs"]
 mod tests;

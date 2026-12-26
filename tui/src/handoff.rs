@@ -123,7 +123,7 @@ pub fn last_code(text: &str) -> Option<String> {
     open.map(|b| b.3.join("\n")).or(last).filter(|b| !b.trim().is_empty())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

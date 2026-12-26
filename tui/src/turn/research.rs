@@ -320,7 +320,7 @@ fn write_answer(prompt: &str, dec: &RouteDecision, job: &Job, notes_n: u64, hist
     Ok(answer)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::context::summary_request;
     use super::super::testutil::*;

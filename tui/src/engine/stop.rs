@@ -2,34 +2,25 @@
 
 use super::gate::{descendants, find_listener_pid, is_llama_server, read_cmdline};
 use super::running::{Kind, Running};
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const SIGKILL: i32 = 9;
-const SIGTERM: i32 = 15;
 /// The launcher ends its server and engine itself, in up to ~15 s.
 pub(super) const LAUNCHER_GRACE: Duration = Duration::from_secs(20);
 const LLAMA_GRACE: Duration = Duration::from_secs(10);
 
-/// PID and start time in clock ticks since boot: together they name one process, also after the PID is reused.
+/// PID and start time: together they name one process, also after the PID is reused.
 pub(super) type Proc = (u32, u64);
 
-fn stat(pid: u32) -> Option<Vec<String>> {
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
-    Some(stat.rsplit_once(')')?.1.split_whitespace().map(str::to_string).collect())
-}
-
 pub(super) fn start_time(pid: u32) -> Option<u64> {
-    stat(pid)?.get(19)?.parse().ok()
+    crate::sys::process_start_time(pid)
 }
 
 /// A zombie (Z) has ended: it only waits for its parent. X is the moment in which the kernel clears it away.
 pub(super) fn alive((pid, start): Proc) -> bool {
-    start_time(pid) == Some(start) && stat(pid).is_some_and(|f| !matches!(f[0].as_str(), "Z" | "X"))
+    start_time(pid) == Some(start) && crate::sys::pid_alive(pid)
 }
 
 /// A process and all below it.
@@ -37,13 +28,13 @@ fn family(pid: u32) -> Vec<Proc> {
     descendants(pid).into_iter().filter_map(|p| Some((p, start_time(p)?))).collect()
 }
 
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-fn signal(p: Proc, sig: i32) {
+fn signal(p: Proc, hard: bool) {
     if p.0 > 1 && alive(p) {
-        unsafe { kill(p.0 as i32, sig) };
+        if hard {
+            crate::sys::kill_group_hard(p.0);
+        } else {
+            crate::sys::kill_group_term(p.0);
+        }
     }
 }
 
@@ -62,12 +53,12 @@ fn wait_gone(procs: &[Proc], grace: Duration) -> bool {
 fn kill_all(procs: &[Proc]) {
     let mut all: Vec<Proc> = procs.iter().filter(|&&p| alive(p)).flat_map(|p| family(p.0)).collect();
     all.extend(procs);
-    all.iter().for_each(|&p| signal(p, SIGKILL));
+    all.iter().for_each(|&p| signal(p, true));
     wait_gone(&all, Duration::from_secs(5));
 }
 
 fn end_all(procs: &[Proc], grace: Duration) {
-    procs.iter().for_each(|&p| signal(p, SIGTERM));
+    procs.iter().for_each(|&p| signal(p, false));
     if !wait_gone(procs, grace) {
         kill_all(procs);
     }
@@ -76,9 +67,7 @@ fn end_all(procs: &[Proc], grace: Duration) {
 /// SIGKILL to what is left of the process group of a launcher that has ended. While the group has members, no other
 /// process can get its number.
 pub(super) fn kill_group(launcher: u32) {
-    if launcher > 1 {
-        unsafe { kill(-(launcher as i32), SIGKILL) };
-    }
+    crate::sys::kill_group_hard(launcher);
 }
 
 /// Stop a launcher that this kestrel started, with all it started. `tell_all`: SIGTERM goes to every process, not only
@@ -86,7 +75,7 @@ pub(super) fn kill_group(launcher: u32) {
 pub(super) fn stop_child(child: &mut Child, tell_all: bool, grace: Duration) {
     let procs = family(child.id());
     let told = if tell_all { &procs[..] } else { &procs[..procs.len().min(1)] };
-    told.iter().for_each(|&p| signal(p, SIGTERM));
+    told.iter().for_each(|&p| signal(p, false));
     let end = Instant::now() + grace;
     while matches!(child.try_wait(), Ok(None)) && Instant::now() < end {
         thread::sleep(Duration::from_millis(50));
@@ -97,7 +86,15 @@ pub(super) fn stop_child(child: &mut Child, tell_all: bool, grace: Duration) {
 }
 
 fn stop_strata(dir: &Path) {
+    #[cfg(not(windows))]
     let _ = Command::new("bash").args(["run-qwen4.sh", "--stop"]).current_dir(dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "run-qwen4.ps1", "-Stop"])
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Stop the server that a kestrel started: `launcher` is its first process.
@@ -135,11 +132,10 @@ pub(super) fn stop_running(dir: &Path, port: u16, own: &[Proc]) -> Result<(), St
 
 /// Does the process belong to this user?
 fn mine(pid: u32) -> bool {
-    let uid = |p: &str| fs::metadata(format!("/proc/{}", p)).map(|m| m.uid());
-    matches!((uid(&pid.to_string()), uid("self")), (Ok(a), Ok(b)) if a == b)
+    crate::sys::is_same_user(pid)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

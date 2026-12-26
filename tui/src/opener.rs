@@ -4,8 +4,6 @@
 use crate::sanitize;
 use std::fs::File;
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::{FileExt, MetadataExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -49,7 +47,7 @@ pub fn started() -> SystemTime {
 
 /// ctime: last written on this disk, also for copied files. File clocks run a little behind.
 pub fn made_since(m: &std::fs::Metadata, started: SystemTime) -> bool {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(m.ctime().max(0) as u64) + Duration::from_secs(2) >= started
+    SystemTime::UNIX_EPOCH + Duration::from_secs(crate::sys::ctime_secs(m)) + Duration::from_secs(2) >= started
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -69,6 +67,8 @@ struct Running {
     url: Option<String>,
     child: Child,
     out: File,
+    #[cfg(windows)]
+    out_path: Option<PathBuf>,
 }
 
 impl Running {
@@ -76,23 +76,24 @@ impl Running {
     fn output(&self) -> String {
         let len = self.out.metadata().map(|m| m.len()).unwrap_or(0);
         let mut buf = vec![0; len.min(OUT_TAIL) as usize];
-        let n = self.out.read_at(&mut buf, len.saturating_sub(OUT_TAIL)).unwrap_or(0);
+        let n = crate::sys::read_at(&self.out, &mut buf, len.saturating_sub(OUT_TAIL)).unwrap_or(0);
         sanitize::clean(String::from_utf8_lossy(&buf[..n]).trim())
     }
 
     /// Stop the program and everything it started.
     fn kill(mut self) {
-        let group = format!("-{}", self.child.id());
-        let signal = |sig: &str| {
-            let _ = Command::new("kill").args([sig, "--", &group]).stderr(Stdio::null()).status();
-        };
-        signal("-TERM");
+        let pid = self.child.id();
+        crate::sys::kill_group_term(pid);
         let t0 = Instant::now();
         while matches!(self.child.try_wait(), Ok(None)) && t0.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(POLL);
         }
-        signal("-KILL");
+        crate::sys::kill_group_hard(pid);
         let _ = self.child.wait();
+        #[cfg(windows)]
+        if let Some(p) = self.out_path {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -109,7 +110,11 @@ pub struct Opener {
 
 impl Opener {
     fn new() -> Self {
-        Opener { started: SystemTime::now(), launcher: vec!["xdg-open".into()], wait: Duration::from_secs(20), running: Vec::new(), last: None, panel: None }
+        #[cfg(not(windows))]
+        let launcher = vec!["xdg-open".into()];
+        #[cfg(windows)]
+        let launcher = vec!["cmd".into(), "/C".into(), "start".into(), String::new()];
+        Opener { started: SystemTime::now(), launcher, wait: Duration::from_secs(20), running: Vec::new(), last: None, panel: None }
     }
 
     /// Open it and remember it for `/open`. Returns a line for the model.
@@ -165,7 +170,10 @@ impl Opener {
             None => {
                 let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| format!("no free port: {}", e))?.port();
                 let url = format!("http://127.0.0.1:{}/", port);
+                #[cfg(not(windows))]
                 let mut server = Command::new("python3");
+                #[cfg(windows)]
+                let mut server = Command::new("python");
                 server.args(["-I", "-m", "http.server", "--bind", "127.0.0.1", "--directory", &key, &port.to_string()]);
                 self.start(server, key, Some(&url), cancel)?;
                 Ok(url)
@@ -177,8 +185,18 @@ impl Opener {
         if url.is_some_and(|u| local_port(u).is_none()) {
             return Err("the url must be on this laptop with a port, like http://127.0.0.1:8000/".into());
         }
-        let mut bash = Command::new("bash");
-        bash.arg("-c").arg(command).current_dir(cwd);
+        #[cfg(not(windows))]
+        let bash = {
+            let mut c = Command::new("bash");
+            c.arg("-c").arg(command).current_dir(cwd);
+            c
+        };
+        #[cfg(windows)]
+        let bash = {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-Command", command]).current_dir(cwd);
+            c
+        };
         self.start(bash, url.unwrap_or(command).to_string(), url, cancel)?;
         match url {
             Some(u) => {
@@ -204,10 +222,19 @@ impl Opener {
         if port.is_some_and(answers) {
             return Err(format!("port {} is already in use; pick another one", port.unwrap_or(0)));
         }
-        let out = output_file().map_err(|e| format!("cannot write to the temp folder: {}", e))?;
+        let (out, out_path) = output_file().map_err(|e| format!("cannot write to the temp folder: {}", e))?;
         let clone = || out.try_clone().map(Stdio::from).map_err(|e| e.to_string());
-        let child = cmd.stdin(Stdio::null()).stdout(clone()?).stderr(clone()?).process_group(0).spawn().map_err(|e| format!("cannot start: {}", e))?;
-        let mut r = Running { key, url: url.map(str::to_string), child, out };
+        let child = crate::sys::own_group(cmd.stdin(Stdio::null()).stdout(clone()?).stderr(clone()?)).spawn().map_err(|e| format!("cannot start: {}", e))?;
+        let mut r = Running {
+            key,
+            url: url.map(str::to_string),
+            child,
+            out,
+            #[cfg(windows)]
+            out_path,
+        };
+        #[cfg(not(windows))]
+        let _ = out_path;
         let t0 = Instant::now();
         let wait = if port.is_some() { self.wait } else { Duration::from_millis(1500) };
         let problem = loop {
@@ -233,13 +260,12 @@ impl Opener {
 
     /// Hand a file or address to the desktop. The app it opens is the user's and stays open.
     fn show(&self, what: &str) -> Result<(), String> {
-        let mut child = Command::new(&self.launcher[0])
+        let mut child = crate::sys::own_group(Command::new(&self.launcher[0])
             .args(&self.launcher[1..])
             .arg(what)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
+            .stderr(Stdio::null()))
             .spawn()
             .map_err(|e| format!("could not open {}: {}: {}", what, self.launcher[0], e))?;
         let t0 = Instant::now();
@@ -303,19 +329,26 @@ fn local_port(url: &str) -> Option<u16> {
 
 /// Never put the home folder, or a folder above it, on a port: other programs could read everything in it.
 fn serve_allowed(d: &Path) -> Result<(), String> {
-    match std::env::var_os("HOME") {
-        Some(h) if Path::new(&h).starts_with(d) => Err("put the page in a folder of its own; the home folder is not served".into()),
+    match crate::sys::home_dir() {
+        Some(h) if h.starts_with(d) => Err("put the page in a folder of its own; the home folder is not served".into()),
         _ => Ok(()),
     }
 }
 
-/// A file without a name for a program's output: it disappears by itself.
-fn output_file() -> std::io::Result<File> {
+/// A file without a name for a program's output: it disappears by itself (on Windows, removed on kill).
+fn output_file() -> std::io::Result<(File, Option<PathBuf>)> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let p = std::env::temp_dir().join(format!("kestrel-out-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let f = File::options().read(true).append(true).create_new(true).open(&p)?;
-    std::fs::remove_file(&p)?;
-    Ok(f)
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(&p)?;
+        Ok((f, None))
+    }
+    #[cfg(windows)]
+    {
+        Ok((f, Some(p)))
+    }
 }
 
 #[cfg(test)]

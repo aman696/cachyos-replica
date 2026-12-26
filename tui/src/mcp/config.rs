@@ -17,8 +17,7 @@ pub(super) struct Spec {
 }
 
 pub(super) fn config_path() -> Option<PathBuf> {
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    Some(data?.join("kestrel/mcp.toml"))
+    crate::sys::data_dir().map(|d| d.join("kestrel/mcp.toml"))
 }
 
 /// The small part of TOML that mcp.toml may use, each entry on one line:

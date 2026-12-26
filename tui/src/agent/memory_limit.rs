@@ -159,7 +159,7 @@ pub(super) fn memory_note(end: ScopeEnd, mem: &str, code: &Result<i32, String>, 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use crate::agent::tests::tmpdir;
     use super::super::Agent;

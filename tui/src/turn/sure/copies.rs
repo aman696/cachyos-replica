@@ -4,7 +4,6 @@ use crate::agent;
 use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -41,9 +40,9 @@ impl Copies {
         static N: AtomicUsize = AtomicUsize::new(0);
         let folder = agent::output_folder().ok_or("there is no folder for a copy of the project")?;
         let failed = |e: std::io::Error| format!("no folder for a copy of the project: {}", e);
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(failed)?;
+        crate::sys::create_private_dir_all(&folder).map_err(failed)?;
         let base = folder.canonicalize().map_err(failed)?.join(format!("sure-{}", N.fetch_add(1, Ordering::SeqCst)));
-        fs::DirBuilder::new().mode(0o700).create(&base).map_err(failed)?; // an error if it is there: only own folders are removed
+        crate::sys::create_private_dir(&base).map_err(failed)?; // an error if it is there: only own folders are removed
         Ok(Copies { base, made: 0 })
     }
 
@@ -100,15 +99,14 @@ fn put(from: &Path, to: &Path, project: &Path, link: bool) -> std::io::Result<bo
         let target = fs::read_link(from)?;
         let inside = target.is_relative() && from.canonicalize().is_ok_and(|p| p.starts_with(project));
         if inside {
-            return std::os::unix::fs::symlink(target, to).map(|()| true);
+            return crate::sys::symlink_same(&target, to, from.is_dir()).map(|()| true);
         }
         if !from.is_file() {
             return Ok(false); // a folder elsewhere, or nothing
         }
     }
     fs::copy(from, to)?;
-    let mode = fs::metadata(to)?.permissions().mode();
-    fs::set_permissions(to, fs::Permissions::from_mode(mode | 0o600)).map(|()| true) // so that Qwen can change it
+    crate::sys::set_path_mode(to, 0o600).map(|()| true) // so that Qwen can change it
 }
 
 impl Drop for Copies {
@@ -117,14 +115,14 @@ impl Drop for Copies {
         if self.base.exists() {
             // a test can leave a folder that nobody may write in
             for e in ignore::WalkBuilder::new(&self.base).standard_filters(false).follow_links(false).build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_dir())) {
-                let _ = fs::set_permissions(e.path(), fs::Permissions::from_mode(0o700));
+                let _ = crate::sys::set_path_mode(e.path(), 0o700);
             }
             let _ = fs::remove_dir_all(&self.base);
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

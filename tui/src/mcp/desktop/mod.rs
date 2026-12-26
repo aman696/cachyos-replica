@@ -23,7 +23,7 @@ mod ocr;
 mod paste;
 pub mod pointer;
 mod reading;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 mod windows;
 

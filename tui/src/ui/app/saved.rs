@@ -281,7 +281,7 @@ fn answer_sources(answer: &str) -> Vec<String> {
     if listed.is_empty() { cite::unread(text, &unopened, "") } else { listed }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::testutil::{app, enter, is_error, last};
     use super::*;

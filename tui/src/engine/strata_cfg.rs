@@ -72,8 +72,11 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
-/// Paths from Windows: its drive F: is mounted two folders above Qwen's.
+/// Paths from Windows: on Linux its drive F: is mounted two folders above Qwen's.
 fn localize(qwen: &Path, value: &str) -> String {
+    if cfg!(windows) {
+        return value.into();
+    }
     match (value.strip_prefix("F:\\"), qwen.parent().and_then(Path::parent)) {
         (Some(rest), Some(root)) => root.join(rest.replace('\\', "/")).to_string_lossy().into_owned(),
         _ => value.into(),

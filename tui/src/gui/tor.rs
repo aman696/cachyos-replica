@@ -307,5 +307,5 @@ impl Tor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub mod tests;

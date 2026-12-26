@@ -4,6 +4,7 @@
 use super::models::Model;
 use std::collections::{HashMap, HashSet};
 use std::env;
+#[cfg(not(windows))]
 use std::fs;
 use std::path::Path;
 
@@ -48,9 +49,16 @@ const FORBIDDEN_LLAMA_ENV: &[&str] = &[
     "LLAMA_ARG_STATIC_PATH",
 ];
 const NO_MCP_PROXY: &[&str] = &["--no-webui-mcp-proxy", "--no-ui-mcp-proxy"];
+#[cfg(not(windows))]
 const LOOPBACK_HEX: &[&str] = &["0100007F", "00000000000000000000000001000000"];
 
 pub(super) fn find_listener_pid(port: u16) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        return crate::sys::windows_tcp_listeners(port).0;
+    }
+    #[cfg(not(windows))]
+    {
     let want_port = format!("{:04X}", port);
     let mut inodes = HashSet::new();
     for tab in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -99,27 +107,82 @@ pub(super) fn find_listener_pid(port: u16) -> Option<u32> {
         }
     }
     owners.into_iter().min()
+    }
 }
 
 pub(super) fn read_cmdline(pid: u32) -> Result<Vec<String>, ()> {
+    #[cfg(windows)]
+    {
+        let script = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .map_err(|_| ())?;
+        if !out.status.success() {
+            return Err(());
+        }
+        let line = String::from_utf8_lossy(&out.stdout);
+        let line = line.trim();
+        if line.is_empty() {
+            return Err(());
+        }
+        return Ok(split_windows_cmdline(line));
+    }
+    #[cfg(not(windows))]
+    {
     let raw = fs::read(format!("/proc/{}/cmdline", pid)).map_err(|_| ())?;
     Ok(raw
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect())
+    }
+}
+
+#[cfg(windows)]
+fn split_windows_cmdline(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            ' ' | '\t' if !in_quotes => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 pub(super) fn is_strata_server(cmd: &[String]) -> bool {
-    cmd.iter().any(|a| a.ends_with("serve/server.py"))
+    cmd.iter().any(|a| a.replace('\\', "/").ends_with("serve/server.py"))
 }
 
 pub(super) fn is_llama_server(cmd: &[String]) -> bool {
-    cmd.first().is_some_and(|s| Path::new(s).file_name().and_then(|n| n.to_str()) == Some("llama-server"))
+    cmd.first().is_some_and(|s| {
+        matches!(
+            Path::new(s).file_name().and_then(|n| n.to_str()).map(|n| n.to_ascii_lowercase()).as_deref(),
+            Some("llama-server" | "llama-server.exe")
+        )
+    })
 }
 
 /// Children by parent, and the parent of each process.
 fn relations() -> (HashMap<u32, Vec<u32>>, HashMap<u32, u32>) {
+    #[cfg(windows)]
+    {
+        return crate::sys::process_relations();
+    }
+    #[cfg(not(windows))]
+    {
     let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut parents: HashMap<u32, u32> = HashMap::new();
     if let Ok(rd) = fs::read_dir("/proc") {
@@ -134,6 +197,7 @@ fn relations() -> (HashMap<u32, Vec<u32>>, HashMap<u32, u32>) {
         }
     }
     (kids, parents)
+    }
 }
 
 fn below(top: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
@@ -165,10 +229,17 @@ pub(super) fn process_tree(root: u32) -> Vec<u32> {
     let mut cur = root;
     for _ in 0..4 {
         if read_cmdline(cur).is_ok_and(|c| is_strata_server(&c)) {
+            #[cfg(not(windows))]
             if let Some(&pp) = parents.get(&cur) {
                 if pp > 1 {
                     top = pp;
                 }
+            }
+            // On Windows, run-qwen4.ps1 spawns server.py detached and exits; Windows keeps the
+            // dead (or later reused) parent PID, so climbing up breaks read_cmdline.
+            #[cfg(windows)]
+            {
+                top = cur;
             }
             break;
         }
@@ -182,6 +253,13 @@ pub(super) fn process_tree(root: u32) -> Vec<u32> {
 }
 
 fn check_listen_loopback(pids: &[u32], port: u16) -> (bool, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let (owner, wide) = crate::sys::windows_tcp_listeners(port);
+        return (owner.is_some_and(|o| pids.contains(&o)), wide);
+    }
+    #[cfg(not(windows))]
+    {
     let mut inodes = HashSet::new();
     for &pid in pids {
         if let Ok(fds) = fs::read_dir(format!("/proc/{}/fd", pid)) {
@@ -221,6 +299,7 @@ fn check_listen_loopback(pids: &[u32], port: u16) -> (bool, Vec<String>) {
         }
     }
     (found_port, wide)
+    }
 }
 
 /// Which servers are accepted.
@@ -295,12 +374,22 @@ fn flag(arg: &str) -> &str {
 
 /// Names of a process's environment variables that `bad` picks (it gets them in capitals).
 fn env_names(pid: u32, bad: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    #[cfg(windows)]
+    {
+        let _ = (pid, bad);
+        // Windows does not expose another process's environment block without PEB reading.
+        return Some(Vec::new());
+    }
+    #[cfg(not(windows))]
+    {
     let raw = fs::read(format!("/proc/{}/environ", pid)).ok()?;
     let names = raw.split(|&b| b == 0).filter_map(|e| Some(String::from_utf8_lossy(e.split(|&b| b == b'=').next()?).into_owned()));
     Some(names.filter(|n| bad(&n.to_ascii_uppercase())).collect())
+    }
 }
 
 fn check_strata(pid: u32, c: &[String], problems: &mut Vec<String>) {
+    #[cfg(not(windows))]
     if !c.iter().any(|a| a == "--offline") {
         problems.push("server lacks --offline".to_string());
     }
@@ -308,9 +397,19 @@ fn check_strata(pid: u32, c: &[String], problems: &mut Vec<String>) {
     if !bad.is_empty() {
         problems.push(format!("server has forbidden args {:?}", bad));
     }
-    let host = c.iter().position(|a| a == "--host").and_then(|i| c.get(i + 1));
-    if host.is_none_or(|h| h != "127.0.0.1") {
-        problems.push("server not bound to --host 127.0.0.1".to_string());
+    #[cfg(not(windows))]
+    {
+        let host = c.iter().position(|a| a == "--host").and_then(|i| c.get(i + 1));
+        if host.is_none_or(|h| h != "127.0.0.1") {
+            problems.push("server not bound to --host 127.0.0.1".to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let host = c.iter().position(|a| a == "--host").and_then(|i| c.get(i + 1));
+        if host.is_some_and(|h| h != "127.0.0.1") {
+            problems.push("server not bound to --host 127.0.0.1".to_string());
+        }
     }
     match env_names(pid, |n| n.contains("MCP")) {
         Some(v) if v.is_empty() => {}

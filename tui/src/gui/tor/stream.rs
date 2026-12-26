@@ -2,31 +2,67 @@
 //! page that looks nothing is asked for. The next update is asked for only when the last one is written to the page.
 
 use super::super::api::{refuse, Refused};
-use super::super::http::{Pipe, Response, Stream};
+use super::super::http::Response;
+#[cfg(unix)]
+use super::super::http::{Pipe, Stream};
+#[cfg(unix)]
 use super::input::{self, Input};
+#[cfg(unix)]
 use super::rfb::{Got, Screen};
-use super::{lock, Inner, Tor};
+#[cfg(unix)]
+use super::{lock, Inner};
+use super::Tor;
 use crate::json::Val;
+#[cfg(unix)]
 use std::io::{ErrorKind, Result};
+#[cfg(unix)]
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(not(unix))]
+pub struct Reader;
+
+#[cfg(not(unix))]
+impl Reader {
+    pub fn cut(&self) {}
+}
+
+#[cfg(not(unix))]
+impl Tor {
+    pub fn stream(&self) -> std::result::Result<Response, Refused> {
+        refuse(501, "The Tor VM window is only available on Linux.")
+    }
+
+    pub fn input(&self, _events: &Val) -> std::result::Result<(), Refused> {
+        refuse(501, "The Tor VM window is only available on Linux.")
+    }
+}
+
+#[cfg(unix)]
 const NOTHING: [u8; 5] = [0; 5];
 /// How soon a page that is gone is noticed.
+#[cfg(unix)]
 const LOOK: Duration = Duration::from_millis(250);
 /// For the stream before this one to end.
+#[cfg(unix)]
 const HANDOVER: Duration = Duration::from_secs(3);
 /// A VM that does not take its input any more.
+#[cfg(unix)]
 const WRITE: Duration = Duration::from_secs(1);
 
 /// The stream that runs, to end it from elsewhere.
+#[cfg(unix)]
 pub struct Reader {
     page: TcpStream,
     guest: Option<UnixStream>,
 }
 
+#[cfg(unix)]
 impl Reader {
     pub fn cut(&self) {
         let _ = self.page.shutdown(Shutdown::Both);
@@ -38,8 +74,10 @@ impl Reader {
 }
 
 /// Takes the reader out, however its thread ends.
+#[cfg(unix)]
 struct Leave<'a>(&'a Inner);
 
+#[cfg(unix)]
 impl Drop for Leave<'_> {
     fn drop(&mut self) {
         if let Some(mut i) = lock(&self.0.input).take() {
@@ -50,6 +88,7 @@ impl Drop for Leave<'_> {
     }
 }
 
+#[cfg(unix)]
 impl Tor {
     pub fn stream(&self) -> std::result::Result<Response, Refused> {
         let s = lock(&self.0.state);
@@ -77,6 +116,7 @@ impl Tor {
 }
 
 /// The newest page gets the screen; the one before it ends first.
+#[cfg(unix)]
 fn join<'a>(inner: &'a Inner, pipe: &Pipe) -> Option<Leave<'a>> {
     let page = pipe.other_end().ok()?;
     let until = Instant::now() + HANDOVER;
@@ -99,12 +139,14 @@ fn join<'a>(inner: &'a Inner, pipe: &Pipe) -> Option<Leave<'a>> {
 }
 
 /// Signs of life while nothing happens.
+#[cfg(unix)]
 struct Quiet<'a> {
     pipe: &'a Pipe<'a>,
     idle: Duration,
     last: Instant,
 }
 
+#[cfg(unix)]
 impl Quiet<'_> {
     fn send(&mut self, bytes: &[u8]) -> Result<()> {
         self.last = Instant::now();
@@ -119,6 +161,7 @@ impl Quiet<'_> {
 }
 
 /// The socket of the screen, as soon as the VM is ready.
+#[cfg(unix)]
 fn socket(inner: &Inner, id: u64, page: &mut Quiet) -> Result<PathBuf> {
     loop {
         {
@@ -133,6 +176,7 @@ fn socket(inner: &Inner, id: u64, page: &mut Quiet) -> Result<PathBuf> {
     }
 }
 
+#[cfg(unix)]
 fn watch(inner: &Inner, id: u64, pipe: &Pipe) -> Result<()> {
     let mut page = Quiet { pipe, idle: inner.times.idle, last: Instant::now() };
     let path = socket(inner, id, &mut page)?;

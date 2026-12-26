@@ -230,7 +230,7 @@ pub(super) fn edit_file(p: &Path, old: &str, new: &str) -> Result<String, String
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use crate::agent::tests::{call, tmpdir};
     use super::*;

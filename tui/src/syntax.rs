@@ -44,8 +44,28 @@ extern "C" {
     fn calloc(n: usize, size: usize) -> *mut c_void;
     fn realloc(p: *mut c_void, size: usize) -> *mut c_void;
     fn free(p: *mut c_void);
+    #[cfg(unix)]
     fn malloc_usable_size(p: *mut c_void) -> usize;
+    #[cfg(unix)]
     fn malloc_trim(keep: usize) -> i32;
+    #[cfg(windows)]
+    fn _msize(p: *mut c_void) -> usize;
+    #[cfg(windows)]
+    fn _heapmin() -> i32;
+}
+
+unsafe fn usable_size(p: *mut c_void) -> usize {
+    if p.is_null() {
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        malloc_usable_size(p)
+    }
+    #[cfg(windows)]
+    {
+        _msize(p)
+    }
 }
 
 /// None in a thread that does not count, or that is just ending.
@@ -79,7 +99,14 @@ fn room(new: usize, old: usize) {
 /// malloc keeps what was freed for later, for each thread.
 fn give_back() {
     // SAFETY: may be called at any time
-    unsafe { malloc_trim(0) };
+    #[cfg(unix)]
+    unsafe {
+        malloc_trim(0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        _heapmin();
+    }
 }
 
 fn got(p: *mut c_void, size: usize) -> *mut c_void {
@@ -101,14 +128,14 @@ unsafe extern "C" fn count_calloc(n: usize, size: usize) -> *mut c_void {
 }
 
 unsafe extern "C" fn count_realloc(p: *mut c_void, size: usize) -> *mut c_void {
-    room(size, malloc_usable_size(p));
+    room(size, usable_size(p));
     let new = got(realloc(p, size), size);
     count(|c| c.blocks.remove(&(p as usize)));
     counted(new, size)
 }
 
 unsafe extern "C" fn count_free(p: *mut c_void) {
-    let size = malloc_usable_size(p);
+    let size = usable_size(p);
     count(|c| {
         if c.blocks.remove(&(p as usize)) {
             c.used = c.used.saturating_sub(size);
@@ -119,7 +146,7 @@ unsafe extern "C" fn count_free(p: *mut c_void) {
 
 /// The block can be larger than what was asked for, and `count_free` takes off its real size.
 unsafe fn counted(p: *mut c_void, asked: usize) -> *mut c_void {
-    let more = malloc_usable_size(p).saturating_sub(asked);
+    let more = usable_size(p).saturating_sub(asked);
     count(|c| {
         c.used += more;
         c.blocks.insert(p as usize)

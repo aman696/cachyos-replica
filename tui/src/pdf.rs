@@ -5,7 +5,6 @@ use crate::sanitize;
 use crate::web::Group;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,23 +59,29 @@ fn extract_file_in(cwd: &Path, path: &Path, cancel: &AtomicBool, bin: Option<&st
 /// `bin` without network and without a way to more rights, where this computer allows that (user namespaces), else as it
 /// is. It stays the same process: pid, group, stdin and files do not change. The caller sets the rest of its environment.
 pub(crate) fn offline(bin: &str) -> Command {
-    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    const PRE: [&str; 6] = ["--map-current-user", "--net", "--", "/usr/bin/setpriv", "--no-new-privs", "--"];
-    let wrapped = |bin: &str| {
-        let mut c = Command::new("/usr/bin/unshare");
-        c.args(PRE).arg(bin);
-        c
-    };
-    let probe = || wrapped("true").current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if *WORKS.get_or_init(probe) { wrapped(bin) } else { Command::new(bin) }
+    #[cfg(not(windows))]
+    {
+        static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        const PRE: [&str; 6] = ["--map-current-user", "--net", "--", "/usr/bin/setpriv", "--no-new-privs", "--"];
+        let wrapped = |bin: &str| {
+            let mut c = Command::new("/usr/bin/unshare");
+            c.args(PRE).arg(bin);
+            c
+        };
+        let probe = || wrapped("true").current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        if *WORKS.get_or_init(probe) { wrapped(bin) } else { Command::new(bin) }
+    }
+    #[cfg(windows)]
+    {
+        Command::new(bin)
+    }
 }
 
 /// Can it be started? `offline` would only tell by an exit code.
 fn runnable(bin: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(bin) {
         Err(_) => Err(NOT_INSTALLED.into()),
-        Ok(m) if !m.is_file() || m.permissions().mode() & 0o111 == 0 => Err("cannot run pdftotext: not an executable file".into()),
+        Ok(m) if !crate::sys::is_executable(&m) => Err("cannot run pdftotext: not an executable file".into()),
         Ok(_) => Ok(()),
     }
 }
@@ -86,17 +91,18 @@ fn run(input: &OsStr, data: Option<&[u8]>, cancel: &AtomicBool, bin: Option<&str
     let bin = bin.map(str::to_string).or_else(find_bin).ok_or(NOT_INSTALLED)?;
     runnable(&bin)?;
     let t0 = Instant::now();
-    let child = offline(&bin)
-        .args(["-layout", "-enc", "UTF-8", "-nopgbrk"])
+    let mut cmd = offline(&bin);
+    cmd.args(["-layout", "-enc", "UTF-8", "-nopgbrk"])
         .arg(input)
         .arg("-")
         .env_clear()
         .envs([("PATH", "/usr/bin:/bin"), ("HOME", "/nonexistent")])
-        .current_dir("/")
         .stdin(if data.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
+        .stderr(Stdio::piped());
+    #[cfg(not(windows))]
+    cmd.current_dir("/");
+    let child = crate::sys::own_group(&mut cmd)
         .spawn()
         .map_err(|e| if e.kind() == ErrorKind::NotFound { NOT_INSTALLED.to_string() } else { format!("cannot run pdftotext: {}", e) })?;
     let mut group = Group(child);
@@ -176,24 +182,32 @@ fn run(input: &OsStr, data: Option<&[u8]>, cancel: &AtomicBool, bin: Option<&str
     Err(format!("cannot read PDF: {}", line.chars().take(160).collect::<String>()))
 }
 
-/// Some(success) once the group's leader has ended. It is not reaped, so `Group` can still kill the group by its id.
+/// Some(success) once the group's leader has ended. On Unix it is not reaped, so `Group` can still kill the group by its id.
 pub(crate) fn exited(g: &Group) -> Option<bool> {
-    extern "C" {
-        fn waitid(idtype: i32, id: u32, info: *mut i32, options: i32) -> i32;
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn waitid(idtype: i32, id: u32, info: *mut i32, options: i32) -> i32;
+        }
+        const P_PID: i32 = 1;
+        const WNOHANG_WEXITED_WNOWAIT: i32 = 1 | 4 | 0x0100_0000;
+        // siginfo_t of 64-bit Linux, 128 bytes: si_signo is [0] (0: still running), si_code [2], si_status [6].
+        #[repr(align(8))]
+        struct Info([i32; 32]);
+        let mut i = Info([0; 32]);
+        let r = unsafe { waitid(P_PID, g.0.id(), i.0.as_mut_ptr(), WNOHANG_WEXITED_WNOWAIT) };
+        const CLD_EXITED: i32 = 1;
+        (r != 0 || i.0[0] != 0).then_some(r == 0 && i.0[2] == CLD_EXITED && i.0[6] == 0)
     }
-    const P_PID: i32 = 1;
-    const WNOHANG_WEXITED_WNOWAIT: i32 = 1 | 4 | 0x0100_0000;
-    // siginfo_t of 64-bit Linux, 128 bytes: si_signo is [0] (0: still running), si_code [2], si_status [6].
-    #[repr(align(8))]
-    struct Info([i32; 32]);
-    let mut i = Info([0; 32]);
-    let r = unsafe { waitid(P_PID, g.0.id(), i.0.as_mut_ptr(), WNOHANG_WEXITED_WNOWAIT) };
-    const CLD_EXITED: i32 = 1;
-    (r != 0 || i.0[0] != 0).then_some(r == 0 && i.0[2] == CLD_EXITED && i.0[6] == 0)
+    #[cfg(not(unix))]
+    {
+        let _ = g;
+        None
+    }
 }
 
 /// A fake `pdftotext` for the tests, so they need no poppler.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod testutil {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -228,7 +242,7 @@ pub(crate) mod testutil {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::testutil::FakePdf;
     use super::*;

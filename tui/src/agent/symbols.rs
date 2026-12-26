@@ -2,7 +2,7 @@
 //! It reads much less than `read` does for the same question. Nothing is kept between two calls.
 
 mod items;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 use super::file_tools::{read_file, PdfTexts};
