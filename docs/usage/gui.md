@@ -3,8 +3,8 @@
 The chat of `kestrel` in a browser page. It is the same program: same modes, slash commands, memory and questions before risky steps.
 
 ```
-kestrel gui                  # opens your browser
-kestrel gui --no-open        # only prints the address
+kestrel gui                  # prints the address (does not open a browser automatically)
+kestrel gui --no-open        # same; kept for compatibility
 kestrel abl gui              # abliterated Qwen; also: kestrel dark gui, kestrel deep gui
 kestrel gui --net tor        # every option of the screen works, except --plain
 ```

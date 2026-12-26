@@ -145,8 +145,7 @@ fn is_screen(cfg: &Config) -> bool {
 /// The browser page, one prompt, the full screen, or plain mode. Returns the exit code.
 fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
     if cfg.gui {
-        let open = !cfg.no_open;
-        return match gui::run(cfg, qwen, &STOP_REQUESTED, open) {
+        return match gui::run(cfg, qwen, &STOP_REQUESTED, false) {
             Ok(()) => 0,
             Err(e) => {
                 note(&format!("the page could not start: {}", e));

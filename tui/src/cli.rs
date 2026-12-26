@@ -45,7 +45,7 @@ Options:
   --think auto|off|low|normal|high  How much Qwen thinks in laptop mode (default: auto)
   --no-computer-use                 Laptop mode without desktop windows (they are on by default)
   --tools full|readonly|web|none    Limit laptop mode; readonly = web and reading files
-  --no-open                         With kestrel gui: only print the address of the page
+  --no-open                         Compatibility only; kestrel gui does not auto-open a browser
   --low-ram                         Start Qwen with less RAM (no effect on llama-server models)
   --keep 30m                        The model stays loaded for so long after you leave, and holds
                                     15 GB of RAM; not on battery or if RAM is low (default: off)

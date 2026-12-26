@@ -110,6 +110,18 @@ impl Mcp {
         self.desk.windows.owner(id_in(args)?).map(|o| o.0)
     }
 
+    /// Window id, program and pid of the window a call is about, if known.
+    pub fn owner_of(&self, args: &str) -> Option<(u64, String, Option<u64>)> {
+        let id = id_in(args)?;
+        let (app, pid) = self.desk.windows.owner(id)?;
+        Some((id, app.to_string(), pid))
+    }
+
+    /// Browser windows newly opened during the last call, drained so each is handled once.
+    pub fn take_new_browsers(&mut self) -> Vec<(u64, String, Option<u64>)> {
+        std::mem::take(&mut self.desk.new_browsers)
+    }
+
     /// Name and tooltip of the element a call is about, if it is in the last reading of that window. One target can mean
     /// another element for typing than for a click; then this has both.
     pub fn meaning_of(&self, args: &str) -> Option<String> {
@@ -164,8 +176,13 @@ impl Mcp {
         }
         // a list without the window that was just read is not to be trusted
         let open = Some(&self.desk.windows.open).filter(|o| o.contains_key(&id))?;
-        let new = open.iter().filter(|(n, _)| !known.contains(n));
-        let mut lines: Vec<String> = new.map(|(n, w)| format!("New window opened: window_id {} {} \"{}\"", n, w.app, w.title)).collect();
+        let new: Vec<(u64, &Window)> = open.iter().filter(|(n, _)| !known.contains(n)).map(|(n, w)| (*n, w)).collect();
+        for (n, w) in &new {
+            if super::focus::is_browser(&w.app) {
+                self.desk.new_browsers.push((*n, w.app.clone(), w.pid));
+            }
+        }
+        let mut lines: Vec<String> = new.into_iter().map(|(n, w)| format!("New window opened: window_id {} {} \"{}\"", n, w.app, w.title)).collect();
         let more = lines.len().saturating_sub(NEW_MAX);
         lines.truncate(NEW_MAX);
         lines.extend((more > 0).then(|| format!("[... {} more new windows: call list_windows ...]", more)));

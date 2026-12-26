@@ -297,6 +297,8 @@ fn describe(why: &str, c: &engine::ToolCall, window: Option<&str>, each: usize) 
 
 /// Ask the user. A closed window and Esc count as no.
 pub(crate) fn confirmed(tx: &Sender<TurnEvent>, question: String, cancel: &AtomicBool) -> bool {
+    // Bring kestrel above any fullscreen browser or covering window before waiting for the user's answer.
+    mcp::raise_kestrel(cancel);
     let (reply, answer) = mpsc::channel();
     if tx.send(TurnEvent::Confirm(question, reply)).is_err() {
         return false;

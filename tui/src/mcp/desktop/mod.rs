@@ -18,6 +18,7 @@ mod definitions;
 mod delta;
 mod eyes;
 mod fill;
+pub mod focus;
 mod ocr;
 mod paste;
 pub mod pointer;
@@ -92,6 +93,8 @@ pub(super) struct Desk {
     refused: Option<fn(&str) -> bool>,
     /// Windows whose text Qwen asked for in this turn, whether there was any or not.
     tried: BTreeSet<u64>,
+    /// Newly opened browser windows spotted during the last desktop action.
+    new_browsers: Vec<(u64, String, Option<u64>)>,
 }
 
 impl Desk {
@@ -215,6 +218,7 @@ impl Mcp {
         self.desk.shown.clear();
         (self.desk.boxes, self.desk.before, self.desk.seen) = (None, None, 0);
         self.desk.tried.clear();
+        self.desk.new_browsers.clear();
     }
 
     /// All text that the last call read from the screen, also what was left out of its result.
