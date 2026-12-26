@@ -975,6 +975,22 @@ fn the_start_file_is_private_and_goes_away() {
 }
 
 #[test]
+fn browser_lookup_prefers_direct_binary_and_falls_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("kestrel-browser-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Empty PATH falls back to xdg-open.
+    assert_eq!(browser_in(dir.as_os_str()), PathBuf::from("xdg-open"));
+    // Direct browser binary wins over xdg-open.
+    let zen = dir.join("zen-browser");
+    std::fs::write(&zen, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&zen, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(browser_in(dir.as_os_str()), zen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_tor_window_belongs_to_the_vm_modes() {
     let dir = super::tor::tests::folder("loop", "good");
     let done = |what: &str| super::tor::tests::until(what, || std::fs::read_to_string(dir.join("log")).ok().filter(|l| l.lines().filter(|l| *l == what).count() > 0));

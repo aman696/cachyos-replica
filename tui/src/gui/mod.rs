@@ -422,9 +422,18 @@ fn show_address(server: &http::Server) {
     };
 }
 
-/// In the user's browser. It stays open when kestrel ends.
+/// Known browser binaries tried directly before falling back to `xdg-open`.
+const BROWSERS: [&str; 7] = ["zen-browser", "firefox", "librewolf", "waterfox", "chromium", "google-chrome", "brave"];
+
+fn browser_in(path: &std::ffi::OsStr) -> PathBuf {
+    BROWSERS.iter().find_map(|b| crate::mcp::on_path_in(path, b)).unwrap_or_else(|| PathBuf::from("xdg-open"))
+}
+
+/// In the user's browser directly (avoiding `xdg-open` indirection when a browser binary is on `PATH`). It stays open when
+/// kestrel ends, and still receives only the private `Doorway` file so the one-time login code never appears in argv.
 fn open_browser(file: &Path) -> io::Result<()> {
-    let mut c = Command::new("xdg-open");
+    let prog = std::env::var_os("PATH").map(|p| browser_in(&p)).unwrap_or_else(|| PathBuf::from("xdg-open"));
+    let mut c = Command::new(prog);
     let mut child = c.arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     // Some setups keep it running as long as the browser. A builder, because thread::spawn panics when there is no room.
     thread::Builder::new().stack_size(256 << 10).spawn(move || child.wait()).map(drop)
@@ -484,7 +493,7 @@ pub fn run<S: Switcher>(cfg: Config, engine: &Mutex<S>, stop: &AtomicBool, open:
         match gui.server.login_url().and_then(|u| Doorway::new(&u)).and_then(|d| open_browser(&d.0).map(|()| d)) {
             Ok(d) => door = Some(d),
             Err(e) => {
-                let _ = writeln!(io::stderr(), "kestrel: no browser opened (xdg-open: {}); open the address above yourself", e);
+                let _ = writeln!(io::stderr(), "kestrel: no browser opened ({}); open the address above yourself", e);
             }
         }
     }
