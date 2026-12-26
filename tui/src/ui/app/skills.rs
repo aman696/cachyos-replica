@@ -8,7 +8,7 @@ use crate::skills::packs::{self, Pack, Place};
 use crate::skills::{self, State};
 use std::path::Path;
 
-const SKILLS: &str = "Usage: /skills, /skills on NAME, /skills off NAME";
+const SKILLS: &str = "Usage: /skills, /skills on NAME, /skills off NAME, /skills add URL_OR_FOLDER";
 const SKILL: &str = "Usage: /skill NAME QUESTION, or /skill NAME for the next question. /skills lists them.";
 const PACK: &str = "Usage: /pack, /pack NAME, /pack new NAME, /pack off";
 
@@ -26,10 +26,15 @@ impl App {
     }
 
     pub(super) fn skills_command(&mut self, arg: &str) {
-        let res = match arg.split_whitespace().collect::<Vec<_>>()[..] {
-            [] | ["list"] => rules::skills(&self.cfg, "skills").map(|data| skill_list(&data)),
-            [on @ ("on" | "off"), name] => self.switch_skill(name, on == "on"),
-            _ => Err(SKILLS.into()),
+        let trimmed = arg.trim();
+        let res = if let Some(src) = trimmed.strip_prefix("add ").map(str::trim) {
+            rules::skills(&self.cfg, "skills").and_then(|data| skills::add(&data, src))
+        } else {
+            match trimmed.split_whitespace().collect::<Vec<_>>()[..] {
+                [] | ["list"] => rules::skills(&self.cfg, "skills").map(|data| skill_list(&data)),
+                [on @ ("on" | "off"), name] => self.switch_skill(name, on == "on"),
+                _ => Err(SKILLS.into()),
+            }
         };
         self.tell(res);
     }

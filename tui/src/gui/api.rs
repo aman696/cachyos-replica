@@ -196,6 +196,11 @@ impl Api {
                 Some(on) => Ask::Skill { name: named("name")?, on },
                 None => return refuse(400, "\"on\" is needed"),
             },
+            "skill_add" => {
+                let data = rules::skills(&self.config()?, "skills").map_err(status(403))?;
+                let src = named("source")?;
+                return crate::skills::add(&data, &src).map(|t| done(Some(t))).map_err(status(400));
+            }
             "snippet" => Ask::Snippet { lang: text("lang")?, text: named("text")? },
             // can take a second
             "open_outside" => return self.artifacts.open_outside(&named("artifact")?).map(|()| done(None)).map_err(status(404)),
