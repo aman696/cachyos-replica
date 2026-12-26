@@ -127,6 +127,11 @@ pub(super) fn summary_request(cfg: &Config, think: Think, msgs: &[json::Val], mc
     ask_request(cfg, think, &msgs[..cut], mcp, compact::ASK)
 }
 
+/// Qwen's note to itself before a fresh start, see `guard`.
+pub(super) fn note_to_self(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], ask: &str, cancel: &AtomicBool) -> Result<String, String> {
+    written(cfg, &ask_request(cfg, think, msgs, mcp, ask), cancel)
+}
+
 fn ask_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], ask_for: &str) -> String {
     let mut ask = msgs.to_vec();
     ask.push(engine::msg("user", ask_for));

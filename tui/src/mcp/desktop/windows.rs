@@ -127,6 +127,13 @@ impl Mcp {
         (!both.is_empty()).then(|| both.join(" "))
     }
 
+    /// Are the developer tools of a browser open in the window of this call, as far as it was read, or is it their own?
+    pub fn shows_developer_tools(&self, args: &str) -> bool {
+        let Some(id) = json::parse(args).ok().and_then(|a| a.get("window_id").and_then(whole)) else { return false };
+        let own = self.window_of(args).and_then(|w| w.split_once('"').map(|(_, title)| super::super::screen::is_developer_tools(title))).unwrap_or(false);
+        own || self.desk.last.as_ref().is_some_and(|l| l.window == id && l.items.iter().any(super::super::screen::Item::is_developer_tools))
+    }
+
     /// For the next call: entries of a list with such a name are not taken. None: any may be.
     pub fn refuse_entries(&mut self, risky: Option<fn(&str) -> bool>) {
         self.desk.refused = risky;

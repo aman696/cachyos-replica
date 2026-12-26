@@ -27,7 +27,7 @@ use meaning::Meaning;
 use secrets::secret_like;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use store::{slug, Note};
 use words::search_words;
 
@@ -46,6 +46,15 @@ pub struct Memory {
     db: index::Shared,
     /// For the search by meaning; None: by words alone.
     meaning: Option<Arc<Meaning>>,
+    /// What Qwen changed in the notes since kestrel started, so that a question that is cut off can take it back.
+    changes: Arc<Mutex<Vec<Change>>>,
+}
+
+/// A note before and after a change; None: it was not there.
+struct Change {
+    name: String,
+    before: Option<String>,
+    after: Option<String>,
 }
 
 pub fn tool_defs() -> Vec<Val> {
@@ -71,7 +80,7 @@ pub fn is_memory_tool(name: &str) -> bool {
 
 impl Memory {
     pub fn open(root: PathBuf) -> Self {
-        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new(), db: Default::default(), meaning: Meaning::real() };
+        let mut m = Memory { root, chat: String::new(), index: String::new(), recent: String::new(), db: Default::default(), meaning: Meaning::real(), changes: Default::default() };
         m.new_chat();
         m
     }
@@ -109,13 +118,55 @@ impl Memory {
         let res = match call.name.as_str() {
             "recall" => Ok(self.recall(&what)),
             _ if from_web => Err("web pages were read in this chat, so memory is not changed. Ask the user whether to remember this".into()),
-            "remember" => self.remember(&what, &s("text")).map(|r| r + &self.outdated(&what, &s("text"), &s("replaces"))),
-            _ => self.forget(&what),
+            "remember" => self.noting(&[&what, &s("replaces")], || self.remember(&what, &s("text")).map(|r| r + &self.outdated(&what, &s("text"), &s("replaces")))),
+            _ => self.noting(&[&what], || self.forget(&what)),
         };
         match res {
             Ok(r) => (label, r),
             Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
         }
+    }
+
+    /// Do something with these notes and keep how they were.
+    fn noting<T>(&self, names: &[&str], work: impl FnOnce() -> T) -> T {
+        let now = || names.iter().map(|n| self.show(n).ok()).collect::<Vec<_>>();
+        let before = now();
+        let done = work();
+        let changed = names.iter().zip(before.into_iter().zip(now())).filter(|(_, (b, a))| b != a);
+        let changed = changed.map(|(n, (before, after))| Change { name: slug(n), before, after });
+        self.changes.lock().unwrap_or_else(PoisonError::into_inner).extend(changed);
+        done
+    }
+
+    /// How many changes there are, for `take_back`.
+    pub fn changes(&self) -> usize {
+        self.changes.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// Undo the changes from this one on, the newest first: their questions are gone from the chat. A note that somebody
+    /// changed since then stays. Returns the names of the notes that are as before again.
+    pub fn take_back(&self, from: usize) -> Vec<String> {
+        let mut all = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        let from = from.min(all.len());
+        let mut names: Vec<String> = Vec::new();
+        for c in all.drain(from..).rev() {
+            let Ok(file) = self.note_path(&c.name) else { continue };
+            if self.show(&c.name).ok() != c.after {
+                continue;
+            }
+            let done = match &c.before {
+                Some(text) => self.replace("memory", &file, text).is_ok(),
+                None => fs::remove_file(&file).is_ok(),
+            };
+            if done && !names.contains(&c.name) {
+                names.push(c.name);
+            }
+        }
+        if !names.is_empty() {
+            self.reindex();
+            self.embed_later();
+        }
+        names
     }
 
     pub fn remember(&self, name: &str, text: &str) -> Result<String, String> {
@@ -258,6 +309,25 @@ mod tests {
         m.forget("editor").unwrap();
         assert!(m.forget("editor").is_err());
         assert!(!m.recall("editor").contains("helix"));
+    }
+
+    #[test]
+    fn changes_of_the_notes_can_be_taken_back() {
+        let m = mem("takeback");
+        let run = |tool: &str, args: &str| m.run(&ToolCall { id: "c".into(), name: tool.into(), arguments: args.into() }, false);
+        run("remember", r#"{"name":"planet","text":"Venus"}"#);
+        let from = m.changes();
+        run("remember", r#"{"name":"planet","text":"Mars"}"#);
+        run("remember", r#"{"name":"moon","text":"Io","replaces":"planet"}"#);
+        run("remember", r#"{"name":"moon","text":"Io"}"#);
+        run("remember", r#"{"name":"sun","text":"hot"}"#);
+        m.clone().remember("sun", "changed by the user").unwrap();
+        assert!(m.show("planet").is_err());
+        let mut back = m.take_back(from);
+        back.sort();
+        assert_eq!(back, ["moon", "planet"]);
+        assert_eq!((m.show("planet").unwrap().trim(), m.show("moon").is_err(), m.show("sun").unwrap().trim()), ("Venus", true, "changed by the user"));
+        assert!(m.take_back(from).is_empty() && m.take_back(99).is_empty() && m.changes() == from);
     }
 
     #[test]

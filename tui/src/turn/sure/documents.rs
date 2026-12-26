@@ -4,7 +4,8 @@
 use super::others::{long, short};
 use super::quotes::{quotes, without, Source};
 use super::report::{count, Report};
-use super::{own_words, verify, Round, Sure};
+use super::{own_words, verify, Round, Step, Sure};
+use crate::json;
 
 const REMARK: &str = "Look it up first: read the parts of the files or pages that matter, not only search results. Then write for each fact that decides the answer one line, copied exactly:\n\
     QUOTE: \"the exact words, one or two sentences\" (file or address)\n\
@@ -16,6 +17,8 @@ const FROM_QUOTES: &str = "You answer a question only from the passages given. T
     most 12 words. If the passages do not answer the question, reply with exactly NOT ENOUGH.";
 /// Tools whose results are text that one can quote. The result of a search is no source.
 const READS: &[&str] = &["read", "open", "find", "grep", "crop_image", "bash", "symbols", "recall", "get_app_state", crate::mcp::READ_OCR];
+/// Searches without a hit that are named.
+const MISSES: usize = 6;
 /// Characters of a quote in the answer.
 const SHOWN: usize = 300;
 
@@ -25,6 +28,27 @@ struct Proof {
     source: String,
     /// The passage it stands in.
     passage: String,
+}
+
+/// What was searched in the files and pages and is not there. For what does not exist there is no quote, only this.
+fn not_found(steps: &[Step]) -> Vec<String> {
+    let query = |s: &Step| {
+        let key = match s.name.as_str() {
+            "find" => "q",
+            "grep" => "pattern",
+            _ => return None,
+        };
+        json::parse(&s.args).ok()?.get_str(key).map(|q| q.trim().to_string()).filter(|q| !q.is_empty())
+    };
+    let missed = |s: &Step| s.result.starts_with("No matches.") || s.result.starts_with("No passages match");
+    let hit: Vec<String> = steps.iter().filter(|s| s.worked() && !missed(s)).filter_map(query).collect();
+    let mut out: Vec<String> = Vec::new();
+    for q in steps.iter().filter(|s| missed(s)).filter_map(query) {
+        if !hit.contains(&q) && !out.contains(&q) {
+            out.push(q);
+        }
+    }
+    out
 }
 
 impl Sure<'_, '_> {
@@ -52,16 +76,25 @@ impl Sure<'_, '_> {
             return self.others(Some(first.text)); // it needed no document
         }
         let (mut proofs, mut n) = self.proofs(&first);
+        let mut steps = std::mem::take(&mut first.steps);
         if proofs.is_empty() {
             self.best = Some(Report::new(&long(&without(&first.text))).checked(&format!("0 of {} stand in what was read", count(n, "quote"))));
             self.working("the quotes are not in the text, once more…");
             first = self.round(&format!("{}{}", REMARK, NONE_THERE))?;
             (proofs, n) = self.proofs(&first);
+            steps.append(&mut first.steps);
         }
         let draft = long(&without(&first.text));
         let checked = format!("{} of {} stand word for word in what was read{}", proofs.len(), count(n, "quote"), if n > proofs.len() { "; the others were left out" } else { "" });
         if proofs.is_empty() {
-            return Ok(Report::new(&draft).checked(&checked).unsure("all of it: no quote supports this answer"));
+            let missing = not_found(&steps);
+            if missing.is_empty() {
+                return Ok(Report::new(&draft).checked(&checked).unsure("all of it: no quote supports this answer"));
+            }
+            let list: Vec<String> = missing.iter().take(MISSES).map(|q| format!("\"{}\"", q)).collect();
+            return Ok(Report::new(&draft)
+                .checked(&format!("searched in what was read, without a hit: {}. {}", list.join(", "), checked))
+                .unsure("no quote supports this answer. If it says that something is not there, that rests on these searches: other words, or a part that was not read, could still have it"));
         }
         self.best = Some(Report::new(&self.with_quotes(&draft, &proofs)).checked(&checked).unsure("whether the answer follows from the quotes"));
 
@@ -94,10 +127,14 @@ impl Sure<'_, '_> {
             return Ok(kept);
         }
         let [a, b] = shorts;
-        let of = self.same_answers(&[a, b, short(&last.text)])?;
-        let agreed = if of[2] == of[0] || of[2] == of[1] { format!("2 of 3 answers: {}", short(&last.text)) } else { "no".into() };
+        let of = self.same_answers(&[a.clone(), b.clone(), short(&last.text)])?;
+        // the first two are different, so at most one of them agrees with the third
+        let (agreed, unsure) = match (of[2] == of[0], of[2] == of[1]) {
+            (false, false) => ("no".into(), differ),
+            (first, _) => (format!("2 of 3 answers: {}", short(&last.text)), format!("little: one of the three readings said something else and was outvoted ({})", if first { b } else { a })),
+        };
         let checked = format!("{}; read again where the answers differ, {} of {} there", checked, new.len(), count(n, "quote"));
-        Ok(Report::new(&self.with_quotes(&long(&without(&last.text)), &new)).checked(&checked).agreed(&agreed).unsure(&differ))
+        Ok(Report::new(&self.with_quotes(&long(&without(&last.text)), &new)).checked(&checked).agreed(&agreed).unsure(&unsure))
     }
 
     fn with_quotes(&self, text: &str, proofs: &[Proof]) -> String {

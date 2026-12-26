@@ -66,6 +66,23 @@ pub(super) fn reads_pdf(agent: &crate::agent::Agent, c: &engine::ToolCall) -> bo
     path.filter(|p| p.is_file()).and_then(|p| std::fs::File::open(p).ok()).is_some_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok() && start.starts_with(crate::pdf::MAGIC))
 }
 
+/// A step of the laptop tools. For `look_at` Qwen also sees the picture; a page that it did not write in this turn can be
+/// from strangers.
+fn look_or_run(cfg: &Config, agent: &mut crate::agent::Agent, looks: &mut super::look::Looks, c: &engine::ToolCall, from_web: &mut bool, cancel: &AtomicBool) -> (String, String) {
+    let args = json::parse(&c.arguments).unwrap_or(json::Val::Null);
+    let Some(file) = args.get_str("path").filter(|_| c.name == crate::agent::LOOK).map(|p| agent.path(p)) else { return agent.run(c, cancel) };
+    let file = file.canonicalize().unwrap_or(file);
+    if let Err(e) = looks.may(&file) {
+        return ("◉ look_at: often enough ✗".into(), e);
+    }
+    let mut out = agent.run(c, cancel);
+    if let Some(d) = agent.drawn.take() {
+        *from_web |= !agent.wrote.iter().any(|w| w.path == file);
+        out.1 = looks.see(cfg, &file, args.get_str("expect").unwrap_or(""), &d, cancel);
+    }
+    out
+}
+
 /// For the question: a click on a box names only its number, so the text there is told, too.
 fn with_text(m: &mcp::Mcp, c: &engine::ToolCall) -> engine::ToolCall {
     let mut c = c.clone();
@@ -101,6 +118,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
         (agent.ocr, web.borrow_mut().ocr) = (Some(ocr.clone()), Some(ocr));
+        agent.drawer = crate::vision::Drawer::find();
     }
     let own = own_words(cfg, prompt);
     let image = crate::vision::split_image(prompt).1;
@@ -129,6 +147,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     // from_web: in this turn (the memory rule); chat_web: in this chat (actions on the screen)
     let (mut from_web, mut did) = (false, Vec::new());
     let mut plan = Plan::default();
+    let mut looks = super::look::Looks::default();
     // (a round of a goal says nothing new about windows)
     let first = lent.mcp.as_mut().filter(|_| super::goal::round(cfg).is_none()).map_or(Vec::new(), |m| super::first_look::calls(m, own, cancel));
     let mut tools = |c: &engine::ToolCall, more: bool, cancel: &AtomicBool| {
@@ -170,7 +189,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
-                    let out = agent.run(c, cancel);
+                    let out = look_or_run(cfg, &mut agent, &mut looks, c, &mut from_web, cancel);
                     if about_skills {
                         chat_web = true; // it can have shown the text of one
                         lock(&WEB_SEEN).note_skill();
@@ -179,7 +198,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
                     // (`write` and `edit` show nothing of a file)
-                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image") {
+                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image" | crate::agent::LOOK) {
                         let mut seen = lock(&WEB_SEEN);
                         seen.note_local();
                         if matches!(c.name.as_str(), "read" | "crop_image") && reads_pdf(&agent, c) {
@@ -222,7 +241,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     // decided before the action: the first click into a browser needs the yes, too
                     from_web |= app.is_some_and(is_web_app);
                     // a window that nobody knows is treated the same, but it does not mark the chat: nothing was read from it
-                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, if c.name == mcp::CLICK_OCR { m.box_meaning(&c.arguments) } else { m.meaning_of(&c.arguments) }) } else { Verdict::Go }
+                    if from_web || chat_web || app.is_none() || plan.declined() { plan.check_shown(c, app, m.shows_developer_tools(&c.arguments), if c.name == mcp::CLICK_OCR { m.box_meaning(&c.arguments) } else { m.meaning_of(&c.arguments) }) } else { Verdict::Go }
                 } else if (from_web || chat_web) && mcp::is_mutating(&c.name) {
                     Verdict::Ask(ACTS)
                 } else {
@@ -458,10 +477,10 @@ mod tests {
         // Esc before the first step
         let (chat, saved) = ends(&mem_cfg("endesc", mock_server(vec![done("x", 0)])), &[], true);
         assert!(chat.is_empty() && saved.is_empty(), "{:?} {:?}", chat, saved);
-        // the step limit
-        let steps = (0..=super::super::chat::CHAT_MAX_STEPS).map(step).collect();
+        // the engine is gone after many steps
+        let steps = (0..40).map(step).collect();
         let (chat, saved) = ends(&mem_cfg("endlimit", mock_server(steps)), &[], false);
-        assert!(chat.len() == 1 && saved == [chat[0].assistant.clone()] && saved[0].contains("kept calling tools") && saved[0].contains("[10 earlier steps]"), "{:?} {:?}", chat, saved);
+        assert!(chat.len() == 1 && saved == [chat[0].assistant.clone()] && saved[0].contains("[10 earlier steps]"), "{:?} {:?}", chat, saved);
         // compacted after a step, then the engine is gone
         let big = tool("bash", r#"{"command":"echo step-0"}"#, 95_000);
         let (chat, saved) = ends(&mem_cfg("endcompact", mock_server(vec![big, done(SUMMARY, 0)])), &long_history(10), false);

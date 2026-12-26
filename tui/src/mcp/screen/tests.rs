@@ -147,7 +147,8 @@ fn elements_made_to_be_clicked_need_no_action() {
         for actions in [r#"["clickAncestor"]"#, "[]"] {
             let t = tree(&format!(r#"[{{"index":1,"role":"section","name":"Go"}},{{"index":2,"role":"{}","name":"Go","actions":{},"states":["enabled"]}}]"#, role, actions));
             assert_eq!(pick(&t, "Go", None, false).unwrap().index, 2, "{}", role);
-            assert_eq!(listing(&t, &view("", true, 0)), format!("{} \"Go\"", role));
+            let off = if BOXES.contains(&role) { " (not checked)" } else { "" };
+            assert_eq!(listing(&t, &view("", true, 0)), format!("{} \"Go\"{}", role, off));
         }
     }
     // the bullets of a page are text
@@ -478,6 +479,30 @@ fn a_click_on_a_tab_goes_to_the_link_in_it() {
     let tab = pick(&t, "Tab 3", None, true).unwrap();
     assert_eq!((tab.index, tab.primary.as_deref()), (2, Some("jump")));
     assert_eq!(pick(&t, "Go", None, true).unwrap().index, 3);
+}
+
+/// Shortened from Firefox: a click on the label works, but whether the box is on stands only in the box.
+#[test]
+fn a_box_in_its_label_shows_whether_it_is_on() {
+    let form = |on: &str| {
+        tree(&format!(r#"[{{"index":1,"role":"document web","name":"Settings"}},
+            {{"index":2,"parent_index":1,"role":"label","name":"Trace","actions":["click"],"states":["enabled","sensitive"],"text":{{"content":"\ufffc Trace"}}}},
+            {{"index":3,"parent_index":2,"role":"check box","name":"Trace","actions":["check"],"states":["enabled","sensitive","checkable"{}]}},
+            {{"index":4,"parent_index":1,"role":"radio button","name":"Fast","actions":["select"],"states":["sensitive","indeterminate"]}}]"#, on))
+    };
+    let (off, on) = (form(""), form(r#","checked""#));
+    assert_eq!(off.iter().map(Item::line).collect::<Vec<_>>()[1..], ["check box \"Trace\" (not checked)", "radio button \"Fast\""]);
+    for name in ["Trace", "check box \"Trace\"", "check box \"Trace\" (not checked)", "Trace (checked)"] {
+        assert_eq!(pick(&off, name, None, false).unwrap().index, 3, "{}", name);
+    }
+    assert_eq!(changes(&off, &on).unwrap(), "New or changed in the window:\ncheck box \"Trace\" (checked)\nNo longer there:\ncheck box \"Trace\" (not checked)");
+}
+
+#[test]
+fn developer_tools_are_known_but_not_from_the_text_of_a_page() {
+    let seen = |s: &str| tree(s).iter().any(Item::is_developer_tools);
+    assert!(seen(r#"[{"index":1,"role":"internal frame","name":"Developer Tools","actions":["click"]}]"#) && seen(r#"[{"index":1,"role":"document web","name":"DevTools"}]"#));
+    assert!(!seen(r#"[{"index":1,"role":"document web","name":"Docs"},{"index":2,"parent_index":1,"role":"link","name":"Developer Tools","actions":["jump"]}]"#));
 }
 
 /// The headings of a foldable list are tabs, also a paragraph with a button in it. A click on that tab folds the list; only

@@ -302,6 +302,19 @@ fn a_pack_is_in_the_start_or_goes_with_a_question() {
     assert!(c.prompt().is_empty() && q.ends_with("Pin 17.") && typed(&q) == "q" && c.packs[0].is_in(&q));
     assert!(c.packs_to_send().is_empty(), "only once");
     assert_eq!(c.packs[0].taken_out(&q), "q");
+    // Qwen hears once that it is gone, but not of one that it never had, and not if it is back
+    c.drop_packs(true);
+    let q = format!("q{}", c.packs_to_send());
+    assert!(q.contains("the pack a. Its notes no longer apply") && typed(&q) == "q" && c.packs.is_empty() && c.packs_to_send().is_empty(), "{}", q);
+    for (place, answered) in [(Place::Next, true), (Place::Start, false)] {
+        c.packs = vec![packs::load(&d, "a", place).unwrap()];
+        c.drop_packs(answered);
+        assert!(c.packs_to_send().is_empty(), "{:?}", place);
+    }
+    c.packs = vec![packs::load(&d, "a", Place::Sent).unwrap()];
+    c.drop_packs(true);
+    c.packs = vec![packs::load(&d, "a", Place::Next).unwrap()];
+    assert!(!c.packs_to_send().contains("no longer apply"));
 }
 
 #[test]

@@ -15,7 +15,7 @@ It works in laptop mode with all tools only, in the terminal and in `kestrel gui
 
 ## What is noticed
 
-A turn that reached its limit of steps, a call that was blocked because it was repeated, the same kind of tool error three times in a turn, `/undo` right after an answer, a round of a goal that failed, and a check after changes to code that still fails at the end.
+A call that was blocked because it was repeated, the same kind of tool error three times in a turn, `/undo` right after an answer, a round of a goal that failed, and a check after changes to code that still fails at the end.
 
 kestrel keeps the kind, the day, the tool, one short line of the error (it can quote a name or a piece of code) and the chat's id, never your question or a whole file. Lines that look like a password or key are left out. For pages, windows and servers only the tool is kept. The newest 200 are in `~/.local/share/kestrel/learn/failures.jsonl`, which only you can read. Nothing leaves the laptop.
 

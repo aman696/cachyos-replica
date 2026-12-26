@@ -32,10 +32,18 @@ const CLICKABLE: [&str; 12] =
 const AROUND_LINK: [&str; 5] = ["tab", "page tab", "menu item", "list item", "tree item"];
 /// What does that work in a web page. (A check box or a toggle button does something else than the entry around it.)
 const WORKERS: [&str; 4] = ["button", "push button", "static", "section"];
+/// Elements that are on or off.
+const BOXES: [&str; 5] = ["check box", "radio button", "switch", "check menu item", "radio menu item"];
 /// Elements with a value that is set and not typed.
 const SLIDES: [&str; 4] = ["slider", "spin button", "spinbutton", "dial"];
 /// The states a line can show in parentheses.
-const MARKS: [&str; 9] = ["read-only", "several lines", "focused", "content hidden", "disabled", "checked", "pressed", "selected", "expanded"];
+const MARKS: [&str; 10] = ["read-only", "several lines", "focused", "content hidden", "disabled", "not checked", "checked", "pressed", "selected", "expanded"];
+
+/// Is this the name of the developer tools of a browser?
+pub(super) fn is_developer_tools(name: &str) -> bool {
+    let low = name.to_lowercase();
+    ["developer tools", "devtools", "web console", "browser console", "browser toolbox"].iter().any(|w| low.starts_with(w))
+}
 
 /// One line without characters nobody can see (the model could not repeat them) and without the marks browsers put where
 /// another element stands.
@@ -125,6 +133,18 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// Would Page Down change this instead of scrolling?
+    pub(super) fn turns_with_keys(&self) -> bool {
+        matches!(self.kind, Kind::Choice | Kind::Number | Kind::Date | Kind::Time { .. } | Kind::Handle)
+            || SLIDES.iter().chain(&["radio button", "combo box"]).any(|r| self.role.eq_ignore_ascii_case(r))
+    }
+
+    /// The developer tools of a browser, or a button that opens them.
+    pub(super) fn is_developer_tools(&self) -> bool {
+        // (what a page itself calls so is only text; the tools of Chromium are a document of their own)
+        (self.page.is_none() || self.page == Some(self.index)) && is_developer_tools(&self.name)
+    }
+
     /// Can it take a click that is meant for something else?
     pub(super) fn acts(&self) -> bool {
         self.acts || self.editable
@@ -385,7 +405,9 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         // counts; but a field is never lost to a button of the same name or the other way round
         let mut instead = None;
         if let Some(&at) = around.iter().filter_map(|p| shown.get(p)).find(|&&at| !name.is_empty() && out[at].name == name) {
-            let better = worth(acts, primary.as_deref()) > worth(out[at].acts, out[at].primary.as_deref());
+            // the label of a web page around its check box can be clicked as well, but only the box knows whether it is on
+            let boxed = out[at].role.eq_ignore_ascii_case("label") && (BOXES.contains(&kind.as_str()) || kind == "toggle button");
+            let better = boxed || worth(acts, primary.as_deref()) > worth(out[at].acts, out[at].primary.as_deref());
             if editable == out[at].editable || better == editable {
                 if !better {
                     // the page listens on the link or button in a tab or an entry, and a click on it reaches what is around it, too
@@ -432,6 +454,8 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             (field && has("focused")).then_some("focused"),
             (secret && !clickable).then_some("content hidden"),
             (!has("sensitive") && !has("enabled") && acts).then_some("disabled"),
+            // without this Qwen could not tell a box that is off from one whose state is not known
+            (BOXES.contains(&kind.as_str()) && !has("checked") && !has("indeterminate")).then_some("not checked"),
             has("checked").then_some("checked"),
             has("pressed").then_some("pressed"),
             has("selected").then_some("selected"),

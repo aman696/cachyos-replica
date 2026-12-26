@@ -109,13 +109,22 @@ pub(super) fn run(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
 pub(crate) type Chip<'a> = (&'a Path, fn() -> u64);
 
 pub(crate) fn run_with(job: &Job, icd: Option<Chip>, cancel: &AtomicBool) -> Result<Out, String> {
-    run_in(job, cancel, !cfg!(test) && service_works(), &[], icd)
+    run_in(job, cancel, !cfg!(test) && service_works(), &[], &[], icd)
+}
+
+/// A browser that draws a page which Qwen made: only as a service, because the page may reach nobody, and without device
+/// files, so that no graphics card is used. `display`: it may ask the desktop what can be drawn.
+pub(super) fn run_drawing(job: &Job, display: bool, cancel: &AtomicBool) -> Result<Out, String> {
+    if !cfg!(test) && !staying_works() {
+        return Err("systemd gives no service without network and devices here".into());
+    }
+    run_in(job, cancel, !cfg!(test), &STAYS, if display { &["DISPLAY"] } else { &[] }, None)
 }
 
 /// A program of the desktop itself (`grim`, `hyprctl`), which gets no untrusted file: a plain child that can reach the
 /// desktop. The memory limit does not count for it.
 pub(super) fn run_on_desktop(job: &Job, cancel: &AtomicBool) -> Result<Out, String> {
-    run_in(job, cancel, false, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"], None)
+    run_in(job, cancel, false, &[], &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"], None)
 }
 
 /// A helper that `stay` has started. It ends when this is dropped.
@@ -184,11 +193,11 @@ fn command(unit: Option<&str>, mem: u64, limit: Duration, more: &[&str], icd: Op
     cmd
 }
 
-/// `pass`: variables of our own environment that the helper gets too.
-fn run_in(job: &Job, cancel: &AtomicBool, service: bool, pass: &[&str], icd: Option<Chip>) -> Result<Out, String> {
+/// `more`: options of the service. `pass`: variables of our own environment that the helper gets too.
+fn run_in(job: &Job, cancel: &AtomicBool, service: bool, more: &[&str], pass: &[&str], icd: Option<Chip>) -> Result<Out, String> {
     let name = job.prog.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let unit = service.then(unit_name);
-    let mut cmd = command(unit.as_deref(), job.mem, job.limit, &[], icd.map(|i| i.0));
+    let mut cmd = command(unit.as_deref(), job.mem, job.limit, more, icd.map(|i| i.0));
     for k in pass {
         if let Some(v) = std::env::var_os(k) {
             let mut var = OsString::from(format!("{}=", k));
@@ -247,7 +256,7 @@ mod tests {
     use super::*;
 
     fn go(f: &Fakes, args: &[&str], limit: u64, cancel: &AtomicBool, service: bool) -> Result<Out, String> {
-        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service, &[], None)
+        run_in(&Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 }, cancel, service, &[], &[], None)
     }
 
     /// The process whose pid is in the file `pid` ends within 3 s.
@@ -293,7 +302,7 @@ mod tests {
             let f = Fakes::new(&format!("svc-vk-{}", service)).add("helper", "env | sort; ls /sys/class/net; grep NoNewPrivs /proc/self/status; [ -n \"$1\" ] && sleep 60");
             let run = |args: &[&str], limit, cancel: &AtomicBool, free: fn() -> u64| {
                 let job = Job { prog: &f.0.join("helper"), args: args.iter().map(OsString::from).collect(), limit: Duration::from_secs(limit), mem: 64 << 20 };
-                run_in(&job, cancel, service, &[], Some((Path::new("/x/radeon icd.json"), free)))
+                run_in(&job, cancel, service, &[], &[], Some((Path::new("/x/radeon icd.json"), free)))
             };
             let vk = |args: &[&str], limit, cancel: &AtomicBool| run(args, limit, cancel, || KEEP_FREE);
             let o = vk(&[], 20, &AtomicBool::new(false)).unwrap().out;

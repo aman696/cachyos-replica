@@ -9,6 +9,8 @@ const SHORTEST: usize = 8;
 /// Lines of the document around the quote that go with it.
 const AROUND: usize = 1;
 const LONGEST_LINE: usize = 400;
+/// A line before quotes with at most this many words says nothing by itself: "The manual says:".
+const LEAD: usize = 4;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Quote {
@@ -40,9 +42,29 @@ fn quote(s: &str) -> Option<Quote> {
     (!words.is_empty()).then(|| Quote { words, source: line(&source) })
 }
 
-/// The text without quote lines.
+/// The text without quote lines, and without the gaps they would leave: a line that only led to them goes, too, and a
+/// sentence before them ends with a full stop.
 pub(super) fn without(text: &str) -> String {
-    text.lines().filter(|l| marked(l, MARK).is_none()).collect::<Vec<_>>().join("\n").trim().to_string()
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines() {
+        if marked(l, MARK).is_none() {
+            let double = l.trim().is_empty() && out.last().is_some_and(|o| o.trim().is_empty());
+            out.extend((!double).then(|| l.to_string()));
+            continue;
+        }
+        let Some(at) = out.iter().rposition(|o| !o.trim().is_empty()) else { continue };
+        let bare = out[at].trim_end_matches([' ', '*', '_', '`']);
+        if let Some(lead) = bare.strip_suffix(':') {
+            let words: Vec<String> = lead.split_whitespace().map(|w| w.to_lowercase()).collect();
+            if words.len() <= LEAD || words[0].trim_start_matches(['*', '#', '_', '-']).starts_with("quote") {
+                out.truncate(at);
+            } else {
+                let end = lead.len();
+                out[at].replace_range(end..=end, ".");
+            }
+        }
+    }
+    out.join("\n").trim().to_string()
 }
 
 /// `read` puts the number of each line and a tab before it.
@@ -164,5 +186,8 @@ mod tests {
         let q = quotes(t);
         assert_eq!(q.iter().map(|q| (q.words.as_str(), q.source.as_str())).collect::<Vec<_>>(), [("The \"big\" one is 5 V", "a.md, line 3"), ("Two words", "b.md"), ("no marks at all", "")]);
         assert_eq!(without(t), "The answer.");
+        // no line that leads to nothing
+        let t = "It is 5 V.\n\n**Quotes (copied letter by letter from the output of the tool):**\n\nQUOTE: \"a b\"\n\nThe whole file has no line with the word \"theorem\":\n\n- QUOTE: \"c d\"\nQUOTE: \"e f\"\n\nThe manual says:\nQUOTE: \"g\"\nThe parts:\n- one";
+        assert_eq!(without(t), "It is 5 V.\n\nThe whole file has no line with the word \"theorem\".\n\nThe parts:\n- one");
     }
 }

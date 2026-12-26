@@ -17,7 +17,7 @@ const SOURCES_CAP: usize = 200;
 impl Memory {
     /// The answers that the user keeps from the VM modes: a place of its own, which laptop mode does not list or search.
     pub fn of_vm(&self) -> Memory {
-        Memory { root: self.root.join("vm"), chat: String::new(), index: String::new(), recent: String::new(), db: Default::default(), meaning: None }
+        Memory { root: self.root.join("vm"), chat: String::new(), index: String::new(), recent: String::new(), db: Default::default(), meaning: None, changes: Default::default() }
     }
 
     /// Keep a piece of research as `dossiers/<slug>.md`. An older one of the same name moves to `dossiers/old/`.

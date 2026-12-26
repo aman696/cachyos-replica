@@ -46,7 +46,7 @@ Inside kestrel:
 |---|---|
 | `/mode chat\|auto\|direct\|web\|dark` | `chat` is laptop mode, the others are VM modes. Going from VM to laptop starts a new chat |
 | `/profile auto\|plain\|short\|deep` | Depth of research |
-| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; in a long chat it only rises for proofs and hard maths, and says so if it holds back |
+| `/think auto\|off\|low\|normal\|high` | Thinking time. `auto` picks a level for each question; large work on a program gets high; in a long chat it only rises for that, proofs and hard maths, and says so if it holds back |
 | `/compact` | Summarises the older part of the chat. Also happens by itself at about 50,000 tokens |
 | `/open` | Shows the last result again (L) |
 | `/copy` | Copies the last answer to the clipboard; `/copy code` only its last code block. Needs `wl-copy`, `xclip` or `xsel` (L) |
@@ -89,7 +89,7 @@ Requirements, WARP, Tor, SearXNG and VM images: [docs/installation](docs/install
 
 Optional: with [Lightpanda](https://github.com/lightpanda-io/browser) on `PATH`, laptop mode can also read pages that need JavaScript. Without it, those pages are reported as unreadable.
 
-Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. One question has at most 40 tool steps, so for very long ones ask it to go on.
+Optional: with `pdftotext` (poppler) on `PATH`, `open` and `read` also read PDFs: up to 12 MiB from the web and 32 MiB from the laptop, the first 2,000,000 characters of text (over 500 pages). Qwen reads a long one in parts; when the context gets full, its notes replace the older parts and it reads on. A question can take as many tool steps as it needs; Esc stops it.
 
 Optional: scanned PDFs without text, and image files, are read by OCR, at most 3 pages at a time. Variables: `KESTREL_RAPIDOCR_DIR`, `KESTREL_OCR_MODEL` and `KESTREL_VISION_MODEL` below.
 
@@ -105,6 +105,7 @@ In laptop mode Qwen can also:
 
 - list the functions and types of source code with their lines, and read one of them (`symbols`: Rust, Python, C, C++, JavaScript, TypeScript);
 - zoom into a part of a PNG, JPEG, GIF, BMP or PDF page, up to 4 times larger, and read its text (`crop_image`). WebP must be converted first. The crops are private files that go when the chat is cleared or kestrel ends;
+- look at a page, drawing or game that it made before it shows it to you (`look_at`): a hidden Firefox, Zen or LibreWolf without internet draws it, kestrel reports errors, empty pictures and cut or overlapping text, and Qwen looks at the picture itself. For that the engine must read images (Strata: `--vision` and a `vision` section in the run config). Without it Qwen is told that nobody has looked at the picture;
 - keep up to 2 terminals open for programs that ask something (`pty_open`). The rules of `bash` apply to what it types, and it never types passwords. A terminal ends after 30 idle minutes, with a new chat or a change of mode.
 
 Code blocks and diffs in these languages have colours, in the terminal and in the page. A block over 30 KB stays plain.

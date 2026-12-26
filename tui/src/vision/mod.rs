@@ -8,11 +8,14 @@
 //! What stands in an image is untrusted, like a web page.
 
 mod crop;
+mod draw;
 mod glance;
 mod ocr;
 pub(crate) mod service;
 
 pub use crop::{fractions, CROPS};
+pub use draw::{Drawer, Drawn, Order};
+use glance::at_most;
 pub use glance::{Change, Glance, Piece};
 pub use ocr::{is_picture_file, web_pdf, Area, Reader, ScreenOcr, ScreenRead, Seen};
 

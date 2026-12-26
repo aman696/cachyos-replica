@@ -12,6 +12,7 @@ mod goal;
 mod gui;
 mod guard;
 mod laptop;
+mod look;
 mod notice;
 mod plan;
 mod prompt;

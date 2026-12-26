@@ -1,9 +1,9 @@
 //! The conversation with Qwen in laptop mode: ask, run the tools it calls, check the answer, until it is done.
 
 use super::edits::{Edits, CHECK_FAILED, RUN_A_CHECK};
-use super::context::{compact_limit, drop_oldest, max_chars, summarise, trim_msgs};
+use super::context::{compact_limit, drop_oldest, max_chars, note_to_self, summarise, trim_msgs};
 use super::consent::acts_on_window;
-use super::guard::{is_refusal, LoopGuard, LOOP_ENDED};
+use super::guard::{fresh_start, is_refusal, LoopGuard, LOOP_ENDED, NOTE_ASK, NO_NOTE};
 use super::notice::Notice;
 use super::steps::{self, LOOK, WAIT};
 use super::prompt::{chat_msgs, chat_tool_defs, user_text};
@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-pub(super) const CHAT_MAX_STEPS: usize = 40;
+/// Fresh starts per turn when Qwen goes round in circles. After the last one it must answer.
+const FRESH_MAX: u32 = 3;
 /// Most reminders per turn after an empty reply.
 const EMPTY_MAX: u32 = 2;
 /// Tokens per reply after the thinking: a whole file of about 60 KB fits in one tool call.
@@ -67,6 +68,10 @@ struct ChatTurn<'a> {
     counted: (usize, usize),
     may_compact: bool,
     guard: LoopGuard,
+    /// Fresh starts so far, the messages up to the last news, and the last call.
+    fresh: u32,
+    good: usize,
+    last_call: String,
     rewrites: u32,
     empty: u32,
     edits: Edits,
@@ -105,9 +110,31 @@ impl ChatTurn<'_> {
                     // the checklist as it is now: the calls that changed it can be gone
                     self.msgs[self.turn_start] = engine::msg("user", &user_text(self.cfg, self.prompt));
                 }
+                self.good = self.msgs.len();
             }
         }
         Ok(())
+    }
+
+    /// Qwen goes round in circles, and more words in the same chat do not help: the chat goes back to the task, with a note
+    /// that Qwen writes from what it had before the circle. False: it had its fresh starts.
+    fn start_afresh(&mut self) -> Result<bool, String> {
+        if self.fresh == FRESH_MAX {
+            return Ok(false);
+        }
+        self.fresh += 1;
+        let _ = self.tx.send(TurnEvent::Activity(format!("Qwen goes round in circles: fresh start {} of {} with a note of what is done", self.fresh, FRESH_MAX)));
+        let ask = NOTE_ASK.replace("{}", &self.last_call);
+        let note = match note_to_self(self.cfg, self.think, &self.msgs[..self.good], self.mcp, &ask, self.cancel) {
+            Ok(note) => note,
+            _ if self.cancel.load(Ordering::SeqCst) => return Err("stopped".into()),
+            Err(_) => NO_NOTE.into(),
+        };
+        self.msgs.truncate(self.turn_start);
+        self.msgs.push(engine::msg("user", &(user_text(self.cfg, self.prompt) + &fresh_start(self.fresh, FRESH_MAX, &note))));
+        (self.guard, self.good, self.counted) = (LoopGuard::default(), self.msgs.len(), (0, 0));
+        self.read_since = Some(BTreeSet::new());
+        Ok(true)
     }
 
     /// A reply without tool calls: the final answer, or None if Qwen was told what is wrong and has to go on.
@@ -165,6 +192,13 @@ impl ChatTurn<'_> {
             self.msgs.push(engine::msg("user", RUN_A_CHECK));
             return Ok(None);
         }
+        if !last && !self.cancel.load(Ordering::SeqCst) && self.edits.ask_to_look(&text) {
+            let _ = self.tx.send(TurnEvent::Retract);
+            let _ = self.tx.send(TurnEvent::Activity("nobody has looked at the page yet; asking Qwen to do it".into()));
+            self.msgs.push(engine::msg("assistant", &text));
+            self.msgs.push(engine::msg("user", super::edits::LOOK_AT_IT));
+            return Ok(None);
+        }
         Ok(Some(text))
     }
 
@@ -203,7 +237,9 @@ impl ChatTurn<'_> {
             self.did.note(c, &result);
             self.msgs.push(crate::web::tool_result_msg(c, &result));
         }
-        self.guard.end_message();
+        if self.guard.end_message() {
+            self.good = self.msgs.len();
+        }
         Ok(())
     }
 
@@ -314,6 +350,7 @@ impl ChatTurn<'_> {
 
     /// Run one call, unless it is a repetition or arrived incomplete, and return its result.
     fn run_call(&mut self, c: &engine::ToolCall, more: bool, tools: &mut Tools) -> String {
+        self.last_call = sanitize::clean(&format!("{} {}", c.name, c.arguments)).chars().take(200).collect();
         let (label, result) = if let Some(no) = super::goal::refused(self.cfg, c) {
             no
         } else if self.guard.blocks(c) {
@@ -339,7 +376,7 @@ impl ChatTurn<'_> {
     }
 }
 
-/// Chat mode: Qwen answers directly and calls tools itself (at most CHAT_MAX_STEPS tool steps). `mcp`: definitions of the
+/// Chat mode: Qwen answers directly and calls tools itself, for as many steps as it needs: Esc or the loop guard ends it. `mcp`: definitions of the
 /// tools from MCP servers. `first`: calls that kestrel makes itself before Qwen is asked, because Qwen would begin with them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_chat(
@@ -394,6 +431,9 @@ pub(super) fn run_chat(
         counted: (0, 0),
         may_compact: true,
         guard: LoopGuard::default(),
+        fresh: 0,
+        good: turn_start + 1,
+        last_call: String::new(),
         rewrites: 0,
         empty: 0,
         edits: Edits::new(&wanted),
@@ -432,15 +472,11 @@ fn ask_until_done(
     check: Option<&str>,
 ) -> Result<String, String> {
     let (cfg, cancel, think) = (turn.cfg, turn.cancel, turn.think);
-    for step in 0..=CHAT_MAX_STEPS {
-        let looped = turn.guard.ended();
-        let last = step == CHAT_MAX_STEPS || looped;
-        if looped {
+    loop {
+        let last = turn.guard.ended() && !turn.start_afresh()?;
+        if last {
             let _ = turn.tx.send(TurnEvent::Activity("Qwen kept repeating itself: no more tools, asking for the answer".into()));
             turn.msgs.push(engine::msg("user", LOOP_ENDED));
-        } else if last {
-            turn.notice.step_limit();
-            turn.msgs.push(engine::msg("user", "Tool limit reached. Answer now using what you found. If you did not read a document to its end, say up to which offset you read it."));
         }
         turn.make_room()?;
         // they cost speed (about a tenth), so only where they can decide something
@@ -458,7 +494,7 @@ fn ask_until_done(
             return Ok(verify::checked(&verify::Case { cfg, prompt, draft: &text, did: &turn.did, cancel, tx: turn.tx }, think, unsure));
         }
         if last {
-            break;
+            return Err("Qwen kept calling tools without answering".into());
         }
         turn.msgs.push(crate::web::assistant_calls_msg(&text, &calls));
         turn.counted = if qwen.used.get() > 0 { (qwen.used.get(), turn.msgs.len()) } else { (0, 0) };
@@ -467,7 +503,6 @@ fn ask_until_done(
             return Err("stopped".into());
         }
     }
-    Err("Qwen kept calling tools without answering".into())
 }
 
 #[cfg(test)]
@@ -480,9 +515,10 @@ mod tests {
 
     #[test]
     fn a_loop_ends_the_tools_and_asks_for_the_answer() {
-        let same = |n: usize| (0..n).map(|_| vec![(tc_sse("c1", "read", r#"{"path":"a"}"#), 0), ("data: [DONE]\n\n".into(), 0)]);
-        let answer = vec![(sse_delta(None, Some("Not solved.")), 0), ("data: [DONE]\n\n".into(), 0)];
-        let (port, log) = mock_server_log(same(7).chain([answer]).collect());
+        let note = "Parts of the task: a not started. Next step: write b instead.";
+        // three fresh starts, and each ends in the same circle
+        let round = |end: &str| (0..7).map(|_| tool("read", r#"{"path":"a"}"#, 0)).chain([done(end, 0)]).collect::<Vec<_>>();
+        let (port, log) = mock_server_log([round(note), round(note), round(note), round("Not solved.")].concat());
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, rx) = mpsc::channel();
         let mut ran = 0;
@@ -492,9 +528,46 @@ mod tests {
         }, &|_| Vec::new(), &[], &[]);
         drop(tx);
         let log = log.lock().unwrap().clone();
-        assert_eq!((res.unwrap().1.as_str(), ran, log.len()), ("Not solved.", 3, 8));
-        assert_eq!(rx.into_iter().filter(|e| matches!(e, TurnEvent::Activity(a) if a.contains("kept repeating itself"))).count(), 1);
-        assert!(!log[6].contains("Answer now with what the results") && log[7].contains("Answer now with what the results"));
+        assert_eq!((res.unwrap().1.as_str(), ran, log.len()), ("Not solved.", 12, 32));
+        let told: Vec<String> = rx.into_iter().filter_map(|e| if let TurnEvent::Activity(a) = e { Some(a) } else { None }).collect();
+        assert_eq!((told.iter().filter(|a| a.contains("fresh start")).count(), told.iter().filter(|a| a.contains("kept repeating itself")).count()), (3, 1));
+        assert!(!log[30].contains("Answer now with what the results") && log[31].contains("Answer now with what the results"));
+    }
+
+    #[test]
+    fn a_fresh_start_leaves_the_circle_behind_and_goes_on() {
+        let search = |i: usize| tool("bash", &format!(r#"{{"command":"grep top -B{}"}}"#, i), 0);
+        let mut replies = vec![tool("read", r#"{"path":"facts"}"#, 0)];
+        replies.extend((0..21).map(search));
+        replies.extend([done("Parts of the task: one done, two not started. Next step: edit b.", 0), tool("edit", r#"{"path":"b"}"#, 0), done("Both are done.", 0)]);
+        let (port, log) = mock_server_log(replies);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, _rx) = mpsc::channel();
+        let past = [Turn { user: "before".into(), assistant: "earlier answer".into() }];
+        let res = run_chat(&cfg, "do one and two", &past, &AtomicBool::new(false), &tx, &mut |c, _, _| {
+            ("ran".into(), if c.name == "read" { "1 the fact" } else if c.name == "edit" { "Edited b" } else { "785: type=" }.into())
+        }, &|_| Vec::new(), &[], &[]);
+        assert_eq!(res.unwrap().1, "Both are done.");
+        let log = log.lock().unwrap();
+        let (note, after) = (&log[22], &log[23]);
+        assert!(note.contains("the fact") && note.contains("going round in circles") && note.contains("grep top -B20"), "{}", note);
+        assert!(!note.contains("-B1\\\""), "the circle itself is not in the request for the note");
+        for there in ["earlier answer", "do one and two", "fresh start 1 of 3", "two not started"] {
+            assert!(after.contains(there), "{}", there);
+        }
+        assert!(!after.contains("grep top") && !after.contains("the fact"), "{}", after);
+    }
+
+    #[test]
+    fn a_fresh_start_works_without_a_note() {
+        let mut replies: Vec<_> = (0..8).map(|_| tool("read", r#"{"path":"a"}"#, 0)).collect(); // the last one is no note
+        replies.push(done("Done.", 0));
+        let (port, log) = mock_server_log(replies);
+        let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
+        let (tx, _rx) = mpsc::channel();
+        let res = run_chat(&cfg, "q", &[], &AtomicBool::new(false), &tx, &mut |_, _, _| ("ran".into(), "1 x".into()), &|_| Vec::new(), &[], &[]);
+        assert_eq!(res.unwrap().1, "Done.");
+        assert!(log.lock().unwrap()[8].contains("There is no note"));
     }
 
     #[test]
@@ -692,11 +765,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_step_cap() {
+    fn a_long_task_has_no_step_limit() {
         let mut resps = Vec::new();
-        for i in 0..=CHAT_MAX_STEPS {
+        for i in 0..120 {
             resps.push(vec![(tc_sse(&format!("c{}", i), "search", r#"{"q":"x"}"#), 0), ("data: [DONE]\n\n".into(), 0)]);
         }
+        resps.push(done("All done.", 0));
         let port = mock_server(resps);
         let cfg = Config { port, model: "m".into(), chat: true, ..Default::default() };
         let (tx, _rx) = mpsc::channel();
@@ -705,8 +779,7 @@ mod tests {
             n += 1;
             ("a".into(), format!("r{}", n))
         }, &|_| Vec::new(), &[], &[]);
-        assert_eq!(n, CHAT_MAX_STEPS);
-        assert!(res.is_err());
+        assert_eq!((n, res.unwrap().1.as_str()), (120, "All done."));
     }
 
     #[test]

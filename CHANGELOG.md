@@ -7,6 +7,7 @@ Released versions are never edited after tagging; corrections go in a later entr
 ## [Unreleased] — target 1.1.0
 
 ### Added
+- kestrel: `look_at`. Qwen sees a page, drawing or game before it shows it to you: a hidden browser without internet draws it, kestrel reports errors and cut or overlapping text, and Qwen looks at the picture itself if the engine reads images. If it forgets to look, kestrel reminds it once.
 - kestrel: `/help`, `/setup` and other lists keep their columns when a line is broken, and a command shows its answer also after you scrolled up. Grey rows in the menu of `kestrel gui` say why they are grey.
 - kestrel: five skills of its own for work on code, on by default: `fix-bug`, `build-feature`, `refactor`, `write-tests` and `review-code`. Qwen opens one when a task fits. `/skills off NAME` turns one off. A skill in your own folder cannot have one of these names any more.
 - kestrel: skills. Folders with a `SKILL.md` in `~/.local/share/kestrel/skills/` give Qwen instructions for special tasks. A new or changed one is off until you turn it on (`/skills on NAME`, or the menu in `kestrel gui`); `/skill NAME QUESTION` uses one for a question. Its text counts as text from the web, and once it is open kestrel also asks before keys, passwords and other private files are touched.
@@ -54,11 +55,21 @@ Released versions are never edited after tagging; corrections go in a later entr
 - kestrel: a message sent while Qwen works waits in a queue (at most 5) and starts by itself when the answer is done. After a stop or an error nothing starts: the messages go back into the input. In the terminal, Up on an empty line takes the newest one back; in `kestrel gui` each has a button to change or remove it. `/stop` works like Esc.
 
 ### Changed
+- kestrel: no limit of tool steps for one question any more (it was 40), so a long task is not cut off half-way. Esc ends it, and so does kestrel itself when Qwen keeps repeating calls that give nothing new.
+- kestrel: when Qwen goes round in circles, it gets a fresh start with a note of what is done and what is left, up to three times, instead of losing its tools at once. Circles are also noticed when the calls differ a little each time.
+- kestrel: a `/goal` counts as reached only when Qwen names every requirement with a proof from the checking round. "Not sure" or "probably" in a proof is not accepted, also not for a single step.
+- kestrel: `/think auto` picks high for large work on a program.
 - A kestrel that Qwen starts in one of its own commands shows no screen or page and takes no answers. In `bash`, a pipe that goes on in the next line now counts as a pipe for the questions before downloads and sending.
 - `kestrel gui` has a new look: a header with the menu button, chats in a column at the left, the input as a card, neutral dark (the default) and light colours. VM modes are marked in amber (bar over the window, border of the input, mark in the header). No moving bird any more.
 - VM modes leave nothing on the disk: the files of a research run are deleted after its answer, also when it is stopped or refused. Only what you ask for is kept: "save this as NAME" or `/dossier save NAME`, in a list apart from laptop mode.
 
 ### Fixed
+- kestrel, computer use: opening or using the developer tools of a browser asks each time. Before, one yes for the window covered JavaScript in its console, too.
+- kestrel, computer use: a check box in its label shows "checked" or "not checked". Before, the list had only the label, and Qwen clicked again and again.
+- kestrel, computer use: scrolling with the keyboard no longer changes a drop-down list, slider or number field that has the focus.
+- kestrel, `/sure`: two results with one name are compared in their order, and words such as "fraction" or "float" are no units. A right "this does not exist" names the searches behind it, and an outvoted answer is called that.
+- kestrel: after `/pack off` Qwen no longer follows the pack because its earlier answers did.
+- kestrel: a note that Qwen saved because of a question goes when you edit that question.
 - kestrel: a command that overwrites or deletes a file of yours no longer does it silently. You see what was lost, Qwen is told and gets the old version to put it back, and `/undo` restores it. This covers files that the command names, not those that a script opens by itself.
 - kestrel, computer use: Qwen can set sliders that a web page made itself (`set_value` on their `handle`).
 - kestrel: when Qwen keeps repeating calls that give nothing new, it is warned with what it can do instead; after four such refusals the tools end and it answers with what it knows. Calls that take turns without any change count, too.

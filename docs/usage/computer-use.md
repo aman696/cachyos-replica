@@ -173,6 +173,7 @@ It still asks by itself before:
 
 - using an element named like buying, paying, ordering, deleting, removing, sending, publishing or installing (clicking it, or typing into it). Its tooltip counts too, and so does a button without a name that Qwen has not read;
 - Shift+Delete;
+- opening the developer tools of a browser (F12, "Web Console", "Inspect"), everything except scrolling in a window where they are open, and addresses such as `javascript:` or `about:config`: code there can do all that you can do on the page;
 - anything in a terminal except scrolling and bringing it to the front: text can run commands, and so can "Paste";
 - a tool of your own servers (`mcp.toml`), once web text may be in the chat.
 

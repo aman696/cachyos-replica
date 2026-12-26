@@ -1,8 +1,8 @@
 //! One question instead of many: before Qwen acts on the screen it shows a plan, and a yes covers the steps in the apps
 //! that the plan names, for this turn. A few things still ask one by one, because a page that Qwen reads on the way could
-//! misuse the yes: buttons that pay, delete, send or install, and typing into a terminal.
+//! misuse the yes: buttons that pay, delete, send or install, typing into a terminal, and the developer tools of a browser.
 
-use super::consent::{acts_on_window, visible};
+use super::consent::{acts_on_window, is_web_app, visible};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
 use crate::sanitize;
@@ -24,6 +24,7 @@ const REMIND_MAX: u32 = 2;
 
 const RISKY: &str = "This may pay, delete, send or install something, so it is asked by itself. Allow this one action?";
 const TERMINAL: &str = "This goes into a terminal, where it can run commands, so it is asked by itself. Allow this one action?";
+const CONSOLE: &str = "This is about the developer tools of the browser, or an address that runs code there. Code there can do everything that you can do on the page, so it is asked by itself. Allow this one action?";
 const MANY: &str = "Error: too many plans in one turn. Stop here and tell the user what is done and what is open.";
 const NO: &str = "Error: the user declined the plan, so nothing was done. Do not act on the screen now and do not make another plan. Ask the user what to do instead.";
 
@@ -43,6 +44,9 @@ pub(super) struct Plan {
     declined: bool,
     shown: u32,
     reminded: u32,
+    /// The app in which Qwen wanted to open developer tools in this turn. In a list of steps nobody reads the window before
+    /// the next step, so this is kept.
+    tools_in: Option<String>,
 }
 
 pub(super) fn tool_def() -> Val {
@@ -135,6 +139,35 @@ fn deletes_for_good(key: &str) -> bool {
     keys.clone().any(|k| k.starts_with("shift")) && keys.any(|k| matches!(k, "delete" | "del" | "kp_delete"))
 }
 
+/// Does this key open the developer tools? `web`: in a browser, where more keys do.
+fn opens_tools_by_key(key: &str, web: bool) -> bool {
+    let low = key.to_lowercase();
+    let keys: Vec<&str> = low.split(['+', '-', ' ']).filter(|k| !k.is_empty()).collect();
+    let held = |name: &str| keys.iter().any(|k| k.starts_with(name));
+    let Some(last) = keys.last() else { return false };
+    let both = (held("ctrl") || held("control")) && held("shift");
+    *last == "f12" || (both && *last == "i") || (web && ((both && ["j", "k", "c", "e", "m", "z"].contains(last)) || (held("shift") && ["f5", "f7", "f8", "f9"].contains(last))))
+}
+
+/// Does what this names open the developer tools, or is it a part of them?
+fn names_tools(target: &str) -> bool {
+    let low = sanitize::clean(target).to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w == [a, b]);
+    words.iter().any(|w| ["devtools", "inspect", "inspector"].contains(w))
+        || [("developer", "tools"), ("dev", "tools"), ("web", "developer"), ("web", "console"), ("browser", "console"), ("javascript", "console"), ("error", "console"), ("browser", "toolbox")].iter().any(|(a, b)| pair(a, b))
+}
+
+/// An address that runs code or changes the browser itself: javascript:…, about:config, chrome://….
+fn is_code_address(text: &str) -> bool {
+    // browsers drop white space and characters that nobody sees
+    let low: String = sanitize::clean(text).chars().filter(|c| !c.is_whitespace() && !crate::sanitize::is_hidden(*c)).take(40).flat_map(char::to_lowercase).collect();
+    let page = |s: &str| low.strip_prefix(s).is_some_and(|r| !r.is_empty() && r != "blank" && r != "newtab");
+    low.starts_with("javascript:") || low.starts_with("data:text/") || low.starts_with("devtools:") || ["chrome://", "edge://", "brave://", "vivaldi://", "opera://"].iter().any(|s| page(s))
+        // "About: me" is text
+        || (page("about:") && !text.trim_start().to_lowercase().starts_with("about: "))
+}
+
 impl Plan {
     /// The question for the user, and the apps it is about. Err is for Qwen.
     pub(super) fn propose(&mut self, c: &ToolCall) -> Result<(String, Vec<String>), String> {
@@ -216,14 +249,32 @@ impl Plan {
 
     /// Like `check`, and also asks if the tooltip of the element says something risky, or if nobody knows what an element
     /// without a name (`button #1`) does.
-    pub(super) fn check_shown(&mut self, c: &ToolCall, app: Option<&str>, meaning: Option<String>) -> Verdict {
+    /// `tools`: developer tools are open in that window.
+    pub(super) fn check_shown(&mut self, c: &ToolCall, app: Option<&str>, tools: bool, meaning: Option<String>) -> Verdict {
         match self.check(c, app) {
+            Verdict::Go if !matches!(c.name.as_str(), "scroll" | "activate_window") && self.about_tools(c, app, tools, meaning.as_deref()) => Verdict::Ask(CONSOLE),
             // the entry of a list, if nobody knows yet what the target is
             Verdict::Go if c.name == "set_value" && meaning.is_none() && says_risk(c) => Verdict::Ask(RISKY),
             // (a box that is not known cannot be clicked either, but nobody has to rely on that)
             Verdict::Go if c.name != "scroll" && meaning.map_or_else(|| unnamed(c) || c.name == crate::mcp::CLICK_OCR, |m| risky_button(&m)) => Verdict::Ask(RISKY),
             v => v,
         }
+    }
+
+    /// Is this action about the developer tools of a browser, or can it be?
+    fn about_tools(&mut self, c: &ToolCall, app: Option<&str>, tools: bool, meaning: Option<&str>) -> bool {
+        let app = app.unwrap_or("");
+        if tools || self.tools_in.as_deref() == Some(app) {
+            return true;
+        }
+        let web = is_web_app(app);
+        let args = json::parse(&c.arguments).unwrap_or(Val::Null);
+        let arg = |k: &str| args.get(k).map(|v| v.as_str().map_or_else(|| v.to_json(), str::to_string)).unwrap_or_default();
+        let opens = ["key", "press_after"].iter().any(|k| opens_tools_by_key(&arg(k), web)) || (web && (names_tools(&arg("target")) || names_tools(&arg("text there")) || meaning.is_some_and(names_tools)));
+        if opens {
+            self.tools_in = Some(app.into());
+        }
+        opens || (web && ["text", "value"].iter().any(|k| is_code_address(&arg(k))))
     }
 
     /// `app`: whose window the action is about, if known.
@@ -302,8 +353,8 @@ mod tests {
         assert_eq!(p.check(&call("type_text", r#"{"text":"delete"}"#), Some("zen")), Verdict::Go);
         // the entry of a list that nobody has read yet
         let set = |v: &str| call("set_value", &format!(r#"{{"target":"Actions","value":"{}"}}"#, v));
-        assert_eq!((p.check_shown(&set("Delete all"), Some("zen"), None), p.check_shown(&set("Berlin"), Some("zen"), None)), (Verdict::Ask(RISKY), Verdict::Go));
-        assert_eq!(p.check_shown(&set("please delete it"), Some("zen"), Some("text box \"Actions\"".into())), Verdict::Go);
+        assert_eq!((p.check_shown(&set("Delete all"), Some("zen"), false, None), p.check_shown(&set("Berlin"), Some("zen"), false, None)), (Verdict::Ask(RISKY), Verdict::Go));
+        assert_eq!(p.check_shown(&set("please delete it"), Some("zen"), false, Some("text box \"Actions\"".into())), Verdict::Go);
         for t in ["Buy now", "button \\\"Delete\\\"", "SEND", "Install"] {
             assert_eq!(p.check(&click(t), Some("zen")), Verdict::Ask(RISKY), "{}", t);
         }
@@ -427,14 +478,46 @@ mod tests {
         let mut p = approved(r#"["org.gnome.Console","files"]"#);
         assert_eq!(p.check(&call("click", r#"{"target":"Paste"}"#), Some("org.gnome.Console")), Verdict::Ask(TERMINAL));
         let c = call("click", r#"{"target":"button #1"}"#);
-        assert_eq!(p.check_shown(&c, Some("files"), Some("button #1 Delete the file".into())), Verdict::Ask(RISKY));
-        assert_eq!(p.check_shown(&c, Some("files"), Some("button #1 Back".into())), Verdict::Go);
-        assert_eq!(p.check_shown(&c, Some("files"), None), Verdict::Ask(RISKY), "nobody knows what it does");
-        assert_eq!(p.check_shown(&call("click", r#"{"target":"Back"}"#), Some("files"), None), Verdict::Go);
-        assert_eq!(p.check_shown(&call("click", r#"{"target":"page tab \"Tab #3\""}"#), Some("files"), None), Verdict::Go, "a name with a number");
-        assert_eq!(p.check_shown(&call("click", r#"{"target":"button #3 \"x\""}"#), Some("files"), None), Verdict::Ask(RISKY));
+        assert_eq!(p.check_shown(&c, Some("files"), false, Some("button #1 Delete the file".into())), Verdict::Ask(RISKY));
+        assert_eq!(p.check_shown(&c, Some("files"), false, Some("button #1 Back".into())), Verdict::Go);
+        assert_eq!(p.check_shown(&c, Some("files"), false, None), Verdict::Ask(RISKY), "nobody knows what it does");
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"Back"}"#), Some("files"), false, None), Verdict::Go);
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"page tab \"Tab #3\""}"#), Some("files"), false, None), Verdict::Go, "a name with a number");
+        assert_eq!(p.check_shown(&call("click", r#"{"target":"button #3 \"x\""}"#), Some("files"), false, None), Verdict::Ask(RISKY));
         for (key, v) in [("shift+Delete", Verdict::Ask(RISKY)), ("Shift + Del", Verdict::Ask(RISKY)), ("Delete", Verdict::Go), ("ctrl+c", Verdict::Go)] {
             assert_eq!(p.check(&call("press_key", &format!(r#"{{"key":"{}"}}"#, key)), Some("files")), v, "{}", key);
         }
+    }
+
+    #[test]
+    fn the_developer_tools_of_a_browser_ask_each_time() {
+        let act = |tool: &str, args: &str| call(tool, args);
+        let ask = Verdict::Ask(CONSOLE);
+        let first = |c: &ToolCall, app: &str| approved(r#"["zen","org.gnome.TextEditor"]"#).check_shown(c, Some(app), false, None);
+        for (tool, args) in [
+            ("press_key", r#"{"key":"F12"}"#), ("press_key", r#"{"key":"ctrl+shift+k"}"#), ("press_key", r#"{"key":"Control+Shift+I"}"#), ("press_key", r#"{"key":"shift+F7"}"#),
+            ("type_text", r#"{"text":"a","press_after":"F12"}"#), ("click", r#"{"target":"button \"Open Web Console\""}"#), ("click", r#"{"target":"Web Developer Tools"}"#),
+            ("click", r#"{"target":"menu item \"Inspect (Q)\""}"#), ("click_ocr", r#"{"target":"1","text there":"Browser Console"}"#), ("perform_action", r#"{"target":"Developer tools","action":"press"}"#),
+            ("type_text", r#"{"text":"javascript:alert(1)","target":"Address"}"#), ("set_value", r#"{"target":"Address","value":" Java\tscript:x"}"#), ("type_text", r#"{"text":"about:config"}"#),
+            ("type_text", r#"{"text":"chrome://settings"}"#), ("type_text", r#"{"text":"data:text/html,<script>"}"#),
+        ] {
+            assert!(matches!(first(&act(tool, args), "zen"), Verdict::Ask(_)), "{} {}", tool, args);
+        }
+        for (tool, args, app) in [
+            ("press_key", r#"{"key":"ctrl+shift+t"}"#, "zen"), ("press_key", r#"{"key":"ctrl+c"}"#, "zen"), ("press_key", r#"{"key":"F5"}"#, "zen"), ("type_text", r#"{"text":"About: me"}"#, "zen"),
+            ("type_text", r#"{"text":"how does javascript: work"}"#, "zen"), ("click", r#"{"target":"Developers"}"#, "zen"), ("type_text", r#"{"text":"about:blank"}"#, "zen"),
+            ("press_key", r#"{"key":"ctrl+shift+m"}"#, "org.gnome.TextEditor"), ("type_text", r#"{"text":"javascript:x"}"#, "org.gnome.TextEditor"), ("scroll", r#"{"direction":"down"}"#, "zen"),
+        ] {
+            assert_eq!(first(&act(tool, args), app), Verdict::Go, "{} {}", tool, args);
+        }
+        // they are open: whatever goes there is asked, scrolling is not
+        let mut p = approved(r#"["zen"]"#);
+        let typed = act("type_text", r#"{"target":"entry #1","text":"document.title"}"#);
+        assert_eq!(p.check_shown(&typed, Some("zen"), true, None), Verdict::Ask(CONSOLE));
+        let typed = act("type_text", r#"{"text":"document.title","press_after":"Return"}"#);
+        assert_eq!((p.check_shown(&typed, Some("zen"), true, None), p.check_shown(&typed, Some("zen"), false, None)), (Verdict::Ask(CONSOLE), Verdict::Go));
+        assert_eq!(p.check_shown(&act("scroll", r#"{"direction":"down"}"#), Some("zen"), true, None), Verdict::Go);
+        // opened in one step of a list and used in the next, before anybody read the window again
+        assert_eq!((p.check_shown(&act("press_key", r#"{"key":"F12"}"#), Some("zen"), false, None), p.check_shown(&typed, Some("zen"), false, None)), (Verdict::Ask(CONSOLE), ask));
     }
 }

@@ -59,6 +59,6 @@ A pack is a short file of **your own** notes for a subject: versions, pins, rule
 | `/pack new NAME` | Makes `~/.local/share/kestrel/packs/NAME.md` for you to fill in |
 | `/pack NAME` | Loads it for this chat. In the middle of a chat it goes along with your next question |
 | `/pack` | Lists your packs |
-| `/pack off` | Takes all packs out of this chat |
+| `/pack off` | Takes all packs out of this chat. Qwen hears with your next question that they no longer apply |
 
 `/resume` loads the packs of a chat again, as the files are then. kestrel warns above about 3,000 tokens and refuses more than 12,000. It has no packs of its own: general advice does not make answers better, but facts that Qwen cannot know do.

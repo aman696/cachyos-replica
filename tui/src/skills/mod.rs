@@ -138,6 +138,8 @@ pub struct InChat {
     /// `/skill NAME` without a question: it is for the next one.
     pub next: Option<String>,
     pub packs: Vec<Pack>,
+    /// Packs that were taken out since the last question.
+    dropped: Vec<String>,
     /// The rules of `/learn`, as a part of the system prompt.
     pub rules: String,
 }
@@ -188,14 +190,25 @@ impl InChat {
         Ok(format!("{}{} for this question.]\n{}", MARK, s.name, text))
     }
 
-    /// The packs that come with the next question.
+    /// Take all packs out. `answered`: Qwen has answered with them, and hears with the next question that they are gone.
+    pub fn drop_packs(&mut self, answered: bool) -> Vec<packs::Pack> {
+        let gone = std::mem::take(&mut self.packs);
+        if answered {
+            self.dropped.extend(gone.iter().filter(|p| p.place != Place::Next).map(|p| p.name.clone()));
+        }
+        gone
+    }
+
+    /// The packs that come with the next question, and those that are gone since the last one.
     pub fn packs_to_send(&mut self) -> String {
+        let loaded = |n: &String| self.packs.iter().any(|p| p.name == *n);
+        let gone: String = std::mem::take(&mut self.dropped).iter().filter(|n| !loaded(n)).map(|n| packs::gone(n)).collect();
         let new = self.packs.iter_mut().filter(|p| p.place == Place::Next);
         new.map(|p| {
             p.place = Place::Sent;
             p.in_message()
         })
-        .collect()
+        .fold(gone, |s, p| s + &p)
     }
 
     /// The tool: the line for the screen, the result for Qwen, and whether a stranger wrote it.
@@ -380,7 +393,7 @@ pub fn command(line: &str) -> Option<(&str, &str)> {
 
 /// The prompt without the skills and packs that kestrel put behind it.
 pub fn typed(prompt: &str) -> &str {
-    let end = [MARK, own::MARK, packs::MARK].iter().filter_map(|m| prompt.find(m)).min();
+    let end = [MARK, own::MARK, packs::MARK, packs::GONE].iter().filter_map(|m| prompt.find(m)).min();
     &prompt[..end.unwrap_or(prompt.len())]
 }
 
