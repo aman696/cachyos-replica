@@ -25,6 +25,7 @@ mod json;
 mod learn;
 mod markdown;
 mod opener;
+mod platform;
 mod mcp;
 mod memory;
 mod model;
