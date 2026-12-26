@@ -98,3 +98,25 @@ vision/ocr.rs        vision/service.rs     web/javascript.rs      web/search.rs
 ## Important rule
 - Keep Linux behavior **100% unchanged**. After your Windows edits compile and work, do **not** merge into `main` without Aman's OK and make sure `cargo test --offline` still passes on Linux.
 - Remember `kestrel gui` now opens the browser directly (`open_browser` in `gui/mod.rs`) and still uses the private `Doorway` file so `#c=CODE` never appears in process `argv`.
+
+## 4. Seamless OS-wide integration on Windows (requested by Aman)
+Make `kestrel.exe` feel built into Windows rather than a script you have to hunt down:
+
+1. **Global `PATH` & single binary (`kestrel` from anywhere):**
+   - Install `kestrel.exe` to `%LOCALAPPDATA%\Programs\kestrel\kestrel.exe` and add that folder to the **user** `PATH` (no admin needed), so `kestrel`, `kestrel gui`, and `kestrel abl gui` work from any PowerShell, cmd, or Windows Terminal window.
+2. **Global hotkey + system tray / background launch (optional, small wrapper or PowerShell/AHK):**
+   - Register a shortcut (e.g. `Win+Alt+K` or `Ctrl+Shift+K`) that focuses the running `kestrel gui` browser window (or starts `kestrel gui` hidden with no flashing console window — `windows_subsystem = "windows"` for a GUI launcher or `Start-Process -WindowStyle Hidden`).
+   - Add a **Start Menu shortcut** (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Kestrel.lnk`) so it shows up in Windows Search (`Win` → `kestrel`).
+   - Optional auto-start on login via `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` (off by default; ask Aman before enabling).
+3. **Browser & window handling on Windows:**
+   - Launch `kestrel gui` directly via `%ProgramFiles%` / `PATH` browser (`zen.exe`, `firefox.exe`, `chrome.exe`, `msedge.exe`, `brave.exe`), falling back to `platform::open_external` (`cmd /C start ""`). Still pass only the private `Doorway` file (`%LOCALAPPDATA%\Temp\kestrel-*.html`, deleted on exit) so `#c=CODE` never leaks in command lines.
+   - Reuse the existing open tab/window if possible, and open `--app=<url>` mode only if requested (Chromium/Edge) so Kestrel can feel like a dedicated app window.
+4. **Native clipboard, notifications & Explorer integration:**
+   - **Clipboard:** wire `clipboard.rs` to `clip.exe` / PowerShell `Get-Clipboard` (and `Set-Clipboard -AsHtml` / plain text) so `/copy`, `/handoff`, and paste work anywhere across Windows.
+   - **Notifications:** show a lightweight Windows toast notification when a long task finishes or needs approval while Kestrel isn't focused (only when user isn't looking at the window).
+   - **Explorer "Open with Kestrel" (optional user-level registry key under `HKCU\Software\Classes\Directory\shell\Kestrel`):** right-click any folder to launch `kestrel` rooted there (no admin rights required; ask Aman before adding).
+5. **Paths & engine ergonomics:**
+   - Use `platform::data_dir()` (`%LOCALAPPDATA%\kestrel`) for chats, memory, dossiers, skills, packs, and `models.toml`.
+   - Accept both `/` and `\` paths cleanly (including drag-and-drop paths with quotes/spaces in Windows Terminal and `kestrel gui`).
+   - Auto-connect to an already-running local engine on `127.0.0.1:8095` (Strata Windows or `llama-server.exe`) so switching between normal and abliterated models works from anywhere with zero WSL2 overhead.
+
