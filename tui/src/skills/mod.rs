@@ -9,6 +9,7 @@
 //!
 //! - `find.rs`: the search, and the mark of a folder; `front.rs`: the head of a SKILL.md; `sha256.rs`
 
+mod add;
 mod find;
 mod front;
 mod own;
@@ -18,6 +19,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use add::add;
 pub(crate) use find::{is_name, one_line};
 pub use find::{Found, Skill};
 pub use own::Own;

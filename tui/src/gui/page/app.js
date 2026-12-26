@@ -1619,10 +1619,15 @@ const SKILLS = {
       run: async () => { if (await act({ do: 'skill', name: k.name, on: k.state !== 'on' })) fillMenu(at); } });
     return [wait(), problem && { text: problem }, ...hits(own.map(one), q), ...hits(skills.map(one), q),
       ...hits(broken.map(b => ({ name: b.name, note: 'Cannot be used: ' + b.why, off: true })), q),
-      !q && { text: skills.length || broken.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'A click turns a skill on or off. To add others, copy the folder of a skill, or a whole repository of them, to the folder below.' },
+      ...hits([{ name: 'Add skill…', note: 'From a GitHub link or local folder (starts off)', gap: true, off: blocked(), keep: true, run: () => addSkill(at) }], q),
+      !q && { text: skills.length || broken.length ? 'A click turns a skill on or off. "changed": its files are others than when you turned it on, so it is off. /skill NAME QUESTION uses one now, also one that is off.' : 'A click turns a skill on or off. Add one from a GitHub link or local folder above.' },
       !q && { text: 'Kept in ' + folder }];
   },
 };
+async function addSkill(page) {
+  const source = await question('Add skill', 'Paste a https://github.com/OWNER/REPO link (or .../tree/BRANCH/SUBPATH) or a local folder path. New skills always start off.', 'Add skill', { ask: 'https://github.com/owner/repo or /path/to/skill', need: true });
+  if (source && await act({ do: 'skill_add', source })) fillMenu(page);
+}
 const PACKS = {
   find: 'Packs',
   async rows(q) {

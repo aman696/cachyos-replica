@@ -29,6 +29,7 @@ A skill is a folder with instructions for a special task: a `SKILL.md`, and ofte
 | Command | What it does |
 |---|---|
 | `/skills` | All skills: state, size, folder, description, and what cannot be used and why |
+| `/skills add SOURCE` | Adds a skill (or repo of skills) from a `https://github.com/...` link or local folder; always starts off |
 | `/skills on NAME`, `/skills off NAME` | Turns one on or off. Off works at once |
 | `/skill NAME QUESTION` | Uses one for this question, also one that is off. It is not turned on by this |
 | `/skill NAME` | The same for your next question; `/skill` alone takes it back |
