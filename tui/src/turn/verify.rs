@@ -2,7 +2,7 @@
 //! and calculations done in the head. One fresh call checks the answer; if it finds an error, a second one corrects it. Both
 //! see only the question, the answer and the last tool results, and nothing of them stays in the chat but the final answer.
 
-use super::edits::auto_verify;
+use super::edits::{auto_verify, wanted};
 use super::gate::own_words;
 use super::prompt::day;
 use super::{deep, stage, Config, StageState, ToolScope, TurnEvent};
@@ -12,6 +12,7 @@ use crate::think::{calculates, is_hard, Think};
 use crate::cite;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// The line in the chat that says how the check goes.
@@ -50,11 +51,23 @@ const FILES: &str = " Files were written in this turn and stay as they are: name
 /// Tools whose results are the user's own.
 const LOCAL: &[&str] = &["read", "crop_image", "grep", "glob", "symbols", "ls", "open_result", "remember", "recall", "forget", "pty_close"];
 
+/// Tools for work on files and with commands.
+const CODE_TOOLS: &[&str] = &["read", "write", "edit", "grep", "glob", "symbols", "ls", "bash", "pty_open", "pty_send", "pty_read"];
+
+/// KESTREL_CODE_LOGPROBS=off: a turn about code does not ask how sure Qwen was of its words. That says little about code
+/// and costs speed. The answer then gets no second look for being unsure; code has its own checks (`own_check.rs`).
+pub(super) fn skips_code() -> bool {
+    static SKIP: OnceLock<bool> = OnceLock::new();
+    *SKIP.get_or_init(|| !wanted(std::env::var("KESTREL_CODE_LOGPROBS").ok().as_deref()))
+}
+
 /// What the tools of this turn did, as far as a check needs it.
 #[derive(Default)]
 pub(super) struct Did {
     /// A command ran and worked: the numbers were probably not done in the head.
     bash: bool,
+    /// Files were read or changed here, or a command was run.
+    pub(super) code: bool,
     /// Pages were used. The check cannot see them; the sources have their own check.
     pub(super) web: bool,
     /// Results that the check sees only in part, or not at all: what was counted in them cannot be counted again.
@@ -67,6 +80,7 @@ pub(super) struct Did {
 impl Did {
     pub(super) fn note(&mut self, c: &engine::ToolCall, result: &str) {
         let worked = !result.starts_with("Error");
+        self.code |= CODE_TOOLS.contains(&c.name.as_str());
         match c.name.as_str() {
             "bash" | "pty_open" | "pty_send" | "pty_read" => self.bash |= worked,
             "write" | "edit" => self.files |= worked,
@@ -429,6 +443,21 @@ mod tests {
             let r = turn(q, vec![unsure("Answer."), done("OK", 0)]);
             assert!(r.asked.len() == 1 && r.lines.is_empty() && !r.asked[0].contains("logprobs"), "{:?}", r.events);
         }
+    }
+
+    #[test]
+    fn code_can_do_without_log_probabilities() {
+        if isolated("verify", "code_can_do_without_log_probabilities").is_none() {
+            return;
+        }
+        std::env::set_var("KESTREL_CODE_LOGPROBS", "off"); // the only test in this process
+        let asks = |r: &Ran| r.asked.iter().map(|b| b.contains("logprobs")).collect::<Vec<_>>();
+        let r = turn(NORMAL, vec![unsure("Answer."), done("OK", 0)]);
+        assert_eq!((asks(&r), r.lines.len()), (vec![true, false], 2), "not about code: as always");
+        let r = turn("review the architecture of src/sync.rs", vec![done("Answer.", 0), done("OK", 0)]);
+        assert_eq!((asks(&r), r.lines.len()), (vec![false], 0), "{:?}", r.events);
+        let r = turn(NORMAL, vec![tool("ls", "{}", 0), done("Answer.", 0)]);
+        assert_eq!(asks(&r), [true, false], "from the first file tool on");
     }
 
     #[test]

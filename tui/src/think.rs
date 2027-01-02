@@ -178,6 +178,25 @@ pub(crate) fn has_path(t: &str) -> bool {
     })
 }
 
+/// Words of questions about code that BUGFIX does not have. No "class" or "function" alone: people and maths have them too.
+const CODING: &[&str] = &[
+    "code", "refactor*", "compil*", "unit test*", "pytest", "cargo", "script*", "python", "rust", "javascript", "typescript",
+    "java", "c++", "sql", "api", "stack trace", "segfault*", "regex*", "git",
+];
+
+/// Is this a question about code: its words, code in it, or the name of a source file?
+pub(crate) fn about_code(prompt: &str) -> bool {
+    let t = prompt.to_lowercase();
+    let source = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '.').trim_end_matches('.');
+        w.rsplit_once('.').is_some_and(|(stem, end)| !stem.is_empty() && SOURCES.contains(&end))
+    };
+    t.contains("```") || has(&t, CODING) || has(&t, BUGFIX) || t.split_whitespace().any(source)
+}
+
+/// Endings of source files.
+const SOURCES: &[&str] = &["rs", "py", "js", "mjs", "ts", "tsx", "jsx", "c", "h", "cc", "cpp", "hpp", "go", "java", "kt", "rb", "php", "lua", "sh", "sql"];
+
 /// Auto never answers these without thinking: a web address, a calculation, a file path.
 fn needs_thought(prompt: &str) -> bool {
     let t = prompt.to_lowercase();
@@ -328,6 +347,16 @@ mod tests {
 
     fn turn(user: &str, assistant: &str) -> Turn {
         Turn { user: user.into(), assistant: assistant.into() }
+    }
+
+    #[test]
+    fn questions_about_code() {
+        for q in ["refactor the parser", "fix the login", "why does src/main.rs hang?", "what does `ring.c` do", "```\nx = 1\n```", "a Python state machine"] {
+            assert!(about_code(q), "{}", q);
+        }
+        for q in ["review the architecture of the sync service", "compare the trade-offs of LoRa and Zigbee", "design a protocol for two sensors", "read notes.md", "e.g. a class of 30"] {
+            assert!(!about_code(q), "{}", q);
+        }
     }
 
     #[test]

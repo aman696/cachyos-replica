@@ -1,7 +1,7 @@
 //! Notices what goes wrong in a turn, for `/learn`. Only clear signs, and only in the user's own chat in laptop mode.
 
 use super::edits::{is_code, ran};
-use super::guard::REPEATED;
+use super::guard::is_refusal;
 use super::Config;
 use crate::engine::ToolCall;
 use crate::json;
@@ -38,7 +38,7 @@ fn is_check(command: &str) -> bool {
 impl Notice {
     pub(super) fn note(&mut self, c: &ToolCall, result: &str) {
         let failed = result.starts_with("Error");
-        if result == REPEATED {
+        if is_refusal(result) {
             // after 3 equal errors it is the same story
             if !self.found.iter().any(|f| f.1 == c.name && matches!(f.0, Kind::Error | Kind::Repeat)) {
                 self.found.push((Kind::Repeat, c.name.clone(), String::new()));

@@ -5,6 +5,7 @@ mod file;
 mod find;
 pub mod setup;
 
+pub(crate) use find::is_ours;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 

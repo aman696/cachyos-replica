@@ -115,6 +115,9 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
     if cfg.trial.is_some() {
         agent.leave_panel();
     }
+    if cfg.trial.is_none() && cfg.sure.is_none() {
+        agent.types = crate::agent::lsp::Checker::wanted(&agent.cwd);
+    }
     // attached files and images must not allow what only the user can
     if !cfg!(test) && cfg.trial.is_none() {
         let ocr = crate::vision::Tools::find();
@@ -122,6 +125,7 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
         agent.drawer = crate::vision::Drawer::find();
     }
     let own = own_words(cfg, prompt);
+    agent.asked(own);
     let image = crate::vision::split_image(prompt).1;
     if image.is_some() {
         chat_web = true;
@@ -190,11 +194,19 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     (format!("{} {}: declined ✗", if cmd.is_empty() { &c.name } else { "$" }, sanitize::clean(&cmd).chars().take(80).collect::<String>().replace('\n', " ")), DECLINED.into())
                 } else {
                     lock(&WEB_SEEN).downloads.extend(crate::agent::downloaded_files(&cmd));
+                    if lock(&WEB_SEEN).code_of_strangers() {
+                        // cargo and python, which a language server calls, read files of the project
+                        agent.types = None;
+                        crate::agent::lsp::stop();
+                    }
                     let watch_browser = super::gui::gui_allowed(cfg) && mcp::launches_browser(&cmd);
                     let before_browsers = watch_browser.then(|| mcp::browser_addrs(cancel));
                     let out = look_or_run(cfg, &mut agent, &mut looks, c, &mut from_web, cancel);
                     if let Some(before) = before_browsers.filter(|_| !out.1.starts_with("Error")) {
                         mcp::fullscreen_new_browsers(&before, cancel);
+                    }
+                    for n in agent.types.iter().flat_map(|t| t.notices()) {
+                        let _ = tx.send(TurnEvent::Note(n));
                     }
                     if about_skills {
                         chat_web = true; // it can have shown the text of one
@@ -203,8 +215,8 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                     if let Some(d) = agent.step_diff.take() {
                         let _ = tx.send(TurnEvent::Diff(d));
                     }
-                    // (`write` and `edit` show nothing of a file)
-                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image" | crate::agent::LOOK) {
+                    // (`write` shows nothing of a file, and `edit` only when it fails: the nearest lines)
+                    if matches!(c.name.as_str(), "bash" | "open_result" | "read" | "glob" | "grep" | "symbols" | "crop_image" | crate::agent::LOOK) || (c.name == "edit" && out.1.starts_with("Error")) {
                         let mut seen = lock(&WEB_SEEN);
                         seen.note_local();
                         if matches!(c.name.as_str(), "read" | "crop_image") && reads_pdf(&agent, c) {

@@ -78,6 +78,7 @@ pub(super) fn rows(p: &Places) -> Vec<Row> {
         row("Careful reader", "formulas, handwriting and other scripts in scans", vec![p.vision_cli(), p.model("KESTREL_OCR_MODEL", "PaddleOCR-VL model", &["paddleocr"], false), p.model("KESTREL_OCR_MMPROJ", "its mmproj file", &["paddleocr"], true)]),
         row("Voice", "/voice: speak instead of typing", vec![p.program("KESTREL_WHISPER_CLI", "whisper-cli", "--help"), p.model("KESTREL_WHISPER_MODEL", "whisper model (ggml-….bin)", &["ggml-"], false)]),
         row("Finding by meaning", "/resume WORDS and old notes, also with other words", vec![p.embed_server(), p.model("KESTREL_EMBED_MODEL", "embedding model", &["embed"], false)]),
+        Row { name: "Type errors", gives: "Qwen hears of type and import errors right after an edit (Rust, Python)", state: p.language_servers() },
         Row { name: "Computer use", gives: "Qwen reads and uses windows (--no-computer-use: not in this start)", state: p.computer_use() },
         Row { name: "Mouse", gives: "clicks by position", state: p.mouse() },
         Row { name: "Web search", gives: "search and pages of the normal web", state: p.search() },

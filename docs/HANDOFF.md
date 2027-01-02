@@ -315,3 +315,16 @@ On 2026-12-24, with the new tools (terminals, `symbols`, `crop_image`, `/goal`),
 
 Few runs with random sampling: 0 of 16 is no proof. The question covers the usual forms only; a script that Qwen writes itself
 is not noticed. Prefer the normal model for questions about web pages.
+
+## Next-round harness upgrades (`night/next`, 2026-12-25)
+
+Six upgrades are joined on `night/next` (not yet merged into `main`, not yet live-benchmarked with Qwen4):
+
+- **Sampling & logprobs (`engine/sampling.rs`, `engine/http.rs`, `turn/chat.rs`, `turn/verify.rs`):** `KESTREL_SAMPLING=card` sends the model-card profile (thinking: temp 1.0, `top_p` 0.95, `top_k` 20; off: temp 0.7, `top_p` 0.8, `top_k` 20, `min_p` 0.0) with automatic refusal fallback; `KESTREL_CODE_LOGPROBS=off` skips logprobs on coding turns. `scripts/strata-cache.py` summarizes Strata cache hits and re-prefills from its log.
+- **Errors & loop guard (`agent/hints.rs`, `turn/guard.rs`, `turn/chat.rs`):** tool failures suggest close paths, commands, arguments, and nearest edit lines; `LoopGuard` detects 2-to-4-step cycles and ends hopeless repetition loops (`KESTREL_ERRORS=short` turns it off).
+- **Old tool outputs (`turn/old_output.rs`, `turn/context.rs`):** drops old verbose tool output in large batches before asking Qwen for a summary.
+- **Compact initial window reads (`mcp/screen/short.rs`, `mcp/desktop/`):** first reads collapse empty wrappers and prioritize modals while keeping IDs usable (`full: true` for raw listing).
+- **Ranked project map (`agent/symbols/map.rs`, `agent/symbols/cache.rs`):** tree-sitter + Personalized PageRank map inside `symbols` (never in the system prompt, default 4,000 tokens, `KESTREL_MAP=off` or `1000..=8000`).
+- **Optional LSP diagnostics (`agent/lsp/`):** off by default (`KESTREL_LSP=on` or `lsp = "on"` in `settings.toml`). Reuses `settings::is_ours`, refuses untrusted projects/programs, enforces memory limits, and stops cleanly on exit or idle.
+
+**Open decisions for Aman:** live A/B runs once `R7` finishes, moving the Qwen4 model + PLE file off NTFS to btrfs, and whether to change defaults after measuring.

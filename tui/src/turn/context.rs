@@ -2,7 +2,7 @@
 
 use super::gui::running_defs;
 use super::prompt::{chat_msgs, chat_tool_defs};
-use super::{deep, stage, Config, StageState, ToolScope, TurnEvent, NO_MODEL};
+use super::{deep, old_output, stage, Config, StageState, ToolScope, TurnEvent, NO_MODEL};
 use crate::clipboard::Clipboard;
 use crate::handoff;
 use crate::harness::Turn;
@@ -17,6 +17,16 @@ pub fn compact_limit(cfg: &Config) -> usize {
         0 => compact::COMPACT_AT, // leaves room for the longest reply
         n => n,
     }
+}
+
+/// The line for the user when old output was left out of the chat.
+pub fn dropped(results: usize, tokens: usize) -> String {
+    let what = match results {
+        0 => "older thinking of Qwen".to_string(),
+        1 => "1 old tool result".to_string(),
+        n => format!("{} old tool results", n),
+    };
+    format!("Context was getting full: {} left out, about {} tokens. Qwen can look again.", what, tokens / 100 * 100)
 }
 
 /// If compacting fails: above CTX_MAX chars, old tool output is dropped until
@@ -132,14 +142,34 @@ pub(super) fn note_to_self(cfg: &Config, think: Think, msgs: &[json::Val], mcp: 
     written(cfg, &ask_request(cfg, think, msgs, mcp, ask), cancel)
 }
 
+/// Tokens for notes on old output, thinking included, and for the thinking.
+const NOTES_MAX: (u64, u64) = (2000, 500);
+
+/// Qwen notes what matters in the output that is left out next. The chat only gets a question more, so the engine has read
+/// nearly all of it. None: there are none, and the output goes all the same.
+pub(super) fn notes_on_old(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], cancel: &AtomicBool, tx: &Sender<TurnEvent>) -> Option<String> {
+    stage(tx, "notes", "Making room: Qwen notes what matters", StageState::Running);
+    let notes = written(cfg, &request(cfg, think, msgs, mcp, old_output::ASK, NOTES_MAX), cancel);
+    match &notes {
+        Ok(_) => stage(tx, "notes", "Notes written", StageState::Done),
+        Err(e) => stage(tx, "notes", format!("No notes ({})", e), StageState::Failed),
+    }
+    notes.ok()
+}
+
 fn ask_request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], ask_for: &str) -> String {
+    request(cfg, think, msgs, mcp, ask_for, (SUMMARY_MAX, SUMMARY_THINK))
+}
+
+/// `most`: tokens in all, and for the thinking.
+fn request(cfg: &Config, think: Think, msgs: &[json::Val], mcp: &[json::Val], ask_for: &str, most: (u64, u64)) -> String {
     let mut ask = msgs.to_vec();
     ask.push(engine::msg("user", ask_for));
     let defs = if cfg.chat { chat_tool_defs(cfg, mcp) } else { None };
     // laptop mode: the same tools and level as in the chat, or the engine would read everything again
     let effort = if cfg.chat { think.effort() } else { "" };
-    let budget = (effort != "off").then_some(SUMMARY_THINK);
-    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), SUMMARY_MAX, 0.3, effort, budget, false)
+    let budget = (effort != "off").then_some(most.1);
+    engine::chat_body_msgs(&cfg.model, &ask, defs.as_ref(), most.0, 0.3, effort, budget, false)
 }
 
 /// Everything but the last two turns becomes a summary.

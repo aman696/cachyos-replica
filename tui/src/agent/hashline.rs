@@ -74,6 +74,22 @@ fn find(tag: &str, lines: &[&str]) -> Result<usize, String> {
     Ok(no - 1)
 }
 
+/// For an edit that was refused: the lines at the first tag that does not fit, with their tags of now.
+pub(super) fn changed(p: &Path, edits: &Val) -> Option<String> {
+    let parsed = edits.as_str().and_then(|s| crate::json::parse(s).ok());
+    let text = std::fs::read_to_string(p).ok()?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let tags = parsed.as_ref().unwrap_or(edits).as_arr()?.iter().flat_map(|e| ["start_tag", "end_tag"].map(|k| e.get_str(k))).flatten();
+    let bad = tags.into_iter().find(|t| find(t, &lines).is_err())?.trim();
+    let (no, want) = bad.split_once(':')?;
+    let no = no.trim().parse::<usize>().ok()?.clamp(1, lines.len().max(1));
+    let want = want.split('|').next().unwrap_or("").trim().to_lowercase();
+    // moved, if only one line near it has this text
+    let near: Vec<usize> = (0..lines.len()).filter(|i| i.abs_diff(no - 1) <= 40 && hash(lines[*i]) == want).collect();
+    let moved = if let [i] = near[..] { format!("Perhaps you mean line {} now: {}:{}.\n", i + 1, i + 1, want) } else { String::new() };
+    Some(format!("{}The lines there are now:\n{}", moved, read(p, Some(no.saturating_sub(2).max(1) as u64), Some(5))?.trim_end()))
+}
+
 /// All changes or none.
 pub(super) fn edit(p: &Path, edits: &Val) -> Result<String, String> {
     let nothing = |e: String| format!("{}; nothing was changed", e);
@@ -168,6 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_edit_shows_the_tags_of_now() {
+        let d = tmpdir("hash-hint");
+        let p = d.join("a.txt");
+        std::fs::write(&p, "new\none\ntwo\nthree\n").unwrap();
+        let edits = |t: &str| json::parse(&format!(r#"[{{"start_tag":"{0}","end_tag":"{0}","replacement":"x"}}]"#, t)).unwrap();
+        let out = changed(&p, &edits(&tag(1, "one"))).unwrap();
+        assert!(out.contains(&format!("Perhaps you mean line 2 now: {}.", tag(2, "one"))) && out.contains(&format!("{}|new\n", tag(1, "new"))), "{}", out);
+        assert!(changed(&p, &edits(&tag(2, "one"))).is_none() && changed(&p, &edits("two")).is_none());
+        // through the tool; a private file shows nothing
+        let mut a = Agent::new(d.clone());
+        a.hashline = true;
+        std::fs::write(d.join(".env"), "KEY=secretword\n").unwrap();
+        let mut run = |f: &str| a.run(&call("edit", &format!(r#"{{"path":"{}","edits":[{{"start_tag":"1:zz","end_tag":"1:zz","replacement":"x"}}]}}"#, f)), &AtomicBool::new(false)).1;
+        assert!(run("a.txt").contains("The lines there are now:") && !run(".env").contains("secretword"));
+    }
+
+    #[test]
     fn line_ends_and_the_end_of_the_file_stay() {
         let p = tmpdir("hash-ends").join("a.txt");
         std::fs::write(&p, "a\r\nb\r\nc").unwrap();
@@ -198,8 +231,8 @@ mod tests {
         assert!(a.run(&call("read", r#"{"path":"b"}"#), &no).1.starts_with("1\t"));
         assert!(a.run(&call("read", r#"{"path":"none"}"#), &no).1.starts_with("Error"));
         // the definitions
-        let plain = super::super::tool_defs_as(false);
-        let tagged = super::super::tool_defs_as(true);
+        let plain = super::super::tool_defs_as(false, false);
+        let tagged = super::super::tool_defs_as(true, false);
         assert_eq!(plain.len(), tagged.len());
         let changed: Vec<usize> = (0..plain.len()).filter(|i| plain[*i].to_json() != tagged[*i].to_json()).collect();
         assert_eq!(changed, [1, 5], "read and edit");

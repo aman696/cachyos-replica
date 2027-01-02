@@ -6,8 +6,10 @@ mod command_rules;
 mod download_rules;
 mod file_tools;
 mod hashline;
+mod hints;
 pub mod inside;
 mod lost;
+pub(crate) mod lsp;
 mod memory_limit;
 mod network_rules;
 mod private;
@@ -19,11 +21,14 @@ mod symbols;
 
 pub(crate) use download_rules::{downloaded_files, runs_download};
 pub(crate) use network_rules::sends_out;
+pub(crate) use hints::{close_names, Errors};
+#[cfg(test)]
+pub(crate) use hints::FORCED;
 pub use private::{command_reaches_private, is_private_call, is_private_path, reaches_private};
 pub(crate) use root::names_root;
 #[cfg(test)]
 pub(crate) use spill::crops;
-pub use spill::{clean_up, folder as output_folder, forget_crops};
+pub use spill::{clean_up, folder as output_folder, forget_crops, keep as keep_output, named as output_file};
 pub use pty::{is_tool as is_terminal_tool, tool_defs as terminal_defs, Listed, Terminals, Typing};
 use crate::engine::ToolCall;
 use crate::json::{self, Val};
@@ -42,7 +47,7 @@ const NO_TOR: &str = "the dark web (Tor, .onion) is not available in laptop mode
 const OUT_CAP: usize = 30_000;
 
 pub fn tool_defs() -> Vec<Val> {
-    tool_defs_as(edits_by_hash())
+    tool_defs_as(edits_by_hash(), map_tokens().is_some())
 }
 
 pub const LOOK: &str = "look_at";
@@ -59,7 +64,12 @@ fn edits_by_hash() -> bool {
     hashline::wanted(std::env::var("KESTREL_EDIT_FORMAT").ok().as_deref())
 }
 
-fn tool_defs_as(by_hash: bool) -> Vec<Val> {
+/// KESTREL_MAP=off, or a number of tokens
+fn map_tokens() -> Option<usize> {
+    symbols::map_wanted(std::env::var("KESTREL_MAP").ok().as_deref())
+}
+
+fn tool_defs_as(by_hash: bool, map: bool) -> Vec<Val> {
     let v = json::parse(
         r#"[
  {"type":"function","function":{"name":"bash","description":"Run a shell command (bash) on the user's laptop in the working directory. Returns stdout+stderr and the exit code. It waits until the command ends (at most 120 s): for a server or a program with a window use open_result instead.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
@@ -75,6 +85,9 @@ fn tool_defs_as(by_hash: bool) -> Vec<Val> {
     )
     .expect("static tool defs");
     let mut v = v.as_arr().unwrap().to_vec();
+    if map {
+        v[8] = json::parse(symbols::WITH_MAP).expect("static tool defs");
+    }
     if by_hash {
         v[1] = json::parse(&v[1].to_json().replace("Read a text file or a PDF. Lines are numbered. Optional offset (first line, 1-based) and limit (number of lines).", hashline::READ)).expect("static tool defs");
         v[5] = json::parse(hashline::EDIT).expect("static tool defs");
@@ -129,6 +142,12 @@ pub struct Agent {
     spill: Option<PathBuf>,
     /// `read` and `edit` work with tagged lines.
     hashline: bool,
+    /// How much a failed call explains.
+    errors: Errors,
+    /// Tokens of the map that `symbols` draws of a large folder; None: no map.
+    map: Option<usize>,
+    /// What the map is drawn for.
+    focus: symbols::Focus,
     /// The side panel of `kestrel gui` hears of written files.
     panel: Option<Arc<dyn Panel>>,
     /// None: this run has no terminals.
@@ -137,6 +156,8 @@ pub struct Agent {
     pub drawer: Option<crate::vision::Drawer>,
     /// What the last `look_at` drew, for Qwen's eyes.
     pub drawn: Option<crate::vision::Drawn>,
+    /// Type errors after `write` and `edit`. None: not wanted, or not safe in this chat.
+    pub types: Option<lsp::Checker>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -159,7 +180,12 @@ pub(crate) fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 impl Agent {
     pub fn new(cwd: PathBuf) -> Self {
-        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), made: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), panel: opener::panel(), terminals: None, drawer: None, drawn: None }
+        Agent { cwd, timeout: BASH_TIMEOUT, mem: mem_limit(std::env::var("KESTREL_BASH_MEM").ok().as_deref()), undo: Default::default(), wrote: Vec::new(), made: Default::default(), pdfs: Default::default(), seen: Default::default(), step_diff: None, ocr: None, spill: None, hashline: edits_by_hash(), errors: Errors::wanted(), map: map_tokens(), focus: Default::default(), panel: opener::panel(), terminals: None, drawer: None, drawn: None, types: None }
+    }
+
+    /// The words of the user, for the map of `symbols`.
+    pub fn asked(&mut self, question: &str) {
+        self.focus.question = question.to_string();
     }
 
     /// Tests give the agent a panel of its own.
@@ -217,7 +243,7 @@ impl Agent {
             },
             "glob" | "grep" => {
                 let Some(p) = s("pattern").filter(|p| !p.is_empty()) else {
-                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {} needs a \"pattern\"", call.name));
+                    return (format!("◆ {} (no pattern) ✗", call.name), format!("Error: {}", self.explained(call, &args, format!("{} needs a \"pattern\"", call.name))));
                 };
                 let path = s("path").filter(|p| !p.trim().is_empty());
                 let place = path.as_ref().map_or(String::new(), |d| format!(" in {}", short(d, 40)));
@@ -232,13 +258,13 @@ impl Agent {
             }
             "symbols" => {
                 let text = |k: &str| s(k).filter(|v| !v.trim().is_empty());
-                let (path, symbol) = (text("path"), text("symbol"));
+                let (path, symbol, about) = (text("path"), text("symbol"), text("about").filter(|_| self.map.is_some()));
                 let what: Vec<String> = symbol.iter().map(|n| short(n, 60)).chain(path.iter().map(|p| if symbol.is_some() { format!("in {}", short(p, 60)) } else { short(p, 60) })).collect();
-                (format!("◆ symbols {}", what.join(" ")).trim_end().to_string(), self.symbols(&path.unwrap_or_default(), symbol.as_deref(), cancel))
+                (format!("◆ symbols {}", what.join(" ")).trim_end().to_string(), self.symbols(&path.unwrap_or_default(), symbol.as_deref(), about.as_deref(), cancel))
             }
             "read" | "write" | "edit" => {
                 let Some(p) = s("path").filter(|p| !p.trim().is_empty()) else {
-                    return (format!("{} (no path) ✗", call.name), format!("Error: {} needs a \"path\"", call.name));
+                    return (format!("{} (no path) ✗", call.name), format!("Error: {}", self.explained(call, &args, format!("{} needs a \"path\"", call.name))));
                 };
                 let icon = if call.name == "read" { "▤" } else { "✎" };
                 let label = format!("{} {} {}", icon, call.name, short(&p, 70));
@@ -268,11 +294,18 @@ impl Agent {
                         Some(c) => write_file(&full, &c),
                     },
                     _ => match (s("old"), s("new")) {
+                        (Some(o), Some(n)) if self.errors != Errors::Short => {
+                            let (o, n) = hints::with_line_ends(&full, &o, &n);
+                            edit_file(&full, &o, &n)
+                        }
                         (Some(o), Some(n)) => edit_file(&full, &o, &n),
                         _ => Err("edit needs \"old\" and \"new\"".into()),
                     },
                 };
                 self.step_diff = step.finish().map(|s| s.step_diff(&self.cwd)).filter(|d| !d.is_empty());
+                if self.map.is_some() && res.is_ok() {
+                    self.focus.note(&full, call.name != "read");
+                }
                 if call.name != "read" && res.is_ok() {
                     if let Some((path, now)) = full.canonicalize().ok().and_then(|p| crate::memory::mark(&p).map(|m| (p, m))) {
                         self.wrote.push(crate::memory::Wrote { path, before, now });
@@ -282,7 +315,8 @@ impl Agent {
                     w.wrote(&full, new, &label);
                 }
                 let told = if call.name != "read" && res.is_ok() { broken::note(&full, old.as_deref(), cancel) } else { None };
-                (label, res.map(|r| told.map_or(r.clone(), |t| format!("{}\n{}", r, t))))
+                let types = self.types.as_ref().filter(|_| call.name != "read" && res.is_ok()).and_then(|t| t.after_edit(&full, old.as_deref(), told.is_some(), cancel));
+                (label, res.map(|r| [Some(r), told, types].into_iter().flatten().collect::<Vec<_>>().join("\n")))
             }
             "open_result" => match self.open_target(&args) {
                 Ok(t @ Target::Command { .. }) if uses_tor(&call.arguments) => (opener::label(&t), Err(NO_TOR.into())),
@@ -311,9 +345,11 @@ impl Agent {
             t if is_terminal_tool(t) => self.terminal(call, cancel),
             other => (format!("? unknown tool {}", short(other, 30)), Err("unknown tool".into())),
         };
+        // not under the output of a command, whose last line says how it ended
+        let late = self.types.as_ref().filter(|_| res.is_ok() && is_readonly_tool(&call.name)).and_then(lsp::Checker::late);
         match res {
-            Ok(out) => (label, out),
-            Err(e) => (format!("{} ✗", label), format!("Error: {}", e)),
+            Ok(out) => (label, late.map_or(out.clone(), |l| format!("{}\n{}", out, l))),
+            Err(e) => (format!("{} ✗", label), format!("Error: {}", self.explained(call, &args, e))),
         }
     }
 }

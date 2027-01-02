@@ -69,8 +69,9 @@ struct Ran {
 }
 
 /// Notices when Qwen makes the same call again and again although nothing changes.
-#[derive(Default)]
 pub(super) struct LoopGuard {
+    /// Repetitions end the use of tools, and calls that take turns are noticed. Off with KESTREL_ERRORS=short.
+    ends: bool,
     /// The last calls that ran.
     ran: Vec<Ran>,
     /// Messages with a refused call; a message with something new takes one off, a change all.
@@ -89,11 +90,26 @@ pub(super) struct LoopGuard {
     stale: u32,
 }
 
+impl Default for LoopGuard {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl LoopGuard {
+    pub(super) fn new(ends: bool) -> Self {
+        LoopGuard { ends, ran: Vec::new(), strikes: 0, refused: false, fresh: false, seen: HashMap::new(), timed: HashMap::new(), row: HashSet::new(), results: HashSet::new(), stale: 0 }
+    }
+
+    /// As new, with the same setting.
+    pub(super) fn reset(&mut self) {
+        *self = Self::new(self.ends);
+    }
+
     /// What Qwen is told instead of the result of a call that `blocks`.
     pub(super) fn refuse(&mut self, c: &engine::ToolCall) -> String {
         self.refused = true;
-        if self.strikes + 1 >= WARN_AT { format!("{}{}{}", LAST_CHANCE, instead(&c.name), OR_ANSWER) } else { REPEATED.into() }
+        if self.ends && self.strikes + 1 >= WARN_AT { format!("{}{}{}", LAST_CHANCE, instead(&c.name), OR_ANSWER) } else { REPEATED.into() }
     }
 
     /// All calls of a message have their results. Several refusals in one message count once: Qwen had not read the first.
@@ -110,7 +126,7 @@ impl LoopGuard {
 
     /// Qwen goes round in circles, whatever it is told.
     pub(super) fn ended(&self) -> bool {
-        self.strikes >= END_AT || self.stale >= STALE_MAX
+        self.ends && (self.strikes >= END_AT || self.stale >= STALE_MAX)
     }
 
     /// Counts the steps that bring no news. Waiting, and acting on a window, have limits of their own.
@@ -128,7 +144,7 @@ impl LoopGuard {
 
     /// Would this call begin the next round of 2 to 4 calls that took turns with the same results each time?
     fn in_a_cycle(&self, key: &(String, String)) -> bool {
-        (2..=CYCLE_MAX).any(|n| {
+        self.ends && (2..=CYCLE_MAX).any(|n| {
             let Some(last) = self.ran.len().checked_sub(n).map(|i| &self.ran[i..]) else { return false };
             let long = n * last.iter().map(|r| r.limit).max().unwrap_or(0) as usize;
             let Some(all) = self.ran.len().checked_sub(long).map(|i| &self.ran[i..]) else { return false };
@@ -271,7 +287,7 @@ mod tests {
     #[test]
     fn a_repetition_is_refused_then_warned_then_ended() {
         let look = call("get_app_state", r#"{"window_id":7}"#);
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         let (ran, no) = play(&mut g, &[(look.clone(), "button")], 30);
         assert_eq!((ran, no.len()), (SAME_MAX as usize, END_AT as usize));
         assert!(no[0] == REPEATED && no.iter().all(|r| is_refusal(r)) && g.ended());
@@ -301,12 +317,17 @@ mod tests {
         // so is a build that is waited for
         let waits: Vec<_> = (0..50).map(|i| (call("bash", &format!(r#"{{"command":"sleep {}; tail -1 log"}}"#, i)), "building")).collect();
         assert_eq!(play(&mut LoopGuard::default(), &waits, 1).0, 50);
+        // off: as before, without an end
+        let look = call("get_app_state", r#"{"window_id":7}"#);
+        let mut g = LoopGuard::new(false);
+        let (ran, no) = play(&mut g, &[(look, "button")], 30);
+        assert!(ran == 3 && no.len() == 27 && no.iter().all(|r| r == REPEATED));
     }
 
     #[test]
     fn many_refusals_in_one_message_count_once() {
         let ls = call("bash", r#"{"command":"ls"}"#);
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         (0..3).for_each(|_| g.note(&ls, "a"));
         (0..9).for_each(|_| assert_eq!(g.refuse(&ls), REPEATED));
         g.end_message();
@@ -326,18 +347,18 @@ mod tests {
         let edit = |old: &str, new: &str| call("edit", &format!(r#"{{"path":"a","old":"{}","new":"{}"}}"#, old, new));
         let test = call("bash", r#"{"command":"make test"}"#);
         // there and back: every edit "works", and the test says something else than before each time
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         let turns = [(edit("x", "y"), "Edited a"), (test.clone(), "Error: 1\n[exit code 1]"), (edit("y", "x"), "Edited a"), (test.clone(), "Error: 2\n[exit code 1]")];
         let (ran, no) = play(&mut g, &turns, 20);
         assert!(ran == 12 && g.ended() && !no.is_empty(), "{} {:?}", ran, no);
         // other edits before the same test are work
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         for i in 0..20 {
             let work = [(edit("x", &i.to_string()), "Edited a"), (test.clone(), "Error: 1\n[exit code 1]")];
             assert_eq!(play(&mut g, &work, 1), (2, vec![]), "round {}", i);
         }
         // two waits that take turns may go on longer
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         let waits = [(call("bash", r#"{"command":"sleep 60"}"#), "(no output)"), (call("pty_read", r#"{"id":1,"wait":30}"#), "building")];
         let (ran, _) = play(&mut g, &waits, 9);
         assert_eq!(ran, 18);
@@ -346,15 +367,15 @@ mod tests {
     #[test]
     fn waiting_for_a_build_is_no_loop() {
         let poll = call("bash", r#"{"command":"sleep 100; tail -1 build.log"}"#);
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         // the log moves now and then
         for i in 0..40 {
             assert_eq!(play(&mut g, &[(poll.clone(), &format!("step {}", i / 8))], 1), (1, vec![]), "{}", i);
         }
-        let mut g = LoopGuard::default();
+        let mut g = LoopGuard::new(true);
         let (ran, no) = play(&mut g, &[(poll, "step 1")], 40);
         assert_eq!((ran, no.len()), (SAME_MAX_LOOSE as usize, END_AT as usize));
-        let (_, no) = play(&mut LoopGuard::default(), &[(call("pty_read", r#"{"id":1}"#), "")], 40);
+        let (_, no) = play(&mut LoopGuard::new(true), &[(call("pty_read", r#"{"id":1}"#), "")], 40);
         assert!(no[1].contains("wait inside one call"));
     }
 

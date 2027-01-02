@@ -172,6 +172,7 @@ fn run(cfg: Config, qwen: &Mutex<engine::EngineUse>) -> i32 {
 /// Stop all that this kestrel started. process::exit in main skips Drop. The order matters: Qwen goes last.
 fn clean_up(qwen: engine::EngineUse, keep: Option<Duration>) {
     turn::stop_mcp();
+    agent::lsp::stop();
     opener::close();
     if web::SEARX_STARTED.load(Ordering::SeqCst) {
         note("stopping the search engine we started...");

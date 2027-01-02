@@ -2,6 +2,8 @@
 //! finds an element by the name it has there. The element numbers change whenever the window does, so the model never
 //! sees them. Elements with the same title are told apart by a count at the end of their lines, which is a name, too.
 
+mod short;
+
 use super::tools::clip;
 use crate::json::Val;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -18,6 +20,8 @@ const NEW_MAX: usize = 20;
 const GONE_MAX: usize = 8;
 /// Elements named when there is none with the wanted name, and the words of that name that are compared.
 const CLOSE_MAX: usize = 5;
+/// The same for one that is there but does not fit.
+const BESIDE_MAX: usize = 3;
 const WORDS_MAX: usize = 8;
 
 /// Actions that do what a click does, the best first. Anything else ("clipboard.copy", "selection.delete", "close") is
@@ -130,6 +134,9 @@ pub(super) struct Item {
     text_in: Option<u64>,
     /// As `page`, for plain text, too.
     text_page: Option<u64>,
+    /// The names of its own actions.
+    pub(super) offers: Vec<String>,
+    place: short::Place,
 }
 
 impl Item {
@@ -152,7 +159,7 @@ impl Item {
 
     /// Is it in the same page as this one, and another element?
     pub(super) fn is_beside(&self, other: &Item) -> bool {
-        self.index != other.index && self.text_page == other.page
+        self.index != other.index && self.text_page.or(self.place.page) == other.page
     }
 
     /// Can `set_value` do something with it?
@@ -247,14 +254,14 @@ fn mark(items: &[Item], item: &Item) -> String {
     count(items, item).map_or(String::new(), |(k, n)| format!("{} [{}/{}]", around, k, n))
 }
 
-/// The name of the action that stands for a click, and whether the element does anything itself.
-fn actions(node: &Val, clickable: bool) -> (Option<String>, bool) {
+/// The name of the action that stands for a click, and those of the element itself.
+fn actions(node: &Val, clickable: bool) -> (Option<String>, Vec<String>) {
     let all = node.get("actions").and_then(Val::as_arr).unwrap_or(&[]);
     // not something this element does: "win.close" and the like are shortcuts of the whole window
     let names: Vec<&str> = all.iter().filter_map(|x| x.as_str().or_else(|| x.get_str("name"))).filter(|x| !x.is_empty() && !x.contains('.')).collect();
     let named = |want: &str| names.iter().find(|x| x.eq_ignore_ascii_case(want)).map(|x| x.to_string());
     let primary = CLICKS.iter().find_map(|c| named(c)).or_else(|| named(ANCESTOR).filter(|_| clickable));
-    (primary, names.iter().any(|x| !x.eq_ignore_ascii_case(ANCESTOR)))
+    (primary, names.iter().filter(|x| !x.eq_ignore_ascii_case(ANCESTOR)).map(|x| x.to_string()).collect())
 }
 
 /// How well an element can be clicked: decides which of two nested ones with the same name is meant.
@@ -363,13 +370,15 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             up = nodes.get(&p).and_then(|n| num(n, "parent_index"));
         }
     }
+    let window = short::Window::new(tree);
     for node in in_reading_order(tree) {
         let Some(index) = num(node, "index") else { continue };
         let (mut role, mut name) = (clip(node.get_str("role").unwrap_or("element"), 40), name_of(node));
         let has = |s: &str| node.get("states").and_then(Val::as_arr).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
         let kind = role.to_lowercase();
         let clickable = CLICKABLE.contains(&kind.as_str());
-        let (primary, own) = actions(node, clickable);
+        let (primary, offers) = actions(node, clickable);
+        let own = !offers.is_empty();
         // a bullet of a page is a list item without a name: that is text
         let bullet = name.is_empty() && matches!(kind.as_str(), "list item" | "tree item");
         let range = node.get("value").and_then(|v| {
@@ -425,6 +434,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
         if in_secret && !clickable && !editable {
             continue;
         }
+        let place = window.place(node, index, &around, page, &out, &shown, if name.is_empty() { &content } else { &name });
         if page.is_some() && !acts && !field && !secret && name.is_empty() && content.is_empty() && is_handle(&kind, node) {
             (special, role) = (Kind::Handle, "handle".into());
         }
@@ -435,7 +445,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             let parent = num(node, "parent_index");
             match out.last_mut().filter(|i| i.text_in.is_some() && i.text_in == parent && i.label.len() < TEXT_CAP) {
                 Some(i) => i.label = format!("{} {}\"", &i.label[..i.label.len() - 1], content),
-                None => out.push(Item { index, role: "text".into(), label: format!("\"{}\"", content), text_in: parent, text_page: page, ..Item::default() }),
+                None => out.push(Item { index, role: "text".into(), label: format!("\"{}\"", content), text_in: parent, text_page: page, place, ..Item::default() }),
             }
             continue;
         }
@@ -479,7 +489,7 @@ pub(super) fn items(tree: &[Val]) -> Vec<Item> {
             }
         }
         let inside = around.iter().filter_map(|p| nodes.get(p)).map(|n| name_of(n)).find(|n| !n.is_empty()).unwrap_or_default();
-        let mut item = Item { parent: num(node, "parent_index"), page, holds_page: around_pages.contains(&index), showing: has("showing"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None, text_page: page };
+        let mut item = Item { parent: num(node, "parent_index"), page, holds_page: around_pages.contains(&index), showing: has("showing"), bounds: bounds(node), kind: special, range, content, index, role, label, name, inside, detail, about, acts, field, editable, focused: has("focused"), primary, text_in: None, text_page: page, offers, place };
         shown.insert(index, instead.unwrap_or(out.len()));
         match instead {
             Some(at) => {
@@ -506,13 +516,20 @@ pub(super) struct View<'a> {
     pub(super) interactive_only: bool,
     /// Lines to skip.
     pub(super) offset: usize,
+    /// Without what a first look does not need, see `short`. It does not count together with `find`.
+    pub(super) short: bool,
 }
 
 /// The list for the model. The counts are those of the whole window, and `find` does not search in them.
 pub(super) fn listing(items: &[Item], view: &View) -> String {
     let find = view.find.trim().to_lowercase();
-    let usable = |i: &&Item| !view.interactive_only || i.acts || i.takes_value() || i.field;
-    let lines: Vec<(&Item, String)> = items.iter().filter(usable).map(|i| (i, i.line())).filter(|l| l.1.to_lowercase().contains(&find)).collect();
+    let usable = |i: &Item| !view.interactive_only || i.acts || i.takes_value() || i.field;
+    if view.short && find.is_empty() {
+        if let Some(out) = short::listing(items, usable, view.offset) {
+            return out;
+        }
+    }
+    let lines: Vec<(&Item, String)> = items.iter().filter(|i| usable(i)).map(|i| (i, i.line())).filter(|l| l.1.to_lowercase().contains(&find)).collect();
     let page = lines.get(view.offset..).unwrap_or(&[]);
     let left = page.len().saturating_sub(LIST_MAX);
     let shown = || page.iter().take(LIST_MAX).map(|(i, l)| format!("{}{}", l, mark(items, i))).collect::<Vec<_>>().join("\n");
@@ -520,14 +537,26 @@ pub(super) fn listing(items: &[Item], view: &View) -> String {
         (0, _) if view.interactive_only && find.is_empty() => "(nothing in this window can be clicked or written in; call again without interactive_only to see its text)".into(),
         (0, _) if view.interactive_only => "(nothing that can be clicked or written in contains that text; call again without interactive_only to search all text)".into(),
         (0, _) if find.is_empty() => "(this window shows no text or buttons to programs)".into(),
-        (0, _) => "(nothing in this window contains that text)".into(),
-        (n, 0) => format!("(offset {} is past the end: there are only {} lines)", view.offset, n),
-        _ if left > 0 => {
-            let next = view.offset + LIST_MAX;
-            format!("{}\n[... {} more not shown: call again with offset = {}, or with find = a word from the element you need ...]", shown(), left, next)
-        }
+        (0, _) => format!("(nothing in this window contains that text{})", like(items, &find)),
+        (n, 0) => past_end(view.offset, n),
+        _ if left > 0 => format!("{}\n{}", shown(), more(left, view.offset + LIST_MAX)),
         _ => shown(),
     }
+}
+
+fn past_end(offset: usize, lines: usize) -> String {
+    format!("(offset {} is past the end: there are only {} lines)", offset, lines)
+}
+
+fn more(left: usize, next: usize) -> String {
+    format!("[... {} more not shown: call again with offset = {}, or with find = a word from the element you need ...]", left, next)
+}
+
+/// For a search without a result: what has a similar name.
+fn like(items: &[Item], want: &str) -> String {
+    let usable: Vec<&Item> = items.iter().filter(|i| i.acts || i.takes_value()).collect();
+    let near: Vec<String> = closest(&usable, want).into_iter().map(|i| shown_as(items, i)).collect();
+    if near.is_empty() { String::new() } else { format!(". Similar names: {}", near.join(", ")) }
 }
 
 /// The lines with this text, for `wait_for`. No text is in no line: waiting for nothing must not look like a success.
@@ -735,22 +764,42 @@ fn closest<'a>(usable: &[&'a Item], want: &str) -> Vec<&'a Item> {
     scored.into_iter().take(CLOSE_MAX).map(|s| s.1).collect()
 }
 
-/// The error for a name that is not there: the closest elements that can be used, or else the first ones.
+/// An element in an error: its title, what it does if it has no name, and its count.
+fn shown_as(items: &[Item], i: &Item) -> String {
+    let about = if i.name.is_empty() && !i.about.is_empty() { format!(" ({})", i.about) } else { String::new() };
+    format!("{}{}{}", i.title(), about, mark(items, i))
+}
+
+/// The error for a name that is not there: elements with this name but of another kind, else the closest ones that can be
+/// used, or else the first ones.
 fn missing(items: &[Item], want: &str, edit: bool) -> String {
     let usable: Vec<&Item> = items.iter().filter(|i| if edit { i.takes_value() } else { i.acts }).collect();
     let none = format!("nothing in the window is named {}, so nothing was done.", want);
     if usable.is_empty() {
         return format!("{} There is: nothing usable", none);
     }
-    let near = closest(&usable, want);
-    let (word, named) = if near.is_empty() { ("There is", usable.iter().take(CLOSE_MAX).copied().collect()) } else { ("Closest", near) };
-    let show = |i: &Item| {
-        let about = if i.name.is_empty() && !i.about.is_empty() { format!(" ({})", i.about) } else { String::new() };
-        format!("{}{}{}", i.title(), about, mark(items, i))
+    let (_, name) = want.strip_suffix('"').and_then(|w| w.split_once('"')).unwrap_or(("", want));
+    let low = name.to_lowercase();
+    let same: Vec<&Item> = usable.iter().filter(|i| !low.is_empty() && i.is_called(&low)).copied().take(CLOSE_MAX).collect();
+    let near = if same.is_empty() { closest(&usable, want) } else { Vec::new() };
+    let (word, named) = match (same.is_empty(), near.is_empty()) {
+        (false, _) => ("With this name there is", same),
+        (_, false) => ("Closest", near),
+        _ => ("There is", usable.iter().take(CLOSE_MAX).copied().collect()),
     };
-    let named: Vec<String> = named.into_iter().map(show).collect();
+    let named: Vec<String> = named.into_iter().map(|i| shown_as(items, i)).collect();
     let can = if edit { "written in" } else { "clicked" };
     format!("{} {}: {}. In total {} can be {}: to see others, call get_app_state with find = a word from the element you need", none, word, named.join(", "), usable.len(), can)
+}
+
+/// For an element that does not fit: the ones beside it that do, first those after it, as a field follows its caption.
+pub(super) fn beside(items: &[Item], index: u64, edit: bool) -> String {
+    let at = items.iter().position(|i| i.index == index).unwrap_or(0);
+    let mut fits: Vec<(usize, &Item)> = items.iter().enumerate().filter(|(k, i)| *k != at && if edit { i.takes_value() } else { i.acts }).collect();
+    fits.sort_by_key(|(k, _)| if *k > at { 2 * (k - at) } else { 4 * (at - k) + 1 });
+    let named: Vec<String> = fits.into_iter().take(BESIDE_MAX).map(|(_, i)| shown_as(items, i)).collect();
+    let can = if edit { "written in" } else { "clicked" };
+    if named.is_empty() { format!(" Nothing in the window can be {}.", can) } else { format!(" Next to it can be {}: {}.", can, named.join(", ")) }
 }
 
 /// The element with this name. Never a guess: no match, or more than one without `nth`, is an error that says what there is.
@@ -801,7 +850,10 @@ pub(super) fn pick<'a>(items: &'a [Item], target: &str, nth: Option<u64>, edit: 
     match (found.len(), nth) {
         (0, _) => Err(missing(items, &want, edit)),
         (1, None | Some(1)) => Ok(found[0]),
-        (n, Some(k)) => found.get((k as usize).wrapping_sub(1)).copied().ok_or(format!("there are only {} elements with this name; nothing was done", n)),
+        (n, Some(k)) => found.get((k as usize).wrapping_sub(1)).copied().ok_or_else(|| match n {
+            1 => format!("only one element has this name, so nothing was done: {}. Leave nth out", shown_as(items, found[0])),
+            _ => format!("there are only {} elements with this name, so nothing was done. Call again with one of these as nth:\n{}", n, several(&found)),
+        }),
         (n, None) => Err(format!("{} elements have this name, so nothing was done. Call again with nth:\n{}", n, several(&found))),
     }
 }

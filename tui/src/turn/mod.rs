@@ -14,6 +14,7 @@ mod guard;
 mod laptop;
 mod look;
 mod notice;
+mod old_output;
 mod plan;
 mod prompt;
 mod research;
@@ -30,7 +31,7 @@ mod verify;
 
 pub(crate) use consent::confirmed;
 pub(crate) use edits::wanted as is_on;
-pub use context::{compact_limit, compact_now, handoff_now};
+pub use context::{compact_limit, compact_now, dropped, handoff_now};
 pub use gui::stop_mcp;
 pub use laptop::UNFINISHED;
 pub(crate) use plan::is_terminal;
@@ -231,6 +232,8 @@ pub enum TurnEvent {
     Confirm(String, Sender<bool>),
     /// The first `turns` earlier turns were replaced by `summary`.
     Compacted { turns: usize, summary: String },
+    /// Old tool output was left out of the chat to make room: so many results, about so many tokens.
+    Dropped { results: usize, tokens: usize },
     /// The text just written is wrong and comes again.
     Retract,
     /// A remark of kestrel for the user, not for Qwen.
@@ -274,6 +277,7 @@ pub fn execute_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: &Atomi
     } else if cfg.chat {
         laptop::laptop_turn(cfg, prompt, history, cancel, tx)
     } else {
+        crate::agent::lsp::stop(); // it reads the laptop
         research::run(cfg, prompt, history, cancel, tx)
     };
     match res {

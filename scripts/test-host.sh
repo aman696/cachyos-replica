@@ -52,6 +52,7 @@ run kestrel-watch     scripts                $py test_kestrel_watch.py
 run kestrel-schedule  scripts                $py test_kestrel_schedule.py
 run kestrel-schedule-core scripts            $py test_kestrel_schedule_core.py
 run light-ocr         scripts                $py test_light_ocr.py
+run strata-cache      scripts                $py test_strata_cache.py
 run injection-selftest scripts              $py test-injection-kestrel.py --dry
 if [ -f "$root/search/scout.py" ]; then
   for t in search upgrades redteam; do run "search-$t" search $py "tests/test_$t.py"; done
