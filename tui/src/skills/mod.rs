@@ -14,7 +14,7 @@ mod find;
 mod front;
 mod own;
 pub mod packs;
-mod sha256;
+pub(crate) mod sha256;
 mod state;
 #[cfg(test)]
 mod tests;

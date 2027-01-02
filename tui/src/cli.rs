@@ -36,6 +36,7 @@ Every day:
   kestrel engine         Only the engine, for other programs (--model NAME, --abliterated)
   kestrel stop           Stop an engine that kestrel engine started, or that --keep has kept
   kestrel setup          Finds the optional parts, and turns on what you say yes to
+  kestrel trust <file>   Trusts a repo-local .kestrel/hooks.json or .modulator/pack.json (--list, --remove)
 A command counts only as the first word. For a prompt that starts with one: kestrel -- dark matter?
 
 Options:

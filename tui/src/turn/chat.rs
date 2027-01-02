@@ -101,6 +101,8 @@ struct ChatTurn<'a> {
     /// After compacting, the lists of windows are gone from the chat: these windows have been read in full since. None: not
     /// compacted.
     read_since: Option<BTreeSet<String>>,
+    /// Deterministic lifecycle hooks (Claude Code `hooks.json` + trusted `.modulator/pack.json`).
+    hooks: super::hooks::Hooks,
 }
 
 /// A call that failed, and where the messages after it begin.
@@ -254,6 +256,21 @@ impl ChatTurn<'_> {
             self.msgs.push(engine::msg("assistant", &text));
             self.msgs.push(engine::msg("user", super::edits::LOOK_AT_IT));
             return Ok(None);
+        }
+        if !last && !self.cancel.load(Ordering::SeqCst) && self.cfg.sure.is_none() && self.hooks.has_stop_hooks() && !super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
+            match self.hooks.run_stop(&text, self.cancel) {
+                super::hooks::Outcome::Block { reason } => {
+                    let _ = self.tx.send(TurnEvent::Retract);
+                    let _ = self.tx.send(TurnEvent::Activity(format!("Stop hook blocked finish ({}/{})", self.hooks.stop_retries, super::hooks::STOP_MAX_RETRIES)));
+                    self.msgs.push(engine::msg("assistant", &text));
+                    self.msgs.push(engine::msg("user", &format!("(kestrel: a Stop gate blocked completion:\n{}\nFix the issue and verify before giving your final answer.)", reason)));
+                    return Ok(None);
+                }
+                super::hooks::Outcome::Allow { note: Some(n) } => {
+                    let _ = self.tx.send(TurnEvent::Note(n));
+                }
+                super::hooks::Outcome::Allow { note: None } => {}
+            }
         }
         Ok(Some(text))
     }
@@ -644,16 +661,32 @@ impl ChatTurn<'_> {
             let args: String = sanitize::clean(&c.arguments).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             (format!("↻ {} {}: the same result {} times, not run again ✗", sanitize::clean(&c.name), args, self.guard.limit(c)), self.guard.refuse(c))
         } else if c.arguments.trim().is_empty() || json::parse(&c.arguments).is_ok() {
-            let mut out = self.run_tool(c, more, tools);
-            if out.1.starts_with("Error: unknown tool") && self.errors != Errors::Short && !self.tool_names.contains(&c.name) {
-                out.1 = self.no_such_tool(&c.name);
-            }
-            if more && !out.1.starts_with("Error") {
-                self.guard.note_step(c);
+            let pre = if !super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
+                self.hooks.run_tool(super::hooks::Event::PreToolUse, c, None, self.cancel)
             } else {
-                self.guard.note(c, &out.1);
+                super::hooks::Outcome::Allow { note: None }
+            };
+            if let super::hooks::Outcome::Block { reason } = pre {
+                (format!("⛔ {}: blocked by hook ✗", sanitize::clean(&c.name)), format!("Error: {}", reason))
+            } else {
+                let mut out = self.run_tool(c, more, tools);
+                if out.1.starts_with("Error: unknown tool") && self.errors != Errors::Short && !self.tool_names.contains(&c.name) {
+                    out.1 = self.no_such_tool(&c.name);
+                }
+                if !super::lock(&super::consent::WEB_SEEN).code_of_strangers() {
+                    match self.hooks.run_tool(super::hooks::Event::PostToolUse, c, Some(&out.1), self.cancel) {
+                        super::hooks::Outcome::Allow { note: Some(n) } => out.1.push_str(&format!("\n[hook: {}]", n)),
+                        super::hooks::Outcome::Block { reason } => out.1 = format!("Error: {}", reason),
+                        super::hooks::Outcome::Allow { note: None } => {}
+                    }
+                }
+                if more && !out.1.starts_with("Error") {
+                    self.guard.note_step(c);
+                } else {
+                    self.guard.note(c, &out.1);
+                }
+                out
             }
-            out
         } else {
             let why = "Error: your reply reached its length limit, so this call arrived incomplete and was not run. Send less at once: for a long file, write the first part, then add the rest in further calls.";
             (format!("{}: the reply was cut off ✗", crate::sanitize::clean(&c.name)), why.into())
@@ -734,7 +767,11 @@ pub(super) fn run_chat(
         did: Did::default(),
         notice: Notice::default(),
         read_since: None,
+        hooks: if cfg.tools == super::ToolScope::Full && cfg.trial.is_none() { super::hooks::Hooks::load(&cfg.work_dir()) } else { super::hooks::Hooks::default() },
     };
+    for n in std::mem::take(&mut turn.hooks.notices) {
+        let _ = tx.send(TurnEvent::Note(n));
+    }
     if !first.is_empty() {
         turn.msgs.push(crate::web::assistant_calls_msg("", first));
         turn.run_calls(first, tools)?;

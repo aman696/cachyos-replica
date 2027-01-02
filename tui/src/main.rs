@@ -188,6 +188,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "setup") {
         std::process::exit(settings::setup::run(&args[1..]));
     }
+    if args.first().is_some_and(|a| a == "trust") {
+        std::process::exit(turn::trust_cli(&args[1..]));
+    }
     unsafe {
         signal(SIGTERM, on_stop_signal);
         signal(SIGHUP, on_stop_signal);
