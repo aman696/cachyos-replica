@@ -164,7 +164,7 @@ mod unix_impl {
     }
 
     /// Click a point of the desktop, in its units.
-    pub(super) fn click(point: (i64, i64), all: Area, there: impl FnOnce() -> Result<(), String>) -> Result<(), Missed> {
+    pub fn click(point: (i64, i64), all: Area, there: impl FnOnce() -> Result<(), String>) -> Result<(), Missed> {
         connect().map_err(Missed::NotPressed)?.click(point, all, there)
     }
 
