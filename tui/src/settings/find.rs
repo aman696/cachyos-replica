@@ -301,7 +301,7 @@ fn is_model(p: &Path) -> Result<(), String> {
     match fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("it is not there".into()),
         Err(e) => Err(e.to_string()),
-        Ok(()) if [*b"GGUF", *b"lmgg"].contains(&head) => Ok(()),
+        Ok(()) if [*b"GGUF", *b"lmgg", *b"TZF3"].contains(&head) => Ok(()),
         Ok(()) => Err("it is not a model file".into()),
     }
 }

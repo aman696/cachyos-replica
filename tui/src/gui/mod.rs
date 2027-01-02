@@ -9,6 +9,7 @@
 mod api;
 mod artifacts;
 mod code;
+pub mod control;
 mod data;
 pub(crate) mod export;
 mod html;
@@ -80,11 +81,21 @@ impl Desk {
     fn messages(&mut self) -> Vec<String> {
         let mut out = self.wire.update(&View { app: &self.app, artifacts: &self.artifacts, tor: &self.tor, stopping: self.stopping, preview: &self.preview });
         out.extend(self.opens.drain(..).map(|id| format!(r#"{{"t":"open","artifact":{}}}"#, escape_str(&id))));
-        let question = self.app.question().map(|q| q.0);
-        if question.is_some() && question != self.asked {
-            self.app.question_shown();
+        let question = self.app.question().map(|(id, q)| (id, q.to_string()));
+        if let Some((qid, qtext)) = question {
+            if Some(qid) != self.asked {
+                let cue = if qtext.starts_with("Action paused:") {
+                    "Action paused — need your help in the browser."
+                } else {
+                    "Need your OK."
+                };
+                crate::voice::tts::speak_async(cue);
+                self.app.question_shown();
+            }
+            self.asked = Some(qid);
+        } else {
+            self.asked = None;
         }
-        self.asked = question;
         out
     }
 
@@ -445,6 +456,7 @@ struct Gui {
     desk: Arc<Mutex<Desk>>,
     api: Arc<Api>,
     calls: Receiver<Call>,
+    control_tx: mpsc::Sender<Call>,
     catchup: CatchUp,
 }
 
@@ -453,6 +465,7 @@ impl Gui {
         let catchup = CatchUp::of(&cfg);
         let artifacts = Artifacts::start();
         let (tx, calls) = mpsc::channel();
+        let control_tx = tx.clone();
         let desk = Desk::new(App::new(cfg).for_page(), artifacts.clone());
         let mut api = Api::new(tx, artifacts.clone());
         api.tor = desk.tor.clone();
@@ -462,12 +475,13 @@ impl Gui {
         artifacts.set_port(server.preview);
         lock(&desk).preview = format!("http://127.0.0.1:{}", server.preview);
         api.tor.check();
-        Ok(Gui { server, desk, api, calls, catchup })
+        Ok(Gui { server, desk, api, calls, control_tx, catchup })
     }
 
     /// The servers end with it, and wait a moment so that the last message gets out.
     fn serve_until_quit<S: Switcher>(self, engine: &Mutex<S>, stop: &AtomicBool, tty: bool) {
-        let ended = AtomicBool::new(false);
+        let ended = Arc::new(AtomicBool::new(false));
+        let _control = control::Control::start(self.control_tx, self.desk.clone(), ended.clone());
         thread::scope(|sc| {
             if tty {
                 sc.spawn(|| addresses_on_enter(&self.server, &ended));

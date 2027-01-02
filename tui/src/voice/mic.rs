@@ -44,6 +44,18 @@ impl Heard {
     pub fn fail(&self, why: String) {
         lock(&self.failed).get_or_insert(why);
     }
+
+    pub fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::SeqCst))
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        lock(&self.failed).take()
+    }
+
+    pub fn take_sound(&self) -> Vec<f32> {
+        std::mem::take(&mut *lock(&self.sound))
+    }
 }
 
 /// An open microphone: dropping it closes it.

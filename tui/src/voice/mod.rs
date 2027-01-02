@@ -7,6 +7,8 @@
 //! ever goes into the input line, for the user to read.
 
 pub mod mic;
+pub mod talk;
+pub mod tts;
 pub mod wav;
 
 use crate::sanitize;
