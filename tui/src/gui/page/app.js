@@ -1539,6 +1539,7 @@ const voiceIs = (set, t) => {
 };
 const VOICE_STOP = new Set(['stop', 'cancel', 'hold on', 'wait', 'abort', 'never mind', 'nevermind', 'stop that', 'stop it', 'quit']);
 const VOICE_YES = new Set(['yes', 'yeah', 'yep', 'approve', 'allow', 'go ahead', 'okay', 'ok', 'confirm', 'do it', 'yes do it', 'yeah do it', 'yep do it', 'proceed']);
+const VOICE_DONE = new Set(['done', 'finished', 'ready', 'solved', 'continue', 'resume']);
 const VOICE_NO = new Set(['no', 'nope', 'deny', 'decline', 'reject', 'cancel', 'stop', "don't", 'do not', 'no cancel', 'no stop']);
 /** True when a confirmation prompt covers risky actions (pay, delete, send, install, terminal, devtools, own/private files, schedules). */
 function isRiskyConfirm(text) {
@@ -1565,8 +1566,9 @@ function putWords(text) {
       answer(false);
       return;
     }
-    if (voiceIs(VOICE_YES, text)) {
-      if (isRiskyConfirm(S.confirm.text)) {
+    const isHandoff = (S.confirm.text || '').startsWith('Action paused:');
+    if (voiceIs(VOICE_YES, text) || (isHandoff && voiceIs(VOICE_DONE, text))) {
+      if (!isHandoff && isRiskyConfirm(S.confirm.text)) {
         const msg = 'This action looks risky — please confirm it on screen with Allow once or Deny.';
         $('ask-err').textContent = msg;
         $('live').textContent = msg;

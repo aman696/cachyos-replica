@@ -1,6 +1,7 @@
 //! One conversation turn: route, optionally research (scout VM + gate), then stream the answer.
 //! Everything the UI needs is reported as `TurnEvent`s over a channel.
 
+mod blockade;
 mod chat;
 mod consent;
 mod context;

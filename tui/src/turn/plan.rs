@@ -198,20 +198,47 @@ impl Plan {
         Ok((format!("Qwen's plan. One yes covers all steps, only in these apps: {}\n\n{}", apps.join(", "), lines.join("\n")), apps))
     }
 
-    /// The question for a list of steps in a window that no plan covers yet: the steps exactly as they will be done, so no
-    /// plan has to be written first. None: nothing to ask here (covered, or nothing in it acts). Err is for Qwen.
-    pub(super) fn propose_steps(&mut self, list: &[ToolCall], app: &str, window: &str) -> Option<Result<String, String>> {
+    /// The question for a list of steps (including optional, wait_for_user, and shallow expect branches).
+    pub(super) fn propose_step_tree(&mut self, list: &[super::steps::Step], app: &str, window: &str) -> Option<Result<String, String>> {
         if self.declined {
             return Some(Err(NO.into()));
         }
         let mut lines: Vec<(String, usize)> = Vec::new();
-        for line in list.iter().filter(|c| acts_on_window(&c.name)).map(said) {
-            match lines.last_mut().filter(|l| l.0 == line) {
-                Some(l) => l.1 += 1,
-                None => lines.push((line, 1)),
+        let mut push_line = |line: String| match lines.last_mut().filter(|l| l.0 == line) {
+            Some(l) => l.1 += 1,
+            None => lines.push((line, 1)),
+        };
+        let mut has_action = false;
+        fn collect(steps: &[super::steps::Step], indent: &str, push: &mut dyn FnMut(String), has_action: &mut bool) {
+            for s in steps {
+                match s {
+                    super::steps::Step::Call { call, optional } if acts_on_window(&call.name) => {
+                        *has_action = true;
+                        let tag = if *optional { " (if present)" } else { "" };
+                        push(format!("{}{}{}", indent, said(call), tag));
+                    }
+                    super::steps::Step::WaitUser { reason, until, .. } => {
+                        *has_action = true;
+                        let wait = until.as_deref().map_or(String::new(), |u| format!(" until \"{}\"", u));
+                        push(format!("{}Pause for you: {}{}", indent, sanitize::clean(reason), wait));
+                    }
+                    super::steps::Step::Expect { cases, otherwise, .. } => {
+                        for c in cases {
+                            let when = c.when.iter().map(|w| format!("\"{}\"", sanitize::clean(w))).collect::<Vec<_>>().join(" or ");
+                            push(format!("{}If {}:", indent, when));
+                            collect(&c.then, &format!("{}  ", indent), push, has_action);
+                        }
+                        if !otherwise.is_empty() {
+                            push(format!("{}Otherwise:", indent));
+                            collect(otherwise, &format!("{}  ", indent), push, has_action);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
-        if lines.is_empty() || self.covers(app) {
+        collect(list, "", &mut push_line, &mut has_action);
+        if !has_action || self.covers(app) {
             return None;
         }
         if lines.len() > LINES_MAX {
@@ -224,6 +251,13 @@ impl Plan {
         let times = |n: usize| if n > 1 { format!(" ({} times)", n) } else { String::new() };
         let lines: Vec<String> = lines.iter().enumerate().map(|(i, (l, n))| format!("{}. {}{}", i + 1, l, times(*n))).collect();
         Some(Ok(format!("Qwen wants to do this in {}. One yes covers it and what is left of your task in {}:\n\n{}", visible(window), visible(app), lines.join("\n"))))
+    }
+
+    /// The question for a flat list of steps (kept for unit tests).
+    #[cfg(test)]
+    pub(super) fn propose_steps(&mut self, list: &[ToolCall], app: &str, window: &str) -> Option<Result<String, String>> {
+        let steps: Vec<super::steps::Step> = list.iter().cloned().map(|call| super::steps::Step::Call { call, optional: false }).collect();
+        self.propose_step_tree(&steps, app, window)
     }
 
     fn covers(&self, app: &str) -> bool {

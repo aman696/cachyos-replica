@@ -239,10 +239,25 @@ pub(super) fn laptop_turn(cfg: &Config, prompt: &str, history: &[Turn], cancel: 
                 m.refresh_windows(cancel);
                 let app = m.app_of(&c.arguments).map(str::to_string);
                 from_web |= app.as_deref().is_some_and(is_web_app);
-                let list: Vec<engine::ToolCall> = steps::apart(c).unwrap_or_default().iter().map(|c| with_text(m, c)).collect();
+                fn enrich(m: &mcp::Mcp, steps: Vec<steps::Step>) -> Vec<steps::Step> {
+                    steps
+                        .into_iter()
+                        .map(|s| match s {
+                            steps::Step::Call { call, optional } => steps::Step::Call { call: with_text(m, &call), optional },
+                            steps::Step::WaitUser { window, reason, until } => steps::Step::WaitUser { window, reason, until },
+                            steps::Step::Expect { window, timeout_secs, cases, otherwise } => steps::Step::Expect {
+                                window,
+                                timeout_secs,
+                                cases: cases.into_iter().map(|c| steps::ExpectCase { when: c.when, then: enrich(m, c.then) }).collect(),
+                                otherwise: enrich(m, otherwise),
+                            },
+                        })
+                        .collect()
+                }
+                let list = enrich(m, steps::parse(c).unwrap_or_default());
                 // (a window that nobody knows is refused step by step)
                 let asks = app.filter(|_| from_web || chat_web || plan.declined());
-                let question = asks.and_then(|app| Some((plan.propose_steps(&list, &app, &m.window_of(&c.arguments)?)?, app)));
+                let question = asks.and_then(|app| Some((plan.propose_step_tree(&list, &app, &m.window_of(&c.arguments)?)?, app)));
                 match question {
                     None => (String::new(), String::new()),
                     Some((Err(why), _)) => ("☰ steps ✗".into(), why),

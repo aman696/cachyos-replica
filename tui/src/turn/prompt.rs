@@ -52,6 +52,7 @@ const GUI_RULES: &str = "\n\nComputer use is on: get_app_state, steps and some o
     Start programs with open_result: what bash starts in the background ends with the command. \
     Call get_app_state before you act, unless the window was just read for you, and name the element you want exactly as it stands there. Then put everything you can already name into \
     one call of steps: every field of a form and then its button; or ctrl+t, the search with press_after \"Return\", wait_for and get_app_state. \
+    For likely popups (like a cookie banner) set optional: true on that step so skipping it does not stop the batch. For 2–4 known outcomes use one shallow expect step (when/then/else, no nesting) instead of stopping to think again. For logins, 2FA, or CAPTCHAs use wait_for_user (never try to solve or bypass a CAPTCHA) — keep plans small and never build giant trees. \
     The user is shown the steps and asked by itself, so do not ask or announce anything first; call plan before only if the task needs several apps. \
     Each call is a pause that the user sees, so make a new one only when the next step depends on something you have not seen yet. \
     Do the smallest action that helps. If a window has a text field for it, type into it instead of clicking many buttons; \

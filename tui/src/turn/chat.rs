@@ -36,6 +36,18 @@ pub(super) type Tools<'a> = dyn FnMut(&engine::ToolCall, bool, &AtomicBool) -> (
 
 const ROW_ENDED: &str = "Error: not run, because an earlier action of this message in the same window failed or was refused; the ones before that were done. Look at the window with get_app_state, then go on from there.";
 
+/// True when an `optional` step failed only because the element/text was absent (not declined, refused, or stopped).
+fn is_optional_miss(result: &str) -> bool {
+    if !result.starts_with("Error") || result == super::laptop::DECLINED || is_refusal(result) {
+        return false;
+    }
+    if ["Error: not done", "Error: the user declined", "Error: too many plans", "There is no window", "stopped by user"].iter().any(|s| result.contains(s)) {
+        return false;
+    }
+    let low = result.to_lowercase();
+    ["nothing in the window", "not found", "no line with", "no element", "could not find", "did not appear", "no match"].iter().any(|s| low.contains(s))
+}
+
 /// Are these two calls, one right after the other, about the same window?
 fn in_a_row(a: &engine::ToolCall, b: &engine::ToolCall) -> bool {
     // Qwen sometimes sends the number as text
@@ -351,9 +363,9 @@ impl ChatTurn<'_> {
         Ok(results)
     }
 
-    /// A list of steps: one result for all. It starts with "Error" if one of them failed.
+    /// A list of steps (supports `optional`, `wait_for_user`, shallow `expect`, and automatic blockade pause/resume).
     fn run_steps(&mut self, c: &engine::ToolCall, tools: &mut Tools) -> Result<String, String> {
-        let list = match steps::apart(c) {
+        let list = match steps::parse(c) {
             Ok(list) => list,
             Err(why) => {
                 let _ = self.tx.send(TurnEvent::Activity("⚙ steps ✗".into()));
@@ -367,20 +379,212 @@ impl ChatTurn<'_> {
         if no.starts_with("Error") {
             return Ok(no);
         }
-        let results = self.run_row(&list, tools)?;
+        let mut paused_once = false;
+        let (results, bad_call) = self.run_step_list(&list, tools, &mut paused_once)?;
         let lines: Vec<String> = results.iter().enumerate().map(|(i, r)| format!("{}. {}", i + 1, r)).collect();
         let Some(bad) = results.iter().position(|r| r.starts_with("Error")) else { return Ok(lines.join("\n")) };
         let left = results.iter().filter(|r| *r == ROW_ENDED).count();
-        let what = json::parse(&list[bad].arguments).ok().and_then(|a| ["target", "text", "key"].iter().find_map(|k| Some(format!(" {}", a.get(k)?.to_json()))));
+        let bad_name = bad_call.as_ref().map_or("step", |c| c.name.as_str());
+        let what = bad_call.as_ref().and_then(|c| json::parse(&c.arguments).ok()).and_then(|a| ["target", "text", "key"].iter().find_map(|k| Some(format!(" {}", a.get(k)?.to_json()))));
         let what: String = sanitize::clean(&what.unwrap_or_default()).chars().take(80).collect();
-        let mut out = format!("Error in step {} of {} ({}{}): {} done before it, {} not run.\n{}", bad + 1, list.len(), list[bad].name, what, bad, left, lines.join("\n"));
+        let mut out = format!("Error in step {} of {} ({}{}): {} done before it, {} not run.\n{}", bad + 1, list.len(), bad_name, what, bad, left, lines.join("\n"));
         // so that Qwen need not ask in a message of its own what the window shows now
         if results.last().is_some_and(|r| r.starts_with("Error")) {
-            if let Some(now) = self.look_after(&list[bad], &results[bad], tools) {
-                out += &format!("\nThe window now:\n{}", now);
+            if let Some(bc) = bad_call.as_ref() {
+                if let Some(now) = self.look_after(bc, &results[bad], tools) {
+                    out += &format!("\nThe window now:\n{}", now);
+                }
             }
         }
         Ok(out)
+    }
+
+    /// Execute a parsed list of `Step`s sequentially, returning each step's result and the first failing `ToolCall` if any.
+    fn run_step_list(&mut self, list: &[steps::Step], tools: &mut Tools, paused_once: &mut bool) -> Result<(Vec<String>, Option<engine::ToolCall>), String> {
+        let mut results = Vec::new();
+        let mut failed = false;
+        let mut bad_call = None;
+        for (i, s) in list.iter().enumerate() {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            match s {
+                steps::Step::Call { call: c, optional } => {
+                    let next_call = list.get(i + 1).and_then(|n| match n {
+                        steps::Step::Call { call, .. } => Some(call),
+                        _ => None,
+                    });
+                    let next = next_call.filter(|next| in_a_row(c, next));
+                    let more = acts_on_window(&c.name) && next.is_some_and(|next| acts_on_window(&next.name));
+                    if failed && c.name != LOOK {
+                        let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: not run, an earlier step failed ✗", sanitize::clean(&c.name))));
+                        results.push(ROW_ENDED.into());
+                    } else {
+                        let mut result = self.run_call(c, more, tools);
+                        if *optional && is_optional_miss(&result) {
+                            let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: skipped (optional, not present)", sanitize::clean(&c.name))));
+                            result = format!("skipped (optional, not present): {}", sanitize::clean(&c.name));
+                        } else if !result.starts_with("Error") && !*paused_once && !self.cancel.load(Ordering::SeqCst) {
+                            if let Some(reason) = super::blockade::detect(&result) {
+                                *paused_once = true;
+                                match self.pause_and_recheck(reason, &c.arguments, None, tools)? {
+                                    Ok(_) => result.push_str(&format!("\n[kestrel: paused for {}, user finished and gate cleared]", reason)),
+                                    Err(err) => {
+                                        result = err;
+                                        failed = true;
+                                        if bad_call.is_none() {
+                                            bad_call = Some(c.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        } else if result.starts_with("Error") {
+                            failed = true;
+                            if bad_call.is_none() {
+                                bad_call = Some(c.clone());
+                            }
+                        }
+                        results.push(result);
+                    }
+                    failed &= i + 1 < list.len();
+                }
+                steps::Step::WaitUser { window, reason, until } => {
+                    if failed {
+                        let _ = self.tx.send(TurnEvent::Activity("⚙ wait_for_user: not run, an earlier step failed ✗".into()));
+                        results.push(ROW_ENDED.into());
+                    } else {
+                        let args = format!(r#"{{"window_id":{}}}"#, window.to_json());
+                        match self.pause_and_recheck(reason, &args, until.as_deref(), tools)? {
+                            Ok(_) => results.push(format!("resumed after user finished ({})", sanitize::clean(reason))),
+                            Err(err) => {
+                                failed = true;
+                                if bad_call.is_none() {
+                                    bad_call = Some(engine::ToolCall { id: String::new(), name: steps::WAIT_USER.into(), arguments: args });
+                                }
+                                results.push(err);
+                            }
+                        }
+                    }
+                    failed &= i + 1 < list.len();
+                }
+                steps::Step::Expect { window, timeout_secs, cases, otherwise } => {
+                    if failed {
+                        let _ = self.tx.send(TurnEvent::Activity("⚙ expect: not run, an earlier step failed ✗".into()));
+                        results.push(ROW_ENDED.into());
+                    } else {
+                        match self.run_expect(window, *timeout_secs, cases, otherwise, tools, paused_once)? {
+                            Ok(txt) => results.push(txt),
+                            Err((err, bc)) => {
+                                failed = true;
+                                if bad_call.is_none() {
+                                    bad_call = bc;
+                                }
+                                results.push(err);
+                            }
+                        }
+                    }
+                    failed &= i + 1 < list.len();
+                }
+            }
+        }
+        Ok((results, bad_call))
+    }
+
+    /// Pause for the user to handle a human-only gate in the visible browser, then verify the gate cleared on resume.
+    fn pause_and_recheck(&mut self, reason: &str, args: &str, until: Option<&str>, tools: &mut Tools) -> Result<Result<String, String>, String> {
+        let prompt = super::blockade::handoff_prompt(reason, None, until);
+        let _ = self.tx.send(TurnEvent::Activity(format!("⏸ Waiting for you: {}", sanitize::clean(reason))));
+        if !super::consent::confirmed(self.tx, prompt, self.cancel) {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            return Ok(Err(super::laptop::DECLINED.into()));
+        }
+        let Some(window) = json::parse(args).ok().and_then(|a| a.get("window_id").cloned()) else {
+            return Ok(Ok(String::new()));
+        };
+        let look = engine::ToolCall { id: "resume-check".into(), name: LOOK.into(), arguments: format!(r#"{{"window_id":{},"full":true}}"#, window.to_json()) };
+        let (label, fresh) = self.run_tool(&look, false, tools);
+        if !label.is_empty() {
+            let _ = self.tx.send(TurnEvent::Activity(label));
+        }
+        if fresh.starts_with("Error") {
+            return Ok(Err(format!("Error: could not verify the window after resuming: {}", fresh)));
+        }
+        if let Some(still) = super::blockade::detect(&fresh) {
+            return Ok(Err(format!("Error: {} still appears after resuming; stopping so nothing clicks the wrong thing.\nThe window now:\n{}", still, fresh)));
+        }
+        if let Some(want) = until.filter(|u| !u.trim().is_empty()) {
+            if !fresh.to_lowercase().contains(&want.trim().to_lowercase()) {
+                return Ok(Err(format!("Error: expected \"{}\" after resuming, but it is not visible yet.\nThe window now:\n{}", sanitize::clean(want), fresh)));
+            }
+        }
+        Ok(Ok(fresh))
+    }
+
+    /// Poll a window against up to 4 shallow `expect` cases (or run `else` on timeout). Zero LLM pause when a branch matches.
+    fn run_expect(
+        &mut self,
+        window: &json::Val,
+        timeout_secs: u64,
+        cases: &[steps::ExpectCase],
+        otherwise: &[steps::Step],
+        tools: &mut Tools,
+        paused_once: &mut bool,
+    ) -> Result<Result<String, (String, Option<engine::ToolCall>)>, String> {
+        let look_args = format!(r#"{{"window_id":{},"full":true}}"#, window.to_json());
+        let look = engine::ToolCall { id: "expect-poll".into(), name: LOOK.into(), arguments: look_args.clone() };
+        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let mut last = String::new();
+        let matched = loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("stopped".into());
+            }
+            let (_label, text) = self.run_tool(&look, false, tools);
+            if !text.starts_with("Error") {
+                if !*paused_once {
+                    if let Some(reason) = super::blockade::detect(&text) {
+                        *paused_once = true;
+                        match self.pause_and_recheck(reason, &look_args, None, tools)? {
+                            Ok(fresh) => last = fresh,
+                            Err(err) => return Ok(Err((err, Some(look)))),
+                        }
+                    } else {
+                        last = text;
+                    }
+                } else {
+                    last = text;
+                }
+                let low = last.to_lowercase();
+                if let Some((ci, case)) = cases.iter().enumerate().find(|(_, c)| c.when.iter().any(|w| low.contains(&w.to_lowercase()))) {
+                    break Some((ci, case));
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        };
+        let (branch_name, sub): (String, &[steps::Step]) = match matched {
+            Some((ci, case)) => (format!("expect matched case {} ({})", ci + 1, case.when.join(" | ")), &case.then),
+            None if !otherwise.is_empty() => ("expect ran else branch (no case matched)".into(), otherwise),
+            None => {
+                let err = format!(
+                    "Error: none of the expected states appeared within {} s.\nThe window now:\n{}",
+                    timeout_secs,
+                    if last.is_empty() { "(empty)".to_string() } else { last }
+                );
+                return Ok(Err((err, Some(look))));
+            }
+        };
+        let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}", sanitize::clean(&branch_name))));
+        let (sub_res, sub_bad) = self.run_step_list(sub, tools, paused_once)?;
+        let summary = format!("{}\n{}", branch_name, sub_res.iter().enumerate().map(|(i, r)| format!("  {}. {}", i + 1, r)).collect::<Vec<_>>().join("\n"));
+        if sub_res.iter().any(|r| r.starts_with("Error")) {
+            Ok(Err((format!("Error: {}", summary), sub_bad)))
+        } else {
+            Ok(Ok(summary))
+        }
     }
 
     /// What the window shows after a step failed, as short as possible. None: Qwen knows it already, or the step was
