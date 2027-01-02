@@ -421,6 +421,7 @@ impl ChatTurn<'_> {
         let mut results = Vec::new();
         let mut failed = false;
         let mut bad_call = None;
+        let mut screen_checked = false;
         for (i, s) in list.iter().enumerate() {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
@@ -437,15 +438,46 @@ impl ChatTurn<'_> {
                         let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: not run, an earlier step failed ✗", sanitize::clean(&c.name))));
                         results.push(ROW_ENDED.into());
                     } else {
+                        // On a batched multi-action sequence where the screen was not read yet, check once for a
+                        // human-only gate (CAPTCHA/2FA) before clicking anything.
+                        if !screen_checked && acts_on_window(&c.name) && more && !*paused_once && !self.cancel.load(Ordering::SeqCst) {
+                            if let Some(window) = json::parse(&c.arguments).ok().and_then(|a| a.get("window_id").cloned()) {
+                                let look = engine::ToolCall { id: "gate-precheck".into(), name: LOOK.into(), arguments: format!(r#"{{"window_id":{},"full":true}}"#, window.to_json()) };
+                                let (_, snap) = self.run_tool(&look, false, tools);
+                                screen_checked = true;
+                                if !snap.starts_with("Error") {
+                                    if let Some(reason) = super::blockade::detect(&snap) {
+                                        *paused_once = true;
+                                        if let Err(err) = self.pause_and_recheck(reason, &c.arguments, None, tools)? {
+                                            results.push(err);
+                                            failed = true;
+                                            if bad_call.is_none() {
+                                                bad_call = Some(c.clone());
+                                            }
+                                            failed &= i + 1 < list.len();
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let mut result = self.run_call(c, more, tools);
+                        if c.name == LOOK || !more {
+                            screen_checked = true;
+                        }
                         if *optional && is_optional_miss(&result) {
                             let _ = self.tx.send(TurnEvent::Activity(format!("⚙ {}: skipped (optional, not present)", sanitize::clean(&c.name))));
                             result = format!("skipped (optional, not present): {}", sanitize::clean(&c.name));
-                        } else if !result.starts_with("Error") && !*paused_once && !self.cancel.load(Ordering::SeqCst) {
+                        } else if !*paused_once && !self.cancel.load(Ordering::SeqCst) {
                             if let Some(reason) = super::blockade::detect(&result) {
                                 *paused_once = true;
                                 match self.pause_and_recheck(reason, &c.arguments, None, tools)? {
-                                    Ok(_) => result.push_str(&format!("\n[kestrel: paused for {}, user finished and gate cleared]", reason)),
+                                    Ok(_) if !result.starts_with("Error") => {
+                                        result.push_str(&format!("\n[kestrel: paused for {}, user finished and gate cleared]", reason));
+                                    }
+                                    Ok(_) => {
+                                        result = format!("paused for {}, user finished and gate cleared; retry the step if still needed", reason);
+                                    }
                                     Err(err) => {
                                         result = err;
                                         failed = true;
@@ -453,6 +485,11 @@ impl ChatTurn<'_> {
                                             bad_call = Some(c.clone());
                                         }
                                     }
+                                }
+                            } else if result.starts_with("Error") {
+                                failed = true;
+                                if bad_call.is_none() {
+                                    bad_call = Some(c.clone());
                                 }
                             }
                         } else if result.starts_with("Error") {
@@ -622,7 +659,7 @@ impl ChatTurn<'_> {
             let _ = self.tx.send(TurnEvent::Activity(label));
             out
         };
-        let now = if blind { String::new() } else { look(LOOK, &format!("\"{}\":true,", mcp::BRIEF)) };
+        let now = if blind { String::new() } else { look(LOOK, &format!("\"{}\":true,\"full\":true,", mcp::BRIEF)) };
         if blind || now.contains(mcp::HINT) {
             return Some(look(mcp::READ_OCR, "")).filter(|o| !o.starts_with("Error"));
         }

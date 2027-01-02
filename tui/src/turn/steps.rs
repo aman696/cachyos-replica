@@ -248,7 +248,7 @@ mod tests {
         // approval prompt shows branches and optional marker
         let mut p = super::super::plan::Plan::default();
         let shown = p.propose_step_tree(&ok, "zen", "Example").unwrap().unwrap();
-        assert!(shown.contains("(if present)") && shown.contains("If \"Sign in\" or \"Log in\":") && shown.contains("Pause for you: Please sign in until \"Dashboard\""), "{}", shown);
+        assert!(shown.contains("(if present)") && shown.contains("If \"Sign in\" or \"Log in\":") && shown.contains("Pause for you: Please sign in until \"Dashboard\"") && !shown.contains("Otherwise:"), "{}", shown);
     }
 
     #[test]
@@ -273,6 +273,18 @@ mod tests {
         // FAKE_GUI still returns the same screen on resume check, so Kestrel must stop safely instead of proceeding
         assert!(asked.len() == 1 && asked[0].starts_with("Action paused:") && asked[0].contains("CAPTCHA"), "{:?}", asked);
         assert!(reqs.contains("still appears after resuming"), "{}", reqs);
+        crate::turn::stop_mcp();
+    }
+
+    #[test]
+    fn batched_clicks_pause_before_acting_on_captcha() {
+        let Some(d) = isolated("steps", "batched_clicks_pause_before_acting_on_captcha") else { return };
+        script(&d.join("bin/computer-use-linux"), FAKE_GUI);
+        fs::write(d.join("screen"), "Please verify you are human").unwrap();
+        let s = tool(NAME, r#"{"window_id":7,"steps":[{"do":"click","target":"Go"},{"do":"click","target":"Go"}]}"#, 0);
+        let (asked, reqs, clicks) = desktop_turn(&d, vec![s], true);
+        assert!(asked.len() == 1 && asked[0].starts_with("Action paused:") && asked[0].contains("CAPTCHA"), "{:?}", asked);
+        assert!(reqs.contains("still appears after resuming") && clicks == 0, "clicks={} {}", clicks, reqs);
         crate::turn::stop_mcp();
     }
 

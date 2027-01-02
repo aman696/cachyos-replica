@@ -209,6 +209,13 @@ impl Plan {
             None => lines.push((line, 1)),
         };
         let mut has_action = false;
+        fn has_visible(steps: &[super::steps::Step]) -> bool {
+            steps.iter().any(|s| match s {
+                super::steps::Step::Call { call, .. } => acts_on_window(&call.name),
+                super::steps::Step::WaitUser { .. } => true,
+                super::steps::Step::Expect { cases, otherwise, .. } => cases.iter().any(|c| has_visible(&c.then)) || has_visible(otherwise),
+            })
+        }
         fn collect(steps: &[super::steps::Step], indent: &str, push: &mut dyn FnMut(String), has_action: &mut bool) {
             for s in steps {
                 match s {
@@ -228,7 +235,7 @@ impl Plan {
                             push(format!("{}If {}:", indent, when));
                             collect(&c.then, &format!("{}  ", indent), push, has_action);
                         }
-                        if !otherwise.is_empty() {
+                        if has_visible(otherwise) {
                             push(format!("{}Otherwise:", indent));
                             collect(otherwise, &format!("{}  ", indent), push, has_action);
                         }
