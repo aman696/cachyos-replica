@@ -197,3 +197,48 @@ test('every error lets the microphone go and says what to do', async () => {
   assert.match(short.failed[0], /too short/);
   assert.equal(short.sent.length, 0);
 });
+
+test('auto-stops after silence following speech, tolerates brief pauses, and gives up if silent', async () => {
+  const auto = page();
+  auto.voice.start();
+  await auto.allow();
+  auto.loud = 0.1;
+  auto.tick(0.2);
+  auto.tick(0.2);                       // 2 speech ticks
+  auto.loud = 0.005;                    // brief pause (< 1.4 s)
+  auto.tick(0.8);
+  assert.equal(auto.voice.state, 'on');
+  auto.loud = 0.1;                      // resumes speaking
+  auto.tick(0.2);
+  auto.loud = 0.005;                    // silence after finishing
+  auto.tick(0.8);                       // stamps quietAt
+  assert.equal(auto.voice.state, 'on');
+  auto.tick(1.3);                       // 1.3 s quiet (< 1.4 s)
+  assert.equal(auto.voice.state, 'on');
+  auto.tick(0.2);                       // 1.5 s quiet (>= 1.4 s)
+  assert.equal(auto.voice.state, 'writing');
+  auto.clean();
+  await soon();
+  same([auto.put, auto.failed], [['hello'], []]);
+
+  const quiet = page();
+  quiet.loud = 0.005;
+  quiet.voice.start();
+  await quiet.allow();
+  quiet.tick(7.9);
+  assert.equal(quiet.voice.state, 'on');
+  quiet.tick(0.2);                      // >= 8 s with no speech
+  quiet.clean();
+  assert.equal(quiet.voice.state, 'off');
+  assert.match(quiet.failed[0], /Nothing was heard/);
+  assert.equal(quiet.sent.length, 0);
+
+  const fallback = page();
+  fallback.silent = true;               // AudioContext unavailable/suspended
+  fallback.voice.start();
+  await fallback.allow();
+  fallback.tick(10);
+  assert.equal(fallback.voice.state, 'on');
+  fallback.voice.cancel();
+  fallback.clean();
+});

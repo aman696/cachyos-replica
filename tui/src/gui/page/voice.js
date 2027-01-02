@@ -10,6 +10,9 @@
   const TICK = 100;                   // ms between two looks at the time and the level
   const AWAY = 20000;                 // nobody has seen the page for so long: the microphone must not stay open
   const SILENT = 0.003;               // never louder than this: no microphone sound at all, and whisper makes up words for that
+  const SPEECH = 0.025;               // RMS above this counts as speech for auto-stop on silence
+  const QUIET_END = 1400;             // ms of quiet after speech before ending automatically
+  const WAIT_SPEECH = 8000;           // ms to wait for speech before giving up
 
   const WHY = {
     NotAllowedError: 'The browser did not allow the microphone. Click the sign at the left of the address, allow it for this page and try again.',
@@ -98,14 +101,25 @@
     }
 
     tick(run) {
-      this.secs = (Date.now() - run.began) / 1000;
-      run.away = document.hidden ? run.away || Date.now() : 0;
-      if (this.secs >= LONGEST || (run.away && Date.now() - run.away >= AWAY)) return this.end();
+      const now = Date.now();
+      this.secs = (now - run.began) / 1000;
+      run.away = document.hidden ? run.away || now : 0;
+      if (this.secs >= LONGEST || (run.away && now - run.away >= AWAY)) return this.end();
       this.level = null;
       if (run.ear && run.sound.state === 'running') {
         run.ear.getFloatTimeDomainData(run.wave);
         const loud = Math.sqrt(run.wave.reduce((sum, v) => sum + v * v, 0) / run.wave.length);
         this.level = Math.max(0, Math.min(1, 1 + Math.log10(loud || 1e-9) / 2.5));     // from -50 dB to 0 dB
+        if (loud > SPEECH) {
+          run.speechTicks = (run.speechTicks || 0) + 1;
+          if (run.speechTicks >= 2) run.spoke = true;
+          run.quietAt = 0;
+        } else if (run.spoke) {
+          run.quietAt = run.quietAt || now;
+          if (now - run.quietAt >= QUIET_END) return this.end();
+        } else if (now - run.began >= WAIT_SPEECH) {
+          return this.lose(run, said(NOTHING));
+        }
       }
       this.page.show(this);
     }

@@ -1178,6 +1178,8 @@ function renderConfirm() {
   $('ask-args').replaceChildren(...(tool ? [h('p.tool', {}, 'Tool: ', h('b', {}, lines[1])), ...args.map(a => h('div', {}, h('b', {}, a[1]), h('pre', {}, unquote(a[2]))))] : []));
   $('ask-err').textContent = '';
   $('ask-no').disabled = false;
+  $('ask-mic').hidden = !S.voice;
+  if (!$('ask-mic').hasChildNodes()) $('ask-mic').replaceChildren(icon('mic'));
   if (!ask.open) ask.showModal();
   ask.querySelector('.body').scrollTop = 0;
   $('ask-no').focus();
@@ -1216,6 +1218,7 @@ ask.addEventListener('cancel', e => { e.preventDefault(); answer(false); });
 ask.addEventListener('close', () => { if (S.confirm && askId !== null && $('gate').hidden) { askId = null; renderConfirm(); } });
 $('ask-no').onclick = () => answer(false);
 $('ask-yes').onclick = () => answer(true);
+$('ask-mic').onclick = () => speak();
 
 // ---------------------------------------------------------------- input
 
@@ -1462,12 +1465,16 @@ document.addEventListener('drop', e => { $('drop').hidden = true; if (hasFiles(e
   if (folders.length) say('A folder cannot be added. Write its path instead.', true);
 } });
 
-// Speaking instead of typing: voice.js records, kestrel writes it down, and the words go into the input. Never sent by itself.
+// Speaking instead of typing: voice.js records, kestrel writes it down, puts the words in the input, and sends when voice is enabled.
 const voice = new Voice({
   send: transcribe,
   show: showVoice,
   put: putWords,
-  fail: text => { say(text, true); if (!elsewhere()) input.focus(); },
+  fail: text => {
+    if (ask.open) { $('ask-err').textContent = text; $('live').textContent = text; return; }
+    say(text, true);
+    if (!elsewhere()) input.focus();
+  },
 });
 function transcribe(wav, signal) { return api('transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal }); }
 /** The keys go to the Tor window now: nothing here may take them back. */
@@ -1478,64 +1485,138 @@ async function speak() {
   if (voice.state === 'on') return voice.end();
   if (voice.state !== 'off') return;
   if (S.voice) {
-    if (covered()) { setFull(false); if (covers()) showPanel(false); }
+    if (!ask.open && covered()) { setFull(false); if (covers()) showPanel(false); }
     if (!offline) say('');
+    if (ask.open) $('ask-err').textContent = 'Listening… say yes, no, or pause to finish.';
     closePicker();
-    input.focus();
+    if (!ask.open) input.focus();
     return voice.start();
   }
   // kestrel says what is missing when it gets something to write down: here a second of nothing
   try { await transcribe(Voice.toWav([new Float32Array(16000)])); } catch (e) { dialog('Speak instead of typing', [h('p', {}, e.message)]); }
 }
 function showVoice({ state, secs, level }) {
-  const row = $('speak'), mic = $('mic');
+  const row = $('speak'), mic = $('mic'), askMic = $('ask-mic');
   if (row.dataset.is !== state) {
     const text = state === 'on' ? 'End the recording' : 'Speak instead of typing';
     row.dataset.is = state;
-    row.hidden = state === 'off';
-    $('speak-text').textContent = { off: '', asking: 'Waiting for the microphone. The browser may ask you', on: 'Listening, Enter ends', writing: 'Writing it down…' }[state];
+    row.hidden = state === 'off' || ask.open;
+    $('speak-text').textContent = { off: '', asking: 'Waiting for the microphone. The browser may ask you', on: 'Listening — pause to send, or Enter', writing: 'Writing it down…' }[state];
     $('speak-level').replaceChildren(...(state === 'on' ? Array.from({ length: 24 }, () => h('i')) : []));
     mic.replaceChildren(icon(state === 'on' ? 'square' : 'mic'));
     mic.title = state === 'on' ? text : text + ' (Alt+V)';
     mic.setAttribute('aria-label', text);
     mic.disabled = state === 'asking' || state === 'writing';
-    if (state !== 'off') $('live').textContent = { asking: 'Waiting for the microphone.', on: 'Listening. Enter ends, Escape throws it away.', writing: 'Writing it down.' }[state];
+    if (askMic) {
+      askMic.hidden = !S.voice;
+      askMic.replaceChildren(icon(state === 'on' ? 'square' : 'mic'));
+      askMic.title = state === 'on' ? 'Stop listening' : 'Answer by voice (Alt+V)';
+      askMic.setAttribute('aria-label', askMic.title);
+      askMic.disabled = state === 'asking' || state === 'writing';
+    }
+    if (ask.open && state === 'writing') $('ask-err').textContent = 'Writing it down…';
+    if (state !== 'off') $('live').textContent = { asking: 'Waiting for the microphone.', on: 'Listening. Pause to finish, Enter ends, Escape throws it away.', writing: 'Writing it down.' }[state];
   }
   $('speak-time').textContent = state === 'on' ? `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')} of 2:00` : '';
   if (state !== 'on') return;
-  if (covered()) return voice.end();
+  if (!ask.open && covered()) return voice.end();
   const bars = $('speak-level');
   bars.hidden = level === null;
   bars.append(bars.firstChild);         // the newest at the right
   bars.lastChild.style.height = Math.round(15 + 85 * (level || 0)) + '%';
 }
+/** Spoken command text normalized (lowercased, punctuation to spaces) with optional short filler words stripped. */
+const voiceCmd = t => t.toLowerCase().replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
+const VOICE_LEAD = /^(?:(?:ok|okay|hey|hi|yo|please|pls|um|uh|ah|well|just|actually|wait|hold on|kestrel|can you|could you)\s+)+/;
+const VOICE_TAIL = /(?:\s+(?:please|pls|now|right now|that|this|everything|for now|thanks|thank you)|(?<!\bdo)\s+it)+$/;
+const voiceCore = t => {
+  const c = voiceCmd(t);
+  return c.split(' ').length <= 5 ? c.replace(VOICE_LEAD, '').replace(VOICE_TAIL, '').trim() : c;
+};
+const voiceIs = (set, t) => {
+  const c = voiceCmd(t);
+  return set.has(c) || (c.split(' ').length <= 5 && set.has(voiceCore(t)));
+};
+const VOICE_STOP = new Set(['stop', 'cancel', 'hold on', 'wait', 'abort', 'never mind', 'nevermind', 'stop that', 'stop it', 'quit']);
+const VOICE_YES = new Set(['yes', 'yeah', 'yep', 'approve', 'allow', 'go ahead', 'okay', 'ok', 'confirm', 'do it', 'yes do it', 'yeah do it', 'yep do it', 'proceed']);
+const VOICE_NO = new Set(['no', 'nope', 'deny', 'decline', 'reject', 'cancel', 'stop', "don't", 'do not', 'no cancel', 'no stop']);
+/** True when a confirmation prompt covers risky actions (pay, delete, send, install, terminal, devtools, own/private files, schedules). */
+function isRiskyConfirm(text) {
+  const low = (text || '').toLowerCase();
+  const headers = [
+    'may pay, delete, send or install',
+    'goes into a terminal',
+    'developer tools of the browser',
+    'program from the internet',
+    'send something from your laptop',
+    "kestrel's own files",
+    'passwords, keys or other private data',
+    'scheduled tasks',
+    'this terminal has reached the internet',
+    'cannot show for sure what enter runs',
+  ];
+  if (headers.some(p => low.includes(p))) return true;
+  return /\b(buy|pay|purchase|order|checkout|delete|erase|remove|uninstall|install|send|publish|transfer|authorize|donate|subscribe|f12|bash|pty_open|pty_write|pty_send)\b|shift\s*\+\s*del|javascript:|about:config/.test(low);
+}
 function putWords(text) {
+  if (S.voice && S.confirm && ask.open) {
+    if (voiceIs(VOICE_NO, text)) {
+      $('live').textContent = 'Denied by voice.';
+      answer(false);
+      return;
+    }
+    if (voiceIs(VOICE_YES, text)) {
+      if (isRiskyConfirm(S.confirm.text)) {
+        const msg = 'This action looks risky — please confirm it on screen with Allow once or Deny.';
+        $('ask-err').textContent = msg;
+        $('live').textContent = msg;
+        return;
+      }
+      $('live').textContent = 'Approved by voice.';
+      answer(true);
+      return;
+    }
+  }
+  if (S.voice && !ask.open && (S.busy || goalOn()) && voiceIs(VOICE_STOP, text)) {
+    $('live').textContent = 'Stopped by voice.';
+    stop();
+    return;
+  }
   const at = input.selectionEnd, words = Voice.between(input.value.slice(0, at), input.value.slice(at), text);
-  if (!elsewhere()) input.focus();      // below an open question this does nothing
+  if (!elsewhere() && !ask.open) input.focus();      // below an open question this does nothing
   input.setSelectionRange(at, at);
   // The old command, because only what it writes can be taken back with Ctrl+Z.
   if (document.activeElement !== input || !document.execCommand('insertText', false, words)) {
     input.setRangeText(words, at, at, 'end');
     input.dispatchEvent(new Event('input'));
   }
-  $('live').textContent = 'Your words are in the input: ' + text;
+  if (S.voice && !elsewhere() && !ask.open && !$('box').open && !menu.open) {
+    $('live').textContent = (S.busy ? 'Queued what you said: ' : 'Sent what you said: ') + text;
+    submit();
+  } else {
+    $('live').textContent = 'Your words are in the input: ' + text;
+  }
 }
 $('mic').onclick = speak;
 $('speak-no').onclick = () => { voice.cancel(); input.focus(); };
 document.addEventListener('focusin', () => { if (elsewhere()) { if (voice.state === 'asking') voice.cancel(); else voice.end(); } });
 // Before all other keys: Enter must not send, and Esc must not stop Qwen.
 document.addEventListener('keydown', e => {
-  if (voice.state === 'off' || e.isComposing || ask.open || $('box').open || menu.open || popupBtn || elsewhere()) return;
-  const ends = voice.state === 'on' && (e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.target === input || e.target === document.body);
+  if (voice.state === 'off' || e.isComposing || $('box').open || menu.open || popupBtn || elsewhere()) return;
+  const ends = voice.state === 'on' && (e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (ask.open || e.target === input || e.target === document.body);
   if (e.key !== 'Escape' && !ends) return;
   e.preventDefault();
   e.stopPropagation();
   if (e.repeat) return;
-  if (ends) voice.end(); else { voice.cancel(); input.focus(); }
+  if (ends) voice.end(); else { voice.cancel(); if (ask.open) $('ask-err').textContent = ''; else input.focus(); }
 }, true);
 
 document.addEventListener('keydown', e => {
-  if (ask.open || $('box').open || !$('gate').hidden || e.target.id === 'tor-screen') return;
+  if ($('box').open || !$('gate').hidden || e.target.id === 'tor-screen') return;
+  if (ask.open) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'v') { e.preventDefault(); if (!e.repeat) speak(); }
+    return;
+  }
   if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); return menu.open ? menu.close() : openMenu(); }
   if (menu.open) return;
   if (e.key === 'Escape') {
